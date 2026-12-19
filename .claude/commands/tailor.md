@@ -1,7 +1,7 @@
 ---
 description: ✂️ Tailor a zero-fabrication, one-page résumé PDF for one job (Drafter + deterministic audit + reviewer)
 argument-hint: <job_id | note name> [--template modern_clean|compact_pro]
-allowed-tools: Bash(uv run landed:*), Read, Edit(./vault/.landed/tailored/**), Task
+allowed-tools: Bash(uv run landed --json resume:*), Bash(uv run landed --json vault show:*), Bash(uv run landed --json vault list:*), Bash(uv run landed resume preview:*), Read(./vault/**), Edit(./vault/.landed/tailored/**), Task
 ---
 
 # /tailor $ARGUMENTS

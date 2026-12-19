@@ -1,7 +1,7 @@
 ---
 description: 📬 Read-only Gmail sync — classify job emails, update job statuses and deadlines, export Excel, prep new interviews
 argument-hint: [--days N] [--dry-run]
-allowed-tools: Bash(uv run landed:*), Read, Write, Edit, Task
+allowed-tools: Bash(uv run landed --json gmail:*), Bash(uv run landed --json export excel:*), Bash(uv run landed --json vault show:*), Bash(uv run landed --json vault list:*), Read(./vault/**), Task
 ---
 
 # /sync-gmail $ARGUMENTS

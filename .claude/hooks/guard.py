@@ -29,11 +29,13 @@ import shlex
 import subprocess
 import sys
 
-SECRET_BASENAMES = {"credentials.json", "token.json"}
+SECRET_BASENAMES = {"credentials.json", "token.json", ".mcp.json"}
 SECRET_TOKEN_RE = re.compile(
     r"(?<![\w.-])\.env(?![\w-])(?!\.example)(\.[\w-]+)?(?![\w.-])"
     r"|(?<![\w.-])[\w.-]*\w\.env(?![\w.-])"  # key files kept elsewhere, e.g. openai.env
     r"|(?<![\w.-])(?:credentials|token)\.json(?![\w.-])"
+    r"|(?<![\w.-])\.mcp\.json(?![\w.-])"  # MCP server config may carry API keys
+    r"|(?<![\w.-])client_secret[\w.-]*\.json(?![\w.-])"  # Google's download, before renaming
 )
 EXISTENCE_CHECK_RE = re.compile(r"^\s*(test\s+-[efsr]|\[\s+-[efsr]|ls\b)")
 # The one way to use a key file: hand its path to the CLI, which reads it itself.
@@ -89,17 +91,64 @@ MASTER_MESSAGE = (
 )
 QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 
+# `intel …` is not here: `prep run` fetches pages itself from URLs the CLI chose, while a free
+# `intel fetch <url>` would give untrusted text an outbound channel in an unattended run.
 HEADLESS_ALLOWED_RE = re.compile(
     r"^\s*uv run landed --json "
-    r"(?:gmail sync|scout run|scout ingest|prep run|prep star|intel \w+|brief run|"
+    r"(?:gmail sync|scout run|scout ingest|prep run|prep star|brief run|"
     r"export excel|vault show|vault list|vault board|notify \w+)(?:\s|$)"
 )
 SHELL_META_RE = re.compile(r"[;&|`<>\n]|\$\(")
+# Iron rule 4: the final Submit of an application needs a human. `landed apply submit` (or any
+# script reaching submit_application) always goes to a permission prompt the user answers,
+# whatever the allow rules say; headless runs are denied before this check.
+APPLY_SUBMIT_CODE_RE = re.compile(r"\bsubmit_application\b")  # code reaching the submitter
+# `landed` / `landed_agent[.cli]` as a word, also at the end of a path (.venv/bin/landed), but not
+# a directory (src/landed_agent/…, /tmp/landed-wt), and `apply` as a word (not cli_apply.py,
+# apply.md, feature/apply-command).
+LANDED_WORD_RE = re.compile(r"(?<![\w-])landed(?:_agent)?(?![\w/-])", re.IGNORECASE)
+APPLY_WORD_RE = re.compile(r"(?<![\w./-])apply(?![\w./-])")
+SAFE_APPLY_SUBCOMMANDS = {"preflight", "start", "abort"}
+FILE_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"}
+QUOTE_CHARS_RE = re.compile(r"[\"'\\]")  # the shell drops these when it joins a word (app''ly)
+LANDED_MODULES = {"landed_agent", "landed_agent.cli", "landed_agent.__main__"}
+# A landed sub-command group the shell cannot change: plain lowercase words (vault, apply, …).
+STATIC_GROUP_RE = re.compile(r"[a-z][a-z-]*")
+# Programs that run another program from their arguments (`uv run landed`, `xargs landed`).
+RUNNERS = WRAPPERS | {
+    "uv",
+    "uvx",
+    "xargs",
+    "timeout",
+    "gtimeout",
+    "caffeinate",
+    "find",
+    "watch",
+    "parallel",
+    "arch",
+    "stdbuf",
+    "setsid",
+    "poetry",
+    "pipx",
+    "hatch",
+    "pdm",
+}
+SEPARATOR_IN_WORD_RE = re.compile(r"[\s;&|()<>]")
+APPLY_SUBMIT_MESSAGE = (
+    "This submits a real job application (iron rule 4). Approve only if you, the user, said "
+    "「提交」 for exactly this job after reviewing the filled form."
+)
+# Inside double quotes bash still expands $(…), `…` and ${…}; headless commands never need them.
+HEADLESS_RAW_META_RE = re.compile(r"[$`\\\n\r]")
+# Outside quotes the shell expands globs, braces and ~ (`--packet .en?` would become .env).
+HEADLESS_GLOB_RE = re.compile(r"[*?\[\]{}~]")
 
 
 def is_secret_path(path: str) -> bool:
     base = os.path.basename(path.rstrip("/"))
     if base in SECRET_BASENAMES:
+        return True
+    if base.startswith("client_secret") and base.endswith(".json"):
         return True
     if base == ".env" or (base.endswith(".env") and len(base) > len(".env")):
         return True
@@ -127,7 +176,9 @@ def deny(reason: str) -> None:
 
 
 def headless() -> bool:
-    return os.environ.get("LANDED_HEADLESS") == "1"
+    """Same rule as the CLI: any value except empty / 0 / false / no / off means headless."""
+    value = os.environ.get("LANDED_HEADLESS", "").strip().lower()
+    return value not in {"", "0", "false", "no", "off"}
 
 
 def master_edit_allowed() -> bool:
@@ -205,6 +256,7 @@ def check_bash_master(command: str) -> None:
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        lexer.commenters = ""  # bash keeps `x#1` as one word; shlex would drop the rest
         tokens = list(lexer)
     except ValueError:  # unbalanced quotes: fall back to a plain split
         tokens = command.split()
@@ -218,14 +270,30 @@ def check_bash_master(command: str) -> None:
             simple.append(token)
 
 
+def _headless_tokens(command: str) -> "list[str] | None":
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return None
+
+
 def check_bash_headless(command: str) -> None:
     unquoted = QUOTED_RE.sub("''", command)
-    if SHELL_META_RE.search(unquoted) or not HEADLESS_ALLOWED_RE.match(command):
+    tokens = _headless_tokens(command)
+    if (
+        HEADLESS_RAW_META_RE.search(command)
+        or SHELL_META_RE.search(unquoted)
+        or HEADLESS_GLOB_RE.search(unquoted)
+        or not HEADLESS_ALLOWED_RE.match(command)
+        or tokens is None
+    ):
         deny(
             "headless runs (LANDED_HEADLESS=1) may only run single read-only "
             "`uv run landed --json <workflow>` commands; applying, git, gh and other shell "
             "commands are not allowed."
         )
+    if any(t == "--out" or t.startswith("--out=") for t in tokens or []):
+        deny("headless runs may not choose output paths (--out); the CLI's defaults are used.")
 
 
 def references_secret(command: str) -> bool:
@@ -245,6 +313,148 @@ def references_secret(command: str) -> bool:
         if not handoff or SECRET_TOKEN_RE.search(ENV_FILE_ASSIGN_RE.sub("", segment)):
             return True
     return False
+
+
+def _is_plain_git_message(command: str) -> bool:
+    """A lone ``git commit`` / ``git tag`` whose quoted message cannot run anything."""
+    unquoted = QUOTED_RE.sub("''", command)
+    return (
+        bool(GIT_WRITE_MSG_RE.match(command))
+        and not SHELL_META_RE.search(unquoted)
+        and "$(" not in command
+        and "`" not in command
+    )
+
+
+def _is_safe_apply_step(command: str) -> bool:
+    """Exactly ``uv run landed --json apply preflight|start|abort <id> …``, nothing around it."""
+    if HEADLESS_RAW_META_RE.search(command):
+        return False
+    if SHELL_META_RE.search(QUOTED_RE.sub("''", command)):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    return (
+        tokens[:5] == ["uv", "run", "landed", "--json", "apply"]
+        and len(tokens) > 5
+        and tokens[5] in SAFE_APPLY_SUBCOMMANDS
+        and "submit" not in tokens[6:]
+    )
+
+
+def _landed_calls(simple: "list[str]") -> "list[int]":
+    """Indexes of ``landed`` / ``-m landed_agent`` where one simple command actually runs it.
+
+    Only the program itself (after ``VAR=value`` prefixes) or the argument of a runner such as
+    ``uv run``, ``xargs`` or ``env`` counts, so ``grep -rn landed src/`` is not a call.
+    """
+    i = 0
+    while i < len(simple) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", simple[i]):
+        i += 1
+    if i >= len(simple):
+        return []
+    program = os.path.basename(simple[i]).lower()
+    if program == "landed":
+        return [i]
+    runner = program in RUNNERS or program.startswith("python")
+    if not runner:
+        return []
+    calls = []
+    for j in range(i + 1, len(simple)):
+        word = simple[j]
+        module = simple[j - 1] == "-m" and word.lower() in LANDED_MODULES
+        if module or os.path.basename(word).lower() == "landed":  # python .venv/bin/landed too
+            calls.append(j)
+    return calls
+
+
+def _landed_groups(command: str) -> "list[str] | None":
+    """The sub-command group of every ``landed`` call, as the shell would see it.
+
+    landed's global options are all flags, so the group is the first argument that does not
+    start with ``-``. Quotes and backslashes are resolved the way bash does (``app''ly`` ->
+    ``apply``); a group built from ``$``, backticks, globs or braces stays as written.
+    ``None`` when the command cannot be split, or when a single word still holds ``landed``
+    next to a space or a separator: then this lexer and bash disagree about the quoting
+    (``$'\\''``, a quote inside a heredoc or inside ``$(…)``) and nothing can be trusted.
+    """
+    try:
+        # a newline ends a command like ';'
+        text = command.replace("\r", "\n").replace("\n", " ; ")
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""  # bash keeps `x#1` as one word; shlex would drop the rest
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    if any(LANDED_WORD_RE.search(t) and SEPARATOR_IN_WORD_RE.search(t) for t in tokens):
+        return None
+    groups: "list[str]" = []
+    simple: "list[str]" = []
+    skip_next = False
+    for token in [*tokens, ";"]:
+        if skip_next:
+            skip_next = False
+            continue
+        punctuation = token != "" and all(ch in "();<>|&" for ch in token)
+        if punctuation and ("<" in token or ">" in token):
+            skip_next = True  # a redirect and its target are not arguments
+            continue
+        if not punctuation:
+            simple.append(token)
+            continue
+        for i in _landed_calls(simple):
+            rest = [arg for arg in simple[i + 1 :] if not arg.startswith("-")]
+            groups.append(rest[0] if rest else "")
+        simple = []
+    return groups
+
+
+def needs_apply_confirmation(command: str) -> bool:
+    """True when a command could submit an application, so the user must approve it.
+
+    Fail-safe by design. Unless the command is exactly
+    ``uv run landed --json apply preflight|start|abort …``, it asks when:
+
+    * it names both ``landed`` and ``apply``, also once quotes are dropped (``app''ly``), so
+      ``$'submit'``, variables, xargs, ``bash -c``, eval, env prefixes and ``--env-file`` ask;
+    * a ``landed`` call's sub-command is ``apply`` or is built by the shell (``$'\\x61pply'``,
+      ``${X}ly``, globs, braces, command substitution);
+    * it mentions ``submit_application``.
+
+    A lone ``git commit`` / ``git tag`` only carries a message, so its text is not inspected
+    unless it contains ``$(`` or a backtick.
+    """
+    if _is_plain_git_message(command):
+        return False
+    joined = QUOTE_CHARS_RE.sub("", command)
+    if APPLY_SUBMIT_CODE_RE.search(command) or APPLY_SUBMIT_CODE_RE.search(joined):
+        return True
+    names_landed = bool(LANDED_WORD_RE.search(command) or LANDED_WORD_RE.search(joined))
+    names_apply = bool(APPLY_WORD_RE.search(command) or APPLY_WORD_RE.search(joined))
+    groups = _landed_groups(command)
+    if groups is None:
+        risky = names_landed
+    else:
+        risky = any(g == "apply" or (g and not STATIC_GROUP_RE.fullmatch(g)) for g in groups)
+    if (names_landed and names_apply) or risky:
+        return not _is_safe_apply_step(command)
+    return False
+
+
+def ask(reason: str) -> None:
+    """Send this call to the user's permission prompt (PreToolUse ``permissionDecision: ask``)."""
+    output = {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "ask",
+            "permissionDecisionReason": reason,
+        }
+    }
+    sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
+    sys.exit(0)
 
 
 def check_bash(command: str, cwd: str) -> None:
@@ -288,38 +498,99 @@ def check_bash(command: str, cwd: str) -> None:
                 "direct commits to '" + branch + "' are not allowed. "
                 "Create a feature/* (or release/*, hotfix/*) branch and merge with --no-ff."
             )
+    check_bash_apply(command)
+
+
+def check_bash_apply(command: str) -> None:
+    if needs_apply_confirmation(command):
+        if headless():  # unreachable after check_bash_headless; kept as a second lock
+            deny("headless runs never submit applications (iron rule 4).")
+        ask(APPLY_SUBMIT_MESSAGE)
+
+
+def _inside(path: str, cwd: str, *roots: str) -> bool:
+    target = os.path.realpath(os.path.join(cwd, path))
+    for root in roots:
+        base = os.path.realpath(os.path.join(cwd, root))
+        if target == base or target.startswith(base + os.sep):
+            return True
+    return False
 
 
 def check_headless_write(path: str, cwd: str) -> None:
-    vault = os.path.realpath(os.path.join(cwd, "vault"))
-    target = os.path.realpath(os.path.join(cwd, path))
-    if target != vault and not target.startswith(vault + os.sep):
-        deny("headless runs may only write inside vault/: " + path)
+    """Unattended runs write only Landed's own working files (same as headless.settings.json)."""
+    if not path or not _inside(path, cwd, os.path.join("vault", ".landed")):
+        deny("headless runs may only write inside vault/.landed/: " + (path or "(no path)"))
+
+
+def check_headless_read(path: str, cwd: str) -> None:
+    """In dontAsk mode reads inside the project always run, so the guard confines them.
+
+    ``.git/config``, logs, the databases and local settings stay out of an unattended run.
+    """
+    if not path or not _inside(path, cwd, "vault", os.path.join(".claude", "commands")):
+        deny("headless runs may only read vault/ and .claude/commands/: " + (path or "(no path)"))
+
+
+def check_file_tool(tool: str, tool_input: "dict[str, object]", cwd: str) -> None:
+    path = _text(tool_input.get("file_path")) or _text(tool_input.get("notebook_path"))
+    if path and is_secret_path(path):
+        deny("access to secret files is not allowed: " + os.path.basename(path))
+    if path and tool != "Read" and is_master_resume(path) and not master_edit_allowed():
+        deny(MASTER_MESSAGE)
+    if headless():
+        if tool == "Read":
+            check_headless_read(path, cwd)
+        else:
+            check_headless_write(path, cwd)
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
 
 
 def main() -> None:
     try:
         payload = json.load(sys.stdin)
     except ValueError:
+        payload = None
+    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input") or {}, dict):
+        if headless():  # fail closed when nobody is watching
+            deny("the hook input could not be parsed.")
         return
-    tool = payload.get("tool_name", "")
-    tool_input = payload.get("tool_input") or {}
-    cwd = payload.get("cwd") or os.getcwd()
+    try:
+        check_payload(payload)
+    except SystemExit:
+        raise
+    except Exception:  # a crashing guard must not wave a call through
+        if headless():
+            deny("the guard could not check this call.")
+        if payload.get("tool_name") == "Bash":
+            ask("The safety hook could not check this command. Approve only if you expected it.")
 
-    if tool in {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"}:
-        path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        if path and is_secret_path(path):
-            deny("access to secret files is not allowed: " + os.path.basename(path))
-        if path and tool != "Read" and is_master_resume(path) and not master_edit_allowed():
-            deny(MASTER_MESSAGE)
-        if path and tool != "Read" and headless():
-            check_headless_write(path, cwd)
+
+def check_payload(payload: "dict[str, object]") -> None:
+    tool = _text(payload.get("tool_name"))
+    raw_input = payload.get("tool_input") or {}
+    tool_input: "dict[str, object]" = raw_input if isinstance(raw_input, dict) else {}
+    cwd = _text(payload.get("cwd")) or os.getcwd()
+    if headless():
+        key = "command" if tool == "Bash" else "file_path" if tool in FILE_TOOLS else ""
+        if not tool or (key and not isinstance(tool_input.get(key, ""), str)):
+            deny("the hook input could not be parsed.")
+        if tool == "Bash" and not isinstance(tool_input.get("command"), str):
+            deny("the hook input could not be parsed.")
+
+    if tool in FILE_TOOLS:
+        check_file_tool(tool, tool_input, cwd)
     elif tool in {"Grep", "Glob"}:
-        path = tool_input.get("path") or ""
+        path = _text(tool_input.get("path"))
         if path and is_secret_path(path):
             deny("searching inside secret files is not allowed: " + os.path.basename(path))
+        if headless():
+            check_headless_read(path, cwd)
     elif tool == "Bash":
-        check_bash(tool_input.get("command") or "", cwd)
+        check_bash(_text(tool_input.get("command")), cwd)
     elif headless() and tool in {"WebFetch", "WebSearch"}:
         deny("headless runs do not browse the web; intel uses the landed CLI.")
 

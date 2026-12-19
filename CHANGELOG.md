@@ -63,6 +63,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   scope-less tokens are refused; an e-mail can change a status only on strong evidence; model-only
   verdicts never change a status; subjects cannot become Dataview queries; fixture writes are
   refused in headless runs.
+- Guard hook and permissions: any command that names `landed` and `apply` (also when the shell
+  builds the word from quotes, `$'…'`, `${…}`, globs or braces) asks the user, unless it is
+  exactly `uv run landed --json apply preflight|start|abort …`; `landed` is pre-approved group by
+  group (no more `Bash(uv:*)` / `Bash(uv run landed:*)`, free-URL `intel fetch` and
+  `publish_to_github.sh` prompt); slash commands list only the commands they use; headless runs
+  read only `vault/` and `.claude/commands/`, write only `vault/.landed/`, reject unquoted globs,
+  treat `LANDED_HEADLESS` like the CLI does and deny malformed hook input.
 
 ### Fixed
 - Headless allow-list used `Write(path)`, which Claude Code never matches; now `Edit(path)`.
