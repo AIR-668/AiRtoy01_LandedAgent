@@ -53,6 +53,7 @@ from landed_agent.preferences import (
     JobPreferences,
     load_preferences,
 )
+from landed_agent.protected_paths import check_not_protected, resolve_out
 from landed_agent.schemas import JobNote, JobStatus, Tier, TimelineEntry, clean_company_name
 from landed_agent.schemas import single_line as _single_line
 from landed_agent.scoring import (
@@ -446,7 +447,9 @@ def _own_packet(path: Path, digest: str) -> bool:
 
 
 def _check_out(target: Path, vault: VaultPaths) -> Path:
-    """``--out`` rules: a ``.json`` file, and inside the vault only under ``.landed/``."""
+    """``--out`` rules: a ``.json`` file, and inside the vault only under ``.landed/`` — but
+    never in ``.landed/apply/``, ``.landed/intel/`` or ``99_Attachments/Receipts/`` (exit 2,
+    ``path_not_allowed``; see :mod:`landed_agent.protected_paths`)."""
     target = target.expanduser()
     if target.suffix.lower() != ".json":
         raise VaultError(
@@ -454,7 +457,8 @@ def _check_out(target: Path, vault: VaultPaths) -> Path:
             why="`--out` 只写 JSON 评分包，避免误覆盖笔记或其他文件。",
             fix="换一个以 .json 结尾的路径，或去掉 `--out` 使用默认位置（vault/.landed/scout/）。",
         )
-    resolved = target.resolve()
+    check_not_protected(target, vault)
+    resolved = resolve_out(target)
     root, state = vault.root.resolve(), vault.state_dir.resolve()
     if resolved.is_relative_to(root) and not resolved.is_relative_to(state):
         raise VaultError(

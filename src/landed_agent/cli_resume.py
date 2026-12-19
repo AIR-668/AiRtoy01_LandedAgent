@@ -36,6 +36,7 @@ from landed_agent.errors import (
 )
 from landed_agent.fact_audit import AuditReport, audit
 from landed_agent.fact_bank import FactBank, load_master_resume, save_fact_bank
+from landed_agent.protected_paths import check_not_protected, is_inside
 from landed_agent.resume_models import TailoredResume
 from landed_agent.schemas import JobRecord, JobStatus, wikilink_target
 
@@ -80,11 +81,14 @@ def _rel(path: Path, vault: VaultPaths) -> str:
 
 
 def _check_output(path: Path, suffix: str, vault: VaultPaths) -> Path:
-    """Refuse ``--out`` paths that could clobber notes or the user's profile.
+    """Refuse ``--out`` paths that could clobber notes, the user's profile or workflow state.
 
     The file must carry the command's own suffix (so no ``.md`` note can be overwritten) and may
     not resolve into ``01_Profile_Base/`` — the Master Résumé is the user's record of facts
-    (iron rule 1) and nothing generated belongs next to it.
+    (iron rule 1) and nothing generated belongs next to it — nor into ``.landed/apply/``,
+    ``.landed/intel/`` or ``99_Attachments/Receipts/`` (exit 2, ``path_not_allowed``): ``resume``
+    is pre-approved for the agent, and a file written there could replace an application's saved
+    state, its screenshot or its receipt.
     """
     if path.suffix.lower() != suffix:
         raise LandedError(
@@ -94,14 +98,13 @@ def _check_output(path: Path, suffix: str, vault: VaultPaths) -> Path:
             code="invalid_output_path",
             title="输出路径不可用",
         )
-    profile = vault.master_resume.parent.resolve()
-    if path.resolve().is_relative_to(profile):
+    if is_inside(path, vault.master_resume.parent):
         raise VaultError(
             "不能把生成的文件写进 01_Profile_Base/",
             why="母版简历和个人资料只能由你本人编辑，生成的文件不能放在那里或覆盖它们。",
             fix="去掉 --out 用默认位置，或换到 vault/.landed/ 或 vault 之外的目录。",
         )
-    return path
+    return check_not_protected(path, vault)
 
 
 def _next_step(text: str) -> None:
