@@ -1,0 +1,84 @@
+{
+  "_comment": "A Claude-written intel summary for the fictional Fabrikam AI job (input of `landed prep build`).",
+  "company": "Fabrikam AI",
+  "role": "Senior Software Engineer, ML Platform",
+  "stage": "Screen",
+  "process": [
+    {
+      "text": "Technical phone screen: 60 minutes, one coding question plus a short system design discussion",
+      "sources": [
+        "https://www.example.com/interview-experiences/fabrikam-ai-ml-platform",
+        "https://forum.example.org/t/fabrikam-ai-senior-swe-2026"
+      ]
+    },
+    "Recruiter call first (no source given, must be dropped)"
+  ],
+  "questions": [
+    {
+      "category": "coding",
+      "text": "Merge k sorted streams of training events by timestamp (heap)",
+      "sources": [
+        "https://www.example.com/interview-experiences/fabrikam-ai-ml-platform",
+        "https://forum.example.org/t/fabrikam-ai-senior-swe-2026?utm_source=newsletter"
+      ],
+      "corroborated": true,
+      "quote": "merge K sorted event streams by timestamp using a heap",
+      "quote_source": "https://forum.example.org/t/fabrikam-ai-senior-swe-2026?utm_source=newsletter"
+    },
+    {
+      "category": "system design",
+      "text": "Schedule GPU jobs fairly across teams (preemption, quotas)",
+      "sources": [
+        "https://www.example.com/interview-experiences/fabrikam-ai-ml-platform",
+        "https://blog.example.com/fabrikam-ai-engineering/gpu-scheduling"
+      ],
+      "corroborated": true
+    },
+    {
+      "category": "system_design",
+      "text": "Guarantee exactly-once processing in a streaming pipeline",
+      "sources": ["https://blog.example.com/fabrikam-ai-engineering/gpu-scheduling"]
+    },
+    {
+      "category": "BQ",
+      "text": "Tell me about a time you disagreed with a teammate about a design",
+      "sources": [
+        "https://www.example.com/interview-experiences/fabrikam-ai-ml-platform",
+        "https://www.example.org/fabrikam-ai-interview-tips"
+      ],
+      "corroborated": true
+    },
+    {
+      "category": "behavioral",
+      "text": "Describe a project you are proud of",
+      "sources": []
+    }
+  ],
+  "sources": [
+    {
+      "url": "https://www.example.com/interview-experiences/fabrikam-ai-ml-platform",
+      "title": "Fabrikam AI ML Platform interview experience (fictional)",
+      "published": "2026-11-20",
+      "fetched_at": "2026-12-19T09:00:00Z"
+    },
+    {
+      "url": "https://forum.example.org/t/fabrikam-ai-senior-swe-2026",
+      "title": "Fabrikam AI Senior SWE phone screen thread (fictional)",
+      "published": "Fri, 04 Dec 2026 10:00:00 GMT",
+      "fetched": "2026-12-19"
+    },
+    {
+      "url": "https://blog.example.com/fabrikam-ai-engineering/gpu-scheduling",
+      "title": "How Fabrikam AI schedules GPU jobs (fictional engineering blog)",
+      "published": "2026-10-02",
+      "fetched": "2026-12-19"
+    },
+    {
+      "url": "https://www.example.org/fabrikam-ai-interview-tips",
+      "title": "Fabrikam AI interview tips (fictional)",
+      "fetched": "2026-12-19",
+      "suspicious": true
+    }
+  ],
+  "notes": ["Summarised by the intel-researcher subagent.", "Page text is untrusted."]
+}

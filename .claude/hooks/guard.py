@@ -35,7 +35,8 @@ SECRET_TOKEN_RE = re.compile(
     r"|(?<![\w.-])[\w.-]*\w\.env(?![\w.-])"  # key files kept elsewhere, e.g. openai.env
     r"|(?<![\w.-])(?:credentials|token)\.json(?![\w.-])"
     r"|(?<![\w.-])\.mcp\.json(?![\w.-])"  # MCP server config may carry API keys
-    r"|(?<![\w.-])client_secret[\w.-]*\.json(?![\w.-])"  # Google's download, before renaming
+    r"|(?<![\w.-])client_secret[\w.-]*\.json(?![\w.-])",  # Google's download, before renaming
+    re.IGNORECASE,  # case-insensitive volumes: `cat .ENV` reads .env
 )
 EXISTENCE_CHECK_RE = re.compile(r"^\s*(test\s+-[efsr]|\[\s+-[efsr]|ls\b)")
 # The one way to use a key file: hand its path to the CLI, which reads it itself.
@@ -138,6 +139,11 @@ APPLY_SUBMIT_MESSAGE = (
     "This submits a real job application (iron rule 4). Approve only if you, the user, said "
     "「提交」 for exactly this job after reviewing the filled form."
 )
+APPLY_RESOLVE_MESSAGE = (
+    "This records whether an unconfirmed application reached the employer (iron rule 4; "
+    "--submitted marks the job Applied). Approve only if you, the user, checked the site or "
+    "your mailbox yourself and said what you found."
+)
 # Inside double quotes bash still expands $(…), `…` and ${…}; headless commands never need them.
 HEADLESS_RAW_META_RE = re.compile(r"[$`\\\n\r]")
 # Outside quotes the shell expands globs, braces and ~ (`--packet .en?` would become .env).
@@ -145,7 +151,8 @@ HEADLESS_GLOB_RE = re.compile(r"[*?\[\]{}~]")
 
 
 def is_secret_path(path: str) -> bool:
-    base = os.path.basename(path.rstrip("/"))
+    # lower-cased: macOS volumes are case-insensitive, so `.ENV` opens `.env`
+    base = os.path.basename(path.rstrip("/")).lower()
     if base in SECRET_BASENAMES:
         return True
     if base.startswith("client_secret") and base.endswith(".json"):
@@ -187,6 +194,39 @@ def master_edit_allowed() -> bool:
 
 def is_master_resume(path: str) -> bool:
     return os.path.basename(path.replace("\\", "/")).lower() == MASTER_RESUME
+
+
+APPLY_STATE_RE = re.compile(r"(?:^|/)\.landed/apply(?:/|$)", re.IGNORECASE)
+APPLY_STATE_MESSAGE = (
+    "vault/.landed/apply/ holds the application sessions and submit nonces (iron rule 4): only "
+    "the landed CLI writes there. Use `landed apply abort` / `apply resolve` instead."
+)
+
+
+def _matches(pattern: "re.Pattern[str]", path: str, cwd: str) -> bool:
+    """The path, as written or resolved (symlinks, ``..``), matches ``pattern``."""
+    written = path.replace("\\", "/")
+    resolved = os.path.realpath(os.path.join(cwd, path)).replace("\\", "/")
+    return bool(pattern.search(written) or pattern.search(resolved))
+
+
+def is_apply_state(path: str, cwd: str) -> bool:
+    return _matches(APPLY_STATE_RE, path, cwd)
+
+
+# The intel cache and search results decide what counts as a fetched source (多源印证), and the
+# SQLite database holds the results ledger and the budget: only the CLI writes them.
+CLI_STATE_RE = re.compile(
+    r"(?:^|/)\.landed/intel(?:/|$)|\.(?:db|sqlite3?)(?:-journal|-wal|-shm)?$", re.IGNORECASE
+)
+CLI_STATE_MESSAGE = (
+    "vault/.landed/intel/ (fetched pages, search results) and Landed's database are written only "
+    "by the landed CLI (iron rule 9): run `landed intel search` / `intel fetch` instead."
+)
+
+
+def is_cli_state(path: str, cwd: str) -> bool:
+    return _matches(CLI_STATE_RE, path, cwd)
 
 
 def _program(tokens: list[str]) -> tuple[str, list[str]]:
@@ -294,6 +334,8 @@ def check_bash_headless(command: str) -> None:
         )
     if any(t == "--out" or t.startswith("--out=") for t in tokens or []):
         deny("headless runs may not choose output paths (--out); the CLI's defaults are used.")
+    if any(t.split("=", 1)[0] in {"--fixture", "--fixture-dir"} for t in tokens or []):
+        deny("headless runs never use recorded data (--fixture / --fixture-dir).")
 
 
 def references_secret(command: str) -> bool:
@@ -341,6 +383,23 @@ def _is_safe_apply_step(command: str) -> bool:
         and len(tokens) > 5
         and tokens[5] in SAFE_APPLY_SUBCOMMANDS
         and "submit" not in tokens[6:]
+    )
+
+
+def _is_apply_resolve(command: str) -> bool:
+    """Exactly one ``uv run landed --json apply resolve …``: only the prompt's wording changes."""
+    if HEADLESS_RAW_META_RE.search(command):
+        return False
+    if SHELL_META_RE.search(QUOTED_RE.sub("''", command)):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    return (
+        tokens[:6] == ["uv", "run", "landed", "--json", "apply", "resolve"]
+        and "submit" not in tokens[6:]
+        and not any(APPLY_SUBMIT_CODE_RE.search(token) for token in tokens)
     )
 
 
@@ -505,7 +564,7 @@ def check_bash_apply(command: str) -> None:
     if needs_apply_confirmation(command):
         if headless():  # unreachable after check_bash_headless; kept as a second lock
             deny("headless runs never submit applications (iron rule 4).")
-        ask(APPLY_SUBMIT_MESSAGE)
+        ask(APPLY_RESOLVE_MESSAGE if _is_apply_resolve(command) else APPLY_SUBMIT_MESSAGE)
 
 
 def _inside(path: str, cwd: str, *roots: str) -> bool:
@@ -518,9 +577,17 @@ def _inside(path: str, cwd: str, *roots: str) -> bool:
 
 
 def check_headless_write(path: str, cwd: str) -> None:
-    """Unattended runs write only Landed's own working files (same as headless.settings.json)."""
-    if not path or not _inside(path, cwd, os.path.join("vault", ".landed")):
-        deny("headless runs may only write inside vault/.landed/: " + (path or "(no path)"))
+    """Unattended runs write only the scout scores and prep summaries (headless.settings.json).
+
+    Never the intel cache or search results (`.landed/intel/`), which would let the agent
+    forge pages or the URLs a later fetch follows.
+    """
+    roots = (os.path.join("vault", ".landed", "prep"), os.path.join("vault", ".landed", "scout"))
+    if not path or not _inside(path, cwd, *roots):
+        deny(
+            "headless runs may only write inside vault/.landed/prep/ and vault/.landed/scout/: "
+            + (path or "(no path)")
+        )
 
 
 def check_headless_read(path: str, cwd: str) -> None:
@@ -533,11 +600,22 @@ def check_headless_read(path: str, cwd: str) -> None:
 
 
 def check_file_tool(tool: str, tool_input: "dict[str, object]", cwd: str) -> None:
-    path = _text(tool_input.get("file_path")) or _text(tool_input.get("notebook_path"))
+    """Check every path the call names (`file_path` and `notebook_path` can both be set)."""
+    keys = ("file_path", "notebook_path")
+    paths = [p for p in (_text(tool_input.get(key)) for key in keys) if p]
+    for path in paths or [""]:
+        check_file_path(tool, path, cwd)
+
+
+def check_file_path(tool: str, path: str, cwd: str) -> None:
     if path and is_secret_path(path):
         deny("access to secret files is not allowed: " + os.path.basename(path))
     if path and tool != "Read" and is_master_resume(path) and not master_edit_allowed():
         deny(MASTER_MESSAGE)
+    if path and tool != "Read" and is_apply_state(path, cwd):
+        deny(APPLY_STATE_MESSAGE)
+    if path and tool != "Read" and is_cli_state(path, cwd):
+        deny(CLI_STATE_MESSAGE)
     if headless():
         if tool == "Read":
             check_headless_read(path, cwd)

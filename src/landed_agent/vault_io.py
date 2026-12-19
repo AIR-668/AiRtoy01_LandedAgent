@@ -94,8 +94,11 @@ __all__ = [
     "read_note",
     "render_note",
     "replace_section",
+    "replace_section_block",
     "scan_jobs",
+    "section_block_markers",
     "set_section",
+    "set_section_block",
     "set_status",
     "slugify",
     "timeline_entries",
@@ -200,14 +203,19 @@ def _fsync_dir(directory: Path) -> None:
             os.close(fd)
 
 
-def _write_temp(path: Path, text: str, mode: int) -> Path:
+def _encoded(data: str | bytes) -> bytes:
+    """Text as UTF-8 with newlines untouched; bytes as they are."""
+    return data.encode("utf-8") if isinstance(data, str) else data
+
+
+def _write_temp(path: Path, text: str | bytes, mode: int) -> Path:
     """Write ``text`` to a fsynced temp file next to ``path``; it is removed again on failure."""
     prefix = f".{_trim_bytes(path.name, 100)}."  # the temp name must fit in 255 bytes too
     fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=path.parent)
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(_encoded(text))
             handle.flush()
             os.fsync(handle.fileno())
         tmp.chmod(mode)
@@ -251,11 +259,11 @@ _NO_HARDLINKS = frozenset(
 )
 
 
-def _write_new_file(path: Path, text: str) -> None:
+def _write_new_file(path: Path, text: str | bytes) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _new_file_mode())
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(_encoded(text))
             handle.flush()
             os.fsync(handle.fileno())
     except BaseException:
@@ -264,8 +272,8 @@ def _write_new_file(path: Path, text: str) -> None:
         raise
 
 
-def create_new_text(path: Path, text: str) -> None:
-    """Create ``path`` holding ``text``; never overwrites an existing file.
+def create_new_text(path: Path, text: str | bytes) -> None:
+    """Create ``path`` holding ``text`` (bytes are written as they are); never overwrites.
 
     The text goes to a fsynced temp file that is then hard-linked to ``path``. Linking refuses to
     replace an existing file, so two concurrent runs cannot overwrite each other's note and a
@@ -1222,9 +1230,14 @@ def _numbered(name: str, number: int) -> str:
 
 
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
-_MD_IMAGE = re.compile(r"!\[([^\]\n]*)\]\([^)\n]*\)")  # ![alt](url)
-_MD_IMAGE_REF = re.compile(r"!\[([^\]\n]*)\](?:\[[^\]\n]*\])?")  # ![alt][ref] / ![alt][] / ![alt]
-_MD_LINK = re.compile(r"\[([^\]\n]*)\]\(\s*(?!https?://)[^)\n]*\)", re.IGNORECASE)
+# Bracket / parenthesis bodies allow one nesting level and never scan past the next bracket, so
+# every pattern below stays linear-time on hostile input (100 KB of `[` or `![`).
+_BRACKET_BODY = r"[^\[\]\n]*(?:\[[^\[\]\n]*\][^\[\]\n]*)*"
+_PAREN_BODY = r"[^()\n]*(?:\([^()\n]*\)[^()\n]*)*"
+_MD_IMAGE = re.compile(rf"!\[({_BRACKET_BODY})\]\({_PAREN_BODY}\)")  # ![alt](url)
+# ![alt][ref] / ![alt][] / ![alt] / ![[embed]]
+_MD_IMAGE_REF = re.compile(rf"!\[(\[?{_BRACKET_BODY})\](?:\[{_BRACKET_BODY}\])?")
+_MD_LINK = re.compile(rf"\[({_BRACKET_BODY})\]\((?![ \t]*https?://){_PAREN_BODY}\)", re.IGNORECASE)
 _MD_LINK_DEF = re.compile(
     r"^[ \t]*(?:>[ \t]?)*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?\[[^\]\n]+\]:[ \t]*<?([^\s>]*)>?.*$",
     re.MULTILINE,
@@ -1745,3 +1758,112 @@ def _merge_company(path: Path, new_domains: list[str], updates: Mapping[str, str
             changed = True
     if changed:
         write_note(note)
+
+
+# ── Landed-managed blocks inside a section (Stage 6: company-note intel / STAR mapping) ──────
+
+_BLOCK_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+# The hint `ensure_company_note` writes into empty company sections (see `_company_body`).
+_PREP_HINT = re.compile(r"^暂无，运行 `/prep [^`\n]*` 补充。$")
+
+
+def section_block_markers(block_id: str) -> tuple[str, str]:
+    """``(start, end)`` marker lines of a managed block: ``%% landed:<id> start %%`` / ``end``.
+
+    The markers are Obsidian comments, so they are invisible in reading view.
+
+    Raises:
+        ValueError: ``block_id`` is not lower-case ``a-z0-9-`` (≤ 40 characters).
+    """
+    if not _BLOCK_ID.match(block_id):
+        msg = f"invalid block id {block_id!r}"
+        raise ValueError(msg)
+    return f"%% landed:{block_id} start %%", f"%% landed:{block_id} end %%"
+
+
+def _block_span(
+    lines: Sequence[str], start: int, end: int, markers: tuple[str, str]
+) -> tuple[int, int] | None:
+    """``(start marker index, end marker index)`` inside ``lines[start:end]`` (outside fences).
+
+    An end marker pairs with the nearest start marker before it, so a stray start marker (a
+    block whose end was deleted) is skipped instead of swallowing the text after it.
+    """
+    hidden, _ = _fence_scan(lines, start)
+    begin: int | None = None
+    for index in range(start, end):
+        if index in hidden:
+            continue
+        text = lines[index].strip()
+        if text == markers[0]:
+            begin = index
+        elif begin is not None and text == markers[1]:
+            return begin, index
+    return None
+
+
+_ANY_BLOCK_MARKER = re.compile(r"^\s*%%\s*landed:")
+
+
+def _defuse_markers(body: str) -> str:
+    """Escape lines of untrusted block text that look like block markers (``%% landed:…``)."""
+    return "\n".join(
+        line.replace("%%", "\\%\\%") if _ANY_BLOCK_MARKER.match(line) else line
+        for line in body.split("\n")
+    )
+
+
+def set_section_block(content: str, title: str, block_id: str, markdown: str) -> str:
+    """Return ``content`` with block ``block_id`` of H2 ``title`` set to ``markdown`` (pure).
+
+    The block is the lines between :func:`section_block_markers`; only they are replaced, so the
+    user's own text in the section (above or below the block) and every other section stay byte
+    for byte. Without a block, one is appended at the end of the section after a blank line, and
+    the ``暂无，运行 `/prep …` 补充。`` placeholder of :func:`ensure_company_note` is dropped.
+    A missing section is created at its canonical position (see :func:`set_section`).
+    ``markdown`` is untrusted: it cannot add or hide H2 sections, and lines in it that look like
+    block markers are escaped. A start marker without an end marker is not a block (it is left
+    alone and a new block is appended); an end marker pairs with the nearest start before it.
+
+    Raises:
+        ValueError: invalid ``block_id``.
+    """
+    markers = section_block_markers(block_id)
+    body = _defuse_markers(_safe_markdown(markdown))
+    inner = [line + "\n" for line in body.split("\n")] if body else []
+    title = single_line(title).strip()
+    lines = _split_lines(content)
+    span = _find_section(lines, title)
+    if span is None:
+        block_text = "\n".join([markers[0], *(body.split("\n") if body else []), markers[1]])
+        return set_section(content, title, block_text)
+    heading, start, end = span
+    _ensure_newline(lines, heading)
+    found = _block_span(lines, start, end, markers)
+    if found is not None:
+        begin, stop = found
+        lines[begin + 1 : stop] = inner
+        return "".join(lines)
+    kept = [line for line in lines[start:end] if not _PREP_HINT.match(line.strip())]
+    while kept and not kept[-1].strip():
+        kept.pop()
+    if kept:
+        kept[-1] = kept[-1] if kept[-1].endswith("\n") else kept[-1] + "\n"
+        kept.append("\n")
+    block = [markers[0] + "\n", *inner, markers[1] + "\n"]
+    lines[start:end] = kept + block + (["\n"] if end < len(lines) else [])
+    return "".join(lines)
+
+
+def replace_section_block(path: Path, title: str, block_id: str, markdown: str) -> bool:
+    """Set managed block ``block_id`` of section ``title`` in the note at ``path`` (atomic write).
+
+    Returns False when nothing changed (no write). See :func:`set_section_block`.
+    """
+    note = read_note(path)
+    updated = set_section_block(note.content, title, block_id, markdown)
+    if updated == note.content:
+        return False
+    note.content = updated
+    write_note(note)
+    return True

@@ -376,6 +376,13 @@ def test_single_line(raw: str, expected: str) -> None:
         ("C3.ai", "C3.ai"),
         ("Contoso\n## 时间线", "Contoso 时间线"),
         ("Tailspin Payments", "Tailspin Payments"),
+        # no inline code (a live Dataview query) and no %% comment in the company note's H1
+        ("Evil`= this.file.name` Co", "Evil= this.file.name Co"),
+        ("Evil`$=dv.current()`", "Evil$=dv.current()"),
+        ("Evil %% hidden %% Co", "Evil hidden Co"),
+        ("100% Pure", "100 Pure"),
+        ("``%%", ""),
+        ("Contoso\u061c Labs", "Contoso Labs"),
     ],
 )
 def test_clean_company_name(raw: str, expected: str) -> None:

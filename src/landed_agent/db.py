@@ -75,6 +75,16 @@ MIGRATIONS: list[str] = [
         processed_at TEXT NOT NULL
     );
     """,
+    # v3 — search results files `landed intel search` wrote with a live provider (cli_prep):
+    # only these, unchanged (same sha256), may drive a live `intel fetch --from`.
+    """
+    CREATE TABLE IF NOT EXISTS intel_results (
+        path       TEXT PRIMARY KEY,
+        sha256     TEXT NOT NULL,
+        provider   TEXT NOT NULL,
+        written_at TEXT NOT NULL
+    );
+    """,
 ]
 
 _VERSION_TABLE = """
