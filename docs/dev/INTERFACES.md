@@ -257,7 +257,7 @@ work_authorization: "F-1 OPT (STEM), requires H-1B sponsorship"
 ## Certifications
 - [cert.aws.2022] AWS Certified Solutions Architect – Associate (2022)
 ```
-Rules: section names from {Summary, Experience, Projects, Education, Skills, Certifications, Awards};
+Rules: Obsidian comments (`%% … %%`, inline or multi-line) and HTML comments are ignored; section names from {Summary, Experience, Projects, Education, Skills, Certifications, Awards};
 entry heading `### [<id>] <Title> | <Organisation>`; the meta line `> <Location> | <Start> – <End> | tags: a, b`
 (dates `YYYY-MM` or `YYYY`, end may be `Present`); bullets `- [<id>] text`; IDs are unique,
 lower-case, dot-separated; bullet IDs are `<entry id>.<n>`. Lines without an ID are ignored by the
@@ -269,7 +269,7 @@ parser (free notes) and reported as warnings.
   "first_name": "Avery", "last_name": "Lin", "preferred_name": "Avery",
   "email": "avery.lin@example.com", "phone": "+1 (555) 010-0142",
   "location": {"city": "Seattle", "state": "WA", "country": "United States", "postal_code": "98101"},
-  "links": {"linkedin": "…", "github": "…", "portfolio": "…"},
+  "links": {"linkedin": "…", "github": "…", "portfolio": null},   // empty string or null = not set
   "work_authorization": {"authorized_us": true, "requires_sponsorship": true, "visa_status": "F-1 OPT STEM"},
   "education": [{"school": "…", "degree": "M.S.", "field": "Computer Science", "graduation": "2019-06"}],
   "employment": {"current_company": "Northwind Payments", "current_title": "Senior Software Engineer", "years_experience": 6},
@@ -335,7 +335,7 @@ tags: [fintech]
 ```
 Body sections: `## 概览`, `## 在招岗位` (Dataview query), `## 面试情报`, `## 价值观与 STAR 映射`.
 
-### 2.8 Interview prep `04_Interviews/<YYYY-MM-DD>_<Company>_<Stage>_Prep.md` and briefing
+### 2.8 Interview prep `04_Interviews/<YYYY-MM-DD>_<Company>_<Stage>_Prep.md` (date = interview / OA deadline when known, else the generation date) and briefing
 `05_Daily_Briefings/<YYYY-MM-DD>_Briefing.md` — frontmatter `type: interview_prep` (company, job_id,
 stage, interview_date, generated, sources) / `type: briefing` (date). Detailed layout in Stage 6/8.
 
@@ -460,3 +460,278 @@ def export_tracker(vault: VaultPaths, *, out: Path | None = None, today: date | 
 `landed vault validate` (exit 4 on errors) · `landed vault list [--status S] [--tier T]` ·
 `landed vault show <ref>` · `landed vault new-job --company C --role R [--url --location --source --tier --score --jd-file --date]` ·
 `landed vault set-status <ref> <status> [--note] [--date] [--force]` · `landed export excel [--out PATH]`.
+
+## 4. Stage 3 — résumé engine (Milestone 1)
+
+### `fact_bank.py`
+```python
+class Link(BaseModel): label: str; url: str
+class Contact(BaseModel): name; headline: str | None; email: str | None; phone: str | None;
+    location: str | None; links: list[Link] = []; work_authorization: str | None
+class Entry(BaseModel): id; section: str; title: str; org: str; location: str | None;
+    start: str | None; end: str | None; tags: list[str] = []; bullet_ids: list[str] = []
+class Fact(BaseModel): id; section: str; entry_id: str | None
+    kind: Literal["summary", "bullet", "skill", "certification", "award"]
+    text: str; numbers: list[str]; dates: list[str]; proper_nouns: list[str]
+class FactBank(BaseModel): source_path: str | None; source_sha256: str; contact: Contact
+    entries: dict[str, Entry]; facts: dict[str, Fact]; warnings: list[str] = []
+def parse_master_resume(text: str, *, source: Path | None = None) -> FactBank   # §2.3; duplicate/malformed IDs → SchemaValidationError
+def load_master_resume(path: Path) -> FactBank
+def save_fact_bank(bank: FactBank, path: Path) -> None          # JSON (atomic)
+def extract_numbers(text: str) -> list[str]   # normalised: "38%", "420ms"/"420 ms"→"420ms", "$1.2M", "3x", "10,000"→"10000"
+def extract_dates(text: str) -> list[str]     # "2023", "2023-03", month names → "YYYY-MM"
+def extract_proper_nouns(text: str) -> list[str]   # capitalised / CamelCase / ALLCAPS / tech tokens (Go, C++, Node.js)
+```
+
+### Tailored résumé (`resume_models.py`)
+```python
+class TailoredBullet(BaseModel): text: str; source_fact_ids: list[str] (min 1); priority: int = 2   # 1 keep · 2 normal · 3 drop first
+class TailoredEntry(BaseModel): entry_id: str; title: str; org: str; location: str | None; start: str | None;
+    end: str | None; bullets: list[TailoredBullet] = []
+class TailoredSection(BaseModel): name: Literal["Experience", "Projects", "Education", "Certifications", "Awards"];
+    entries: list[TailoredEntry] = []; items: list[TailoredBullet] = []      # items for list-style sections
+class TailoredSkillGroup(BaseModel): label: str; items: list[str]; source_fact_ids: list[str] (min 1)
+class TailoredResume(BaseModel): job_id: str; template: str = "modern_clean"; contact: Contact
+    headline: str | None = None; summary: list[TailoredBullet] = []; sections: list[TailoredSection]
+    skills: list[TailoredSkillGroup] = []; target_keywords: list[str] = []
+```
+Stored at `vault/.landed/tailored/<job_id>.json`.
+
+### `fact_audit.py` (deterministic — no LLM)
+```python
+ViolationKind = Literal["missing_source", "unknown_fact", "cross_entry_source", "number_not_in_source",
+    "date_not_in_source", "proper_noun_not_in_source", "entry_header_mismatch", "unknown_entry",
+    "contact_mismatch", "headline_mismatch", "skill_not_in_source", "empty_text"]
+class Violation(BaseModel): kind: ViolationKind; location: str; detail: str; fact_ids: list[str] = []
+class AuditReport(BaseModel): passed: bool; violations: list[Violation]; checked_bullets: int; warnings: list[str]
+    def to_markdown(self) -> str
+def audit(tailored: TailoredResume, bank: FactBank) -> AuditReport
+```
+Rules: every bullet cites ≥ 1 existing fact; bullets inside an entry may only cite that entry's facts
+(plus `skills.*`); numbers / dates / proper nouns in a bullet must appear in the cited facts (normalised,
+case-insensitive; a small allow-list of generic capitalised words); entry headers (title, org, location,
+start, end) and contact must equal the master exactly; headline must equal the master headline or be
+null; every skill item must appear in its cited skill facts.
+
+### `resume_engine.py`
+```python
+TEMPLATES: tuple[str, ...] = ("modern_clean", "compact_pro")   # src/landed_agent/templates/resume/<name>/{resume.html.j2, style.css}
+class PageCheck(BaseModel): pages: int; fits: bool; overflow_lines: int; overflow_height_pt: float; page_height_pt: float
+class RenderResult(BaseModel): pdf_path: Path; renderer: Literal["weasyprint", "chromium"]; template: str; density: int; check: PageCheck
+def available_renderers() -> list[str]
+def render_html(tailored: TailoredResume, *, template: str = "modern_clean", density: int = 0) -> str   # density 0..3 tightens spacing
+def render_pdf(tailored, out: Path, *, bank: FactBank, template: str | None = None,
+               renderer: str = "auto", density: int = 0) -> RenderResult   # runs audit FIRST → FactAuditError (no PDF written)
+def check_pages(pdf: Path) -> PageCheck
+def extract_text(pdf: Path) -> str
+def verify_text_layer(pdf: Path, *, expected_sections: Sequence[str]) -> TextLayerReport   # ok, missing, order_ok, chars
+def fit_to_one_page(tailored, out: Path, *, bank: FactBank, template: str | None = None, renderer: str = "auto",
+                    max_rounds: int = 3) -> FitResult   # density ↑ first, then drop priority-3 → 2 bullets (oldest entries first);
+                                                       # never drops priority 1; FitResult(tailored, render, actions: list[str])
+def preview_png(pdf: Path, out: Path, *, page: int = 0, scale: float = 2.0) -> Path   # pypdfium2
+```
+
+### `ats.py`
+```python
+def extract_keywords(jd_text: str, *, extra: Sequence[str] = ()) -> list[str]   # tech lexicon + aliases (k8s→Kubernetes, golang→Go)
+class AtsRow(BaseModel): keyword: str; before: bool; after: bool
+class AtsReport(BaseModel): keywords; rows; coverage_before: float; coverage_after: float; added: list[str]; missing: list[str]
+    def to_markdown(self) -> str          # Before → After table for the job note's 匹配度诊断
+def ats_report(keywords: Sequence[str], before_text: str, after_text: str) -> AtsReport
+```
+
+### CLI (Stage 3)
+`landed resume facts [--out]` · `landed resume audit <tailored.json>` (exit 4 on violations) ·
+`landed resume build <tailored.json> [--template] [--renderer] [--fit] [--job <ref>] [--out]` —
+with `--job`: PDF → `99_Attachments/Resumes/<date>_<Company>_<Role>.pdf`, job `resume_pdf` set, ATS
+report written to 匹配度诊断, status → Tailored (when Discovered), Excel re-exported ·
+`landed resume ats --job <ref> [--pdf] [--keywords k1,k2]` · `landed resume preview <pdf> [--out]` ·
+`landed resume templates`.
+
+## 5. Stage 4 — `/scout`
+
+### `preferences.py`
+```python
+class SearchPrefs(BaseModel): keywords: list[str]; locations: list[str]; remote_ok: bool = True; hours_old: int = 72
+    sites: list[str] = ["linkedin", "indeed", "google"]; results_per_search: int = 25; country_indeed: str = "USA"
+class FilterPrefs(BaseModel): blacklist_companies: list[str] = []; blacklist_keywords: list[str] = []
+    exclude_levels: list[str] = []; min_salary_usd: int | None = None
+class VisaPrefs(BaseModel): needs_sponsorship: bool = False; status: str | None = None
+class ScoringPrefs(BaseModel): weights: dict[str, float] = {"skill": .5, "visa": .3, "salary": .2}
+    tier_thresholds: dict[str, int] = {"A": 85, "B": 70, "C": 55}
+class JobPreferences(BaseModel): search; filters; visa; scoring; notes: str = ""
+def load_preferences(path: Path) -> JobPreferences      # §2.5; SchemaValidationError with field + fix
+```
+
+### `scraper_jobs.py` (python-jobspy; see LIBRARY_APIS §1)
+```python
+class RawJob(BaseModel): source: str; title: str; company: str; url: str; apply_url: str | None
+    location: str | None; description: str = ""; date_posted: date | None; is_remote: bool | None
+    salary_min: float | None; salary_max: float | None; salary_currency: str | None; salary_interval: str | None
+    job_type: str | None; external_id: str | None
+class ScrapeResult(BaseModel): jobs: list[RawJob]; errors: dict[str, str]; queries: int
+def scrape(prefs: JobPreferences, *, limit: int | None = None, scrape_fn: Callable[..., Any] | None = None,
+           min_interval_s: float = 2.0) -> ScrapeResult   # one call per (keyword, location, site); a failing
+                                                         # site is recorded in errors, others continue
+def normalize_row(row: Mapping[str, Any]) -> RawJob | None   # NaN-safe; annual salary normalisation
+def apply_filters(jobs: Sequence[RawJob], prefs) -> FilterResult  # kept, rejected: list[Rejected(job, reason)]
+def dedupe(jobs, store: DedupStore) -> DedupeResult             # new, duplicates (read-only: does NOT mark)
+def load_fixture(path: Path) -> list[RawJob]
+```
+
+### `scoring.py`
+```python
+class ScoreBreakdown(BaseModel): skill: int; visa: int; salary: int   # 1..5 each
+    skill_reason: str; visa_reason: str; salary_reason: str; summary: str; strengths: list[str] = []; gaps: list[str] = []
+class ScoredJob(BaseModel): job: RawJob; scores: ScoreBreakdown; match_score: int; tier: Tier; hard_stop: str | None = None
+def compute_match(scores: ScoreBreakdown, weights: Mapping[str, float]) -> int     # round(100 × Σ wᵢsᵢ / (5 × Σ wᵢ))
+def assign_tier(match: int, thresholds: Mapping[str, int]) -> Tier
+def detect_hard_stop(job: RawJob, prefs) -> str | None   # e.g. needs sponsorship + "unable to sponsor" → reason;
+                                                        # a hard stop forces tier Skip but never edits the scores
+def score_with_openai(jobs, *, prefs, profile_text: str, llm: LLMClient, batch_size: int = 8) -> list[ScoredJob]
+def build_claude_packet(jobs, *, prefs, profile_text: str) -> dict[str, Any]     # rubric + jobs for Claude to score
+def apply_claude_scores(jobs, scores: Mapping[str, ScoreBreakdown], *, prefs) -> list[ScoredJob]   # keyed by url_hash
+```
+
+### `scout.py`
+```python
+class ScoutReport(BaseModel): fetched; filtered_out; duplicates; scored; created: list[str]; by_tier: dict[str, int]
+    top: list[ScoredJob]; errors: dict[str, str]; dry_run: bool; cost_usd: float; packet_path: str | None
+def run_scout(settings, *, dry_run: bool = False, limit: int | None = None, fixture: Path | None = None,
+              backend: Literal["auto", "openai", "claude"] = "auto", scrape_fn=None, llm=None, store=None,
+              today: date | None = None) -> ScoutReport
+def ingest(scored: Sequence[ScoredJob], *, settings, store, today: date | None = None) -> list[Path]
+    # A/B → 02_Jobs note (diagnosis + cleaned JD) + 03_Companies link; every job marked seen in the store
+```
+Claude backend: `run_scout(backend="claude")` writes `vault/.landed/scout/<date>_packet.json` and returns
+with `packet_path`; the slash command scores and calls `landed scout ingest --packet P --scores S`.
+Dry-run never writes notes and never marks jobs as seen.
+
+### CLI (Stage 4)
+`landed scout run [--dry-run] [--limit N] [--fixture PATH] [--backend auto|openai|claude]` ·
+`landed scout score <raw.json> [--backend] [--out]` · `landed scout ingest --packet P --scores S`.
+
+## 6. Stage 5 — `/sync-gmail` (read-only)
+
+### `gmail_client.py`
+```python
+SCOPES: tuple[str, ...] = ("https://www.googleapis.com/auth/gmail.readonly",)   # never anything else
+ATS_SENDER_DOMAINS: frozenset[str]   # greenhouse.io, greenhouse-mail.io, lever.co, hire.lever.co, myworkday.com,
+    # workday.com, ashbyhq.com, smartrecruiters.com, icims.com, jobvite.com, taleo.net, successfactors.com,
+    # bamboohr.com, workable.com, hackerrank.com, hackerrankforwork.com, codesignal.com, codility.com,
+    # karat.com, hirevue.com, linkedin.com, indeed.com, wellfound.com, ...
+class EmailMessage(BaseModel): message_id: str; thread_id: str; sender: str; sender_email: str
+    sender_domain: str; subject: str; snippet: str; date: datetime; labels: list[str] = []
+def authorize(credentials_path: Path, token_path: Path, *, flow_factory: Callable[..., Any] | None = None) -> Any
+    # InstalledAppFlow.run_local_server(port=0); token written atomically with chmod 600
+def load_credentials(token_path: Path, *, refresh: bool = True) -> Any   # MissingCredentialError → fix "landed setup gmail"
+class GmailReader:                        # wraps a googleapiclient service; ONLY messages.list / messages.get
+    def __init__(self, service: Any, *, max_retries: int = 3) -> None
+    def search(self, query: str, *, max_results: int = 200) -> list[EmailMessage]   # format="metadata"
+def build_queries(*, companies: Sequence[str], domains: Sequence[str], lookback_days: int,
+                  max_len: int = 1400) -> list[str]   # newer_than:Nd + (from:ats OR from:domain OR "Company" …), split by length
+def get_reader(settings: Settings) -> GmailReader
+```
+
+### `email_rules.py` / `email_classifier.py`
+```python
+def prefilter(msg: EmailMessage, *, company_domains: Collection[str], company_names: Collection[str]) -> tuple[bool, str]
+EmailCategory = Literal["confirmation", "oa_invite", "interview_invite", "rejection", "offer",
+                        "recruiter_outreach", "other"]
+class EmailClassification(BaseModel): category: EmailCategory; confidence: float; deadline: date | None
+    interview_date: date | None; platform: str | None; duration_minutes: int | None; onsite: bool = False
+    company_guess: str | None; role_guess: str | None; reasons: list[str]; method: Literal["rules", "llm"]
+def classify_rules(msg: EmailMessage, *, today: date) -> EmailClassification
+def classify(msg, *, llm: LLMClient | None = None, today: date | None = None,
+             threshold: float = 0.75) -> EmailClassification   # rules first; LLM only below threshold (subject+snippet only)
+def extract_deadline(text: str, *, reference: date) -> date | None
+def extract_duration_minutes(text: str) -> int | None
+def detect_platform(text: str, sender_domain: str) -> str | None
+```
+
+### `email_sync.py`
+```python
+CATEGORY_TO_STATUS: Mapping[EmailCategory, JobStatus | None]  # confirmation→Applied, oa_invite→OA,
+    # interview_invite→Screen (Onsite when cls.onsite), rejection→Rejected, offer→Offer, others→None
+class MatchResult(BaseModel): job_id: str | None; confidence: float; method: Literal["thread", "company+role", "company", "none"]; candidates: list[str]
+def match_email(msg, cls, jobs: Sequence[JobRecord], companies: Sequence[CompanyNote]) -> MatchResult
+class SyncAction(BaseModel): message_id; job_id; category; from_status; to_status | None; changed: bool; summary: str; deadline: date | None
+class PendingItem(BaseModel): message_id; date; sender_domain; subject; category; confidence; reason; candidates: list[str]
+class SyncReport(BaseModel): scanned; prefiltered_out; already_processed; actions: list[SyncAction]; pending: list[PendingItem]
+    new_interviews: list[str]; dry_run: bool; cost_usd: float; briefing_path: str | None
+def sync_gmail(settings, *, reader: GmailReader | None = None, store: DedupStore | None = None,
+               llm: LLMClient | None = None, lookback_days: int | None = None, dry_run: bool = False,
+               today: date | None = None, min_confidence: float = 0.75) -> SyncReport
+def write_pending(vault: VaultPaths, day: date, items: Sequence[PendingItem]) -> Path   # "## 待人工确认" in today's briefing
+```
+Rules: oldest message first; processed `message_id`s are skipped (idempotent); a matched + confident
+email updates `status` (only legal transitions — otherwise just the timeline), `last_email_date`,
+`next_deadline`/`next_deadline_label`, `gmail_thread_id`, and appends a one-line timeline summary
+(never the body). Low confidence / unmatched → pending, status untouched. OA / interview invites are
+listed in `new_interviews` so `/sync-gmail` can run `/prep`.
+
+### CLI (Stage 5)
+`landed setup gmail` (guided OAuth) · `landed gmail status` · `landed gmail sync [--days N] [--dry-run] [--fixture PATH]`
+· `landed gmail classify <messages.json>` (debug, offline).
+
+## 7. Stage 6 — `/prep`
+
+- `search_client.py`: `SearchResult(url, title, snippet, published: date | None, source, score)`;
+  `SearchClient` protocol `search(query, *, max_results=5, days=None) -> list[SearchResult]`;
+  `TavilySearch`, `ExaSearch`, `FixtureSearch(path)`; `get_search_client(settings)`
+  (MissingCredentialError when neither key is set); `build_intel_queries(company, role, stage) -> list[str]`;
+  `search_all(client, queries, *, max_results, min_interval_s) -> list[SearchResult]` (dedup by normalised URL).
+- `scraper_intel.py`: `IntelDoc(url, title, markdown, fetched_at, from_cache, ok, error)`;
+  `fetch_markdown(urls, *, cache_dir, ttl_days=7, fetcher=None, now=None) -> list[IntelDoc]` (default
+  fetcher = crawl4ai `AsyncWebCrawler` + `PruningContentFilter` → `fit_markdown`; cache = one `.md` +
+  `.json` meta per URL hash); `clean_markdown(md, *, max_chars=20000) -> str`.
+- `star_matcher.py`: `StarStory` (§2.6 + parsed S/T/A/R); `load_stories(dir)`; `CompanyValue(key, name,
+  description, keywords)`; `VALUE_FRAMEWORKS` (`amazon_lp`, `google`, `meta`, `generic`);
+  `values_for(company_note | None, framework=None)`; `match_stories(stories, values, *, embed=None,
+  min_score=0.2, top_k=2) -> StarMapping(matches, gaps(value, suggestion), method)`.
+- `prep_builder.py`: `QuestionItem(category: coding|system_design|behavioral|oa|process, text, sources,
+  corroborated)`; `IntelSummary(company, role, stage, process, questions, sources, notes)`;
+  `summarize_heuristic(docs, *, company) -> IntelSummary` (offline fallback); `render_prep_doc(...) -> str`;
+  `write_prep(settings, *, ref | company, stage, interview_date, summary, mapping, today) -> Path`
+  (04_Interviews note + company note sections + job `prep_doc`); `run_prep(settings, *, ref, stage=None,
+  interview_date=None, search=None, fetcher=None, embed=None, today=None) -> PrepReport`.
+- CLI: `landed intel search <company> [--role --stage --fixture]` · `landed intel fetch <url…> | --from results.json`
+  · `landed prep run <ref> [--stage --date]` · `landed prep build <ref> --summary summary.json` · `landed prep star [--company]`.
+
+## 8. Stage 7 — `/apply` (assist by default)
+
+- `applicant_profile.py`: `ApplicantProfile` (§2.4) + `load_applicant_profile(path)`.
+- `submit_guard.py`: `ApplyState` = NAVIGATING → FILLING → REVIEW_REQUIRED → SUBMITTING → SUBMITTED |
+  SUBMITTED_UNCONFIRMED | ABORTED; `ReviewReason` = CAPTCHA, LOGIN_REQUIRED, ACCOUNT_CREATION,
+  OPEN_QUESTION, UNKNOWN_REQUIRED_FIELD, UPLOAD_FAILED, FINAL_SUBMIT. `SubmitGuard(mode, *, headless)`
+  validates edges, records history, and `can_submit()` is True only after an explicit human "submit"
+  decision on a FINAL_SUBMIT review (mode `auto` may skip FINAL_SUBMIT only when no other reason is
+  open); always False when headless (`LANDED_HEADLESS=1`). SUBMITTED_UNCONFIRMED is never recorded as Applied.
+- `form_filler.py` (deterministic Playwright): `SUBMIT_GUARD_JS` init script blocks every form submit /
+  submit-button click unless `window.__landedAllowSubmit === true` and counts blocked attempts;
+  `fill_form(page, profile, resume_pdf, *, answers={}) -> FillReport(fields, unfilled_required,
+  open_questions, file_uploaded, captcha_detected, login_detected)`; `detect_captcha`, `detect_login`,
+  `find_submit_button`, `click_submit(page)`.
+- `auto_applier.py`: `preflight(settings, ref) -> ApplyPlan` (PDF exists + audit passes, not applied
+  (store + status), Chrome on 127.0.0.1:port, not headless); `start_application(settings, ref, *,
+  connector=None, engine=None) -> ReviewPacket` (fills, stops at REVIEW_REQUIRED, saves packet JSON +
+  screenshot, returns a one-time `nonce`); `submit_application(settings, ref, *, nonce, connector=None)
+  -> ApplyResult` (re-checks guard, clicks submit, waits for confirmation, saves receipt, sets Applied,
+  marks store, exports Excel); `abort_application(settings, ref)`.
+- CLI: `landed chrome launch|status` · `landed apply preflight <ref>` · `landed apply start <ref> [--engine]`
+  (interactive prompt when stdin is a TTY, otherwise exits 5 with the review packet) ·
+  `landed apply submit <ref> --nonce N` · `landed apply abort <ref>`.
+
+## 9. Stage 8 — experience layer
+
+- `notifier.py`: `Notification(title, lines, url, level)`; channels `macos` (osascript), `slack`, `feishu`,
+  `discord`, `telegram`; `send(notification, *, settings, channels=None, http=None) -> list[ChannelResult]`
+  (never raises; failures are logged and returned).
+- `board.py`: `render_board(vault) -> Path` regenerates `00_Dashboard/📋 投递进度看板.md` from frontmatter
+  (derived view; lanes = statuses).
+- `briefing.py`: `build_briefing(settings, *, today, sync=None, scout=None, prep_paths=()) -> Briefing(markdown,
+  summary_lines, path)`; preserves the `## 待人工确认` section; `run_morning_brief(settings, *, steps, notify)`.
+- `scheduler.py`: `install/uninstall/status` of `~/Library/LaunchAgents/com.landedagent.daily.plist`.
+- `doctor.py`: `run_checks(settings) -> list[Check(name, ok, level, detail, fix)]`.
+- CLI: `landed notify test [--channel]` · `landed vault board` · `landed brief run [--skip-gmail --skip-scout --notify]`
+  · `landed schedule install|uninstall|status [--time 08:00]` · `landed doctor`.
