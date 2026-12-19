@@ -989,9 +989,11 @@ _SPELLED_EMAIL = (
     rf"[\w-]{_AT}[\w-]+(?:{_DOT}[\w-]+){{0,3}}{_DOT}"
     r"(?:com|org|net|io|edu|gov|cn|co|uk|de|ai|dev|me|info)\b"
 )
-# Personal data that logging_setup.redact does not catch: 7-digit local phone numbers, US SSNs,
-# messenger contacts, spelled-out e-mails and "reach me / my name is / I'm Jane Doe" lines (a
-# page about one named person).
+# Personal data beyond logging_setup.redact (which replaces labelled 7-digit local numbers, US
+# SSNs and WeChat / QQ / Telegram accounts): any 3-4 or 3-2-4 digit group, even one redact keeps
+# (a never-issued SSN shape, a number followed by a unit), the mere mention of a messenger or an
+# SSN, spelled-out e-mails and "reach me / my name is / I'm Jane Doe" lines (a page about one
+# named person).
 _PII_LINE = re.compile(
     r"(?<![\w.-])\d{3}-\d{4}(?![\w-]|[.,]\d)|(?<![\w-])\d{3}-\d{2}-\d{4}(?![\w-])"
     r"|\b(?:ssn|social\s+security\s+(?:number|no))\b"

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -234,3 +236,82 @@ def test_v3_adds_the_intel_results_ledger_to_an_existing_database(
             )
     finally:
         conn.close()
+
+
+# ── open_readonly (Stage 9: one shared read-only opener for doctor and the briefing) ─────────
+
+
+def _ledger(path: Path) -> None:
+    conn = db.connect(path)
+    try:
+        db.migrate(conn)
+        conn.execute(
+            "INSERT INTO llm_usage (ts, day, model, purpose, cost_usd) VALUES (?, ?, ?, ?, ?)",
+            ("2026-12-19T09:00:00+00:00", "2026-12-19", "gpt-x", "scout", 0.25),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _listing(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.iterdir())
+
+
+def test_open_readonly_reads_without_creating_or_changing_files(tmp_path: Path) -> None:
+    path = tmp_path / "My Data #1" / "landed?.db"  # spaces, # and ? survive the file: URI
+    path.parent.mkdir()
+    _ledger(path)
+    before, data = _listing(path.parent), path.read_bytes()
+    with contextlib.closing(db.open_readonly(path)) as conn:
+        assert conn.execute("SELECT SUM(cost_usd) FROM llm_usage").fetchone()[0] == 0.25
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("DELETE FROM llm_usage")
+    assert _listing(path.parent) == before  # no -wal / -shm left behind
+    assert path.read_bytes() == data
+
+
+def test_open_readonly_reads_through_an_open_wal(tmp_path: Path) -> None:
+    path = tmp_path / "landed.db"
+    writer = db.connect(path)
+    try:
+        db.migrate(writer)
+        writer.execute(
+            "INSERT INTO llm_usage (ts, day, model, purpose, cost_usd) VALUES (?, ?, ?, ?, ?)",
+            ("2026-12-19T09:00:00+00:00", "2026-12-19", "gpt-x", "prep", 0.5),
+        )
+        writer.commit()
+        assert path.with_name("landed.db-wal").exists()
+        with contextlib.closing(db.open_readonly(path)) as conn:
+            assert conn.execute("SELECT SUM(cost_usd) FROM llm_usage").fetchone()[0] == 0.5
+    finally:
+        writer.close()
+
+
+def test_open_readonly_refuses_missing_files_and_directories(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        db.open_readonly(tmp_path / "missing.db")
+    assert not (tmp_path / "missing.db").exists()  # never created
+    folder = tmp_path / "folder.db"
+    folder.mkdir()
+    with pytest.raises(IsADirectoryError):
+        db.open_readonly(folder)
+    fifo = tmp_path / "pipe.db"
+    os.mkfifo(fifo)
+    with pytest.raises(OSError, match="not a regular file"):
+        db.open_readonly(fifo)
+
+
+def test_open_readonly_empty_and_foreign_files(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.db"
+    empty.write_bytes(b"")
+    with (
+        contextlib.closing(db.open_readonly(empty)) as conn,
+        pytest.raises(sqlite3.OperationalError, match="no such table"),
+    ):
+        conn.execute("SELECT 1 FROM llm_usage")
+    assert empty.read_bytes() == b""
+    text = tmp_path / "notes.db"
+    text.write_text("not a database, just text " * 40, encoding="utf-8")
+    with pytest.raises(sqlite3.DatabaseError), contextlib.closing(db.open_readonly(text)) as conn:
+        conn.execute("SELECT 1 FROM llm_usage")

@@ -835,10 +835,23 @@ left open:
   services (`*.nip.io`, `localtest.me`…), IPv4 in any numeric form and IPv6 (incl. mapped, 6to4,
   Teredo, NAT64) that is not global; with a `resolver` (`Resolver = (host) -> addresses`; the live
   fetcher uses `system_resolver`, an injected fetcher none) every resolved address must be public,
-  and a redirect target is re-checked **after** the fact: the hops of a redirect chain and
-  crawl4ai's robots.txt GET (`check_robots_txt=True`, its own aiohttp client, which follows
-  redirects) never pass `request_guard`, so a blind GET to a local host can still leave; only its
-  content is dropped (see LIBRARY_APIS §3). Cache key = sha256(normalised URL)[:16]; failures are never
+  and a redirect target is re-checked **after** the fact: the later hops of an in-browser redirect
+  chain never pass `request_guard`, so a blind GET to a local host can still leave; only its
+  content is dropped (see LIBRARY_APIS §3). robots.txt is read by Landed, not crawl4ai
+  (`check_robots_txt=False`): `RobotsPolicy(client=None, resolver=system_resolver,
+  user_agent="*", deadline_s=ROBOTS_DEADLINE_S (5), clock=time.monotonic)` with
+  `check(url, *, user_agent=None) -> str | None` (None = allowed, else the reason the page is
+  skipped; cached per origin; never raises) and `close()`; it uses an httpx client with
+  `follow_redirects=False, trust_env=False` and `Accept-Encoding: identity`, runs
+  `check_url(…, resolver=…)` on every hop, follows at most 5 redirects and only to the same host
+  over https, reads at most 512 KiB of raw bytes (a compressed body is skipped, never decoded),
+  gives the whole site `deadline_s` seconds including redirects (each network step gets a third
+  of the time left, so a stalling server is cut off within about 4/3 × `deadline_s`), treats
+  401 / 403 / 5xx / timeouts / network errors / other or malformed redirect targets as "skip"
+  and other 4xx as "allow".
+  `Crawl4AIFetcher(…, robots=None)` builds one from its resolver (default `system_resolver`) and
+  the browser user agent; a refused page is `FetchedPage(ok=False, error=reason)` and never
+  reaches the browser. Cache key = sha256(normalised URL)[:16]; failures are never
   cached. **Two cache roots** (`intel_cache_dir(state_dir, *, offline=False)`, `OFFLINE_DIR`):
   live fetches use `vault/.landed/intel/`, recorded pages (`--fixture-dir`, `prep run --fixture`)
   `vault/.landed/intel/offline/`; a live fetch never reads the offline root, so a recorded page is

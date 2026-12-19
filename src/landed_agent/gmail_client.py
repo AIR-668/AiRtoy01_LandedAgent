@@ -377,7 +377,8 @@ def load_messages(path: Path) -> list[EmailMessage]:
         raise LandedError(
             f"找不到邮件文件 `{path}`",
             why="`--fixture` 和 `landed gmail classify` 需要一个 JSON 邮件列表。",
-            fix="检查路径；格式示例见 `tests/fixtures/gmail/messages.json`。",
+            fix="检查路径是否写对；要读取真实邮件不需要这个文件：运行 `landed gmail sync --dry-run`"
+            "（第一次使用先运行 `landed setup gmail`）。",
             code="file_not_found",
             title="找不到文件",
         ) from exc
@@ -385,14 +386,16 @@ def load_messages(path: Path) -> list[EmailMessage]:
         raise SchemaValidationError(
             f"邮件文件不是合法的 JSON：{Path(path).name}",
             why=f"第 {exc.lineno} 行第 {exc.colno} 列：{exc.msg}",
-            fix="修好 JSON 后重试；格式示例见 `tests/fixtures/gmail/messages.json`。",
+            fix='修好 JSON 后重试（顶层是邮件列表或 `{"messages": [...]}`）；'
+            "要读取真实邮件，运行 `landed gmail sync --dry-run`。",
         ) from exc
     items = data.get("messages") if isinstance(data, Mapping) else data
     if not isinstance(items, list):
         raise SchemaValidationError(
             f"邮件文件的结构不对：{Path(path).name}",
             why='顶层应该是邮件列表，或 `{"messages": [...]}`。',
-            fix="参照 `tests/fixtures/gmail/messages.json` 修改。",
+            fix='把顶层改成邮件列表或 `{"messages": [...]}` 后重试；'
+            "要读取真实邮件，运行 `landed gmail sync --dry-run`。",
         )
     messages: list[EmailMessage] = []
     for index, item in enumerate(items):
@@ -407,8 +410,8 @@ def load_messages(path: Path) -> list[EmailMessage]:
             raise SchemaValidationError(
                 f"邮件文件第 {index + 1} 封邮件的格式不对：{Path(path).name}",
                 why=f"{field}：{first.get('msg', 'invalid')}",
-                fix="每封邮件至少要有 message_id 和 date（ISO 8601）；"
-                "格式示例见 `tests/fixtures/gmail/messages.json`。",
+                fix="每封邮件至少要有 message_id 和 date（ISO 8601，如 `2026-12-19T09:30:00Z`），"
+                "补上后重试。",
                 details={"index": index, "field": field},
             ) from exc
     return messages
