@@ -1,0 +1,358 @@
+{
+  "job_id": "tailspin-payments-senior-backend-engineer-payments-core-20261210",
+  "template": "modern_clean",
+  "contact": {
+    "name": "Avery Lin",
+    "headline": "Backend Engineer · Payments & Distributed Systems",
+    "email": "avery.lin@example.com",
+    "phone": "+1 (555) 010-0142",
+    "location": "Seattle, WA",
+    "links": [
+      {
+        "label": "LinkedIn",
+        "url": "https://www.linkedin.com/in/avery-lin-demo"
+      },
+      {
+        "label": "GitHub",
+        "url": "https://github.com/avery-lin-demo"
+      }
+    ],
+    "work_authorization": "H-1B holder, requires transfer sponsorship"
+  },
+  "headline": "Backend Engineer · Payments & Distributed Systems",
+  "summary": [
+    {
+      "text": "Backend engineer with 6 years building payment, ledger and metering systems in Go and Java, with a focus on correctness under high load, and comfortable owning designs end to end, from the first RFC through on-call.",
+      "source_fact_ids": [
+        "summary.1",
+        "summary.2"
+      ],
+      "priority": 1
+    },
+    {
+      "text": "Led a 6-engineer squad that moved a settlement ledger to 18,000 TPS and cut p99 latency by 38%, while mentoring 4 engineers and redesigning the on-call rotation and alert rules to reduce pages by 45%.",
+      "source_fact_ids": [
+        "summary.2",
+        "exp.northwind.2023.4"
+      ],
+      "priority": 1
+    },
+    {
+      "text": "Built the idempotency and reconciliation backbone of a payments platform: an idempotency-key framework adopted by 14 services and a reconciliation pipeline matching $2.1B of monthly payment volume against bank files.",
+      "source_fact_ids": [
+        "exp.northwind.2023.2",
+        "exp.northwind.2023.5"
+      ],
+      "priority": 3
+    },
+    {
+      "text": "Built a multi-tenant usage-metering service in Java processing 1.2B events per day and migrated 30 services from VMs to Kubernetes, reducing infrastructure cost 27% (about $310k per year).",
+      "source_fact_ids": [
+        "exp.contoso.2020.1",
+        "exp.contoso.2020.2"
+      ],
+      "priority": 3
+    },
+    {
+      "text": "Wrote open-source reliability tooling on the side: a Go retry library with jittered exponential backoff adopted by 9 external repositories, and a Python static-analysis tool with 410 GitHub stars.",
+      "source_fact_ids": [
+        "proj.retrykit.2024.1",
+        "proj.ledgerlint.2022.1"
+      ],
+      "priority": 3
+    },
+    {
+      "text": "Also introduced quarterly failover drills for a 3-region deployment, improving regional failover recovery time from 25 min to 6 min, and rebuilt a CI pipeline with remote caching, reducing build time from 28 to 9 minutes for a 40-engineer organization.",
+      "source_fact_ids": [
+        "exp.northwind.2023.6",
+        "exp.contoso.2020.5"
+      ],
+      "priority": 3
+    }
+  ],
+  "sections": [
+    {
+      "name": "Experience",
+      "entries": [
+        {
+          "entry_id": "exp.northwind.2023",
+          "title": "Senior Software Engineer",
+          "org": "Northwind Payments",
+          "location": "Seattle, WA",
+          "start": "2023-03",
+          "end": "Present",
+          "bullets": [
+            {
+              "text": "Led the redesign of the settlement ledger into an event-sourced service on Go, PostgreSQL and Kafka, cutting p99 latency 38% (420 ms → 260 ms).",
+              "source_fact_ids": [
+                "exp.northwind.2023.1"
+              ],
+              "priority": 1
+            },
+            {
+              "text": "Designed an idempotency-key framework for payment APIs adopted by 14 services, eliminating duplicate-charge incidents (11 in the two prior quarters, 0 since).",
+              "source_fact_ids": [
+                "exp.northwind.2023.2"
+              ],
+              "priority": 1
+            },
+            {
+              "text": "Scaled the ledger write path from 4,200 to 18,000 TPS ahead of Black Friday 2025 using partitioned Kafka consumers and batched writes, with zero downtime.",
+              "source_fact_ids": [
+                "exp.northwind.2023.3"
+              ],
+              "priority": 1
+            },
+            {
+              "text": "Led a 6-engineer squad and mentored 4 engineers; redesigned the on-call rotation and alert rules, reducing pages by 45%.",
+              "source_fact_ids": [
+                "exp.northwind.2023.4"
+              ],
+              "priority": 2
+            },
+            {
+              "text": "Built a reconciliation pipeline matching $2.1B of monthly payment volume against bank files, shrinking manual reconciliation from 3 days to 4 hours.",
+              "source_fact_ids": [
+                "exp.northwind.2023.5"
+              ],
+              "priority": 1
+            },
+            {
+              "text": "Introduced quarterly failover drills for a 3-region deployment, improving regional failover recovery time from 25 min to 6 min.",
+              "source_fact_ids": [
+                "exp.northwind.2023.6"
+              ],
+              "priority": 3
+            }
+          ]
+        },
+        {
+          "entry_id": "exp.contoso.2020",
+          "title": "Software Engineer",
+          "org": "Contoso Cloud",
+          "location": "Seattle, WA",
+          "start": "2020-07",
+          "end": "2023-02",
+          "bullets": [
+            {
+              "text": "Built a multi-tenant usage-metering service in Java processing 1.2B events per day with at-least-once delivery and deduplication.",
+              "source_fact_ids": [
+                "exp.contoso.2020.1"
+              ],
+              "priority": 1
+            },
+            {
+              "text": "Migrated 30 services from VMs to Kubernetes, reducing infrastructure cost 27% (about $310k per year).",
+              "source_fact_ids": [
+                "exp.contoso.2020.2"
+              ],
+              "priority": 3
+            },
+            {
+              "text": "Cut p95 latency of the billing API from 480 ms to 190 ms through Redis caching and PostgreSQL query and index tuning.",
+              "source_fact_ids": [
+                "exp.contoso.2020.3"
+              ],
+              "priority": 2
+            },
+            {
+              "text": "Implemented a Redis-backed token-bucket rate limiter protecting 200+ endpoints, absorbing 3 traffic spikes that previously caused outages.",
+              "source_fact_ids": [
+                "exp.contoso.2020.4"
+              ],
+              "priority": 2
+            },
+            {
+              "text": "Rebuilt the CI pipeline with remote caching, reducing build time from 28 to 9 minutes for a 40-engineer organization.",
+              "source_fact_ids": [
+                "exp.contoso.2020.5"
+              ],
+              "priority": 3
+            }
+          ]
+        }
+      ],
+      "items": []
+    },
+    {
+      "name": "Projects",
+      "entries": [
+        {
+          "entry_id": "proj.retrykit.2024",
+          "title": "RetryKit",
+          "org": "Personal project",
+          "location": "Remote",
+          "start": "2024-03",
+          "end": "2024-09",
+          "bullets": [
+            {
+              "text": "Wrote a Go library for retries with jittered exponential backoff and idempotency-key propagation; adopted by 9 external repositories.",
+              "source_fact_ids": [
+                "proj.retrykit.2024.1"
+              ],
+              "priority": 2
+            },
+            {
+              "text": "Added property-based tests covering 50,000 randomized failure schedules per run, catching 4 ordering bugs before release.",
+              "source_fact_ids": [
+                "proj.retrykit.2024.2"
+              ],
+              "priority": 3
+            }
+          ]
+        },
+        {
+          "entry_id": "proj.ledgerlint.2022",
+          "title": "LedgerLint (open source)",
+          "org": "Personal project",
+          "location": "Remote",
+          "start": "2022-01",
+          "end": "2022-08",
+          "bullets": [
+            {
+              "text": "Built a Python static-analysis tool that flags non-atomic balance updates and missing idempotency keys in payment code; 410 GitHub stars.",
+              "source_fact_ids": [
+                "proj.ledgerlint.2022.1"
+              ],
+              "priority": 2
+            },
+            {
+              "text": "Ran the tool on 3 internal services at Contoso Cloud and found 17 real race-condition risks, all fixed within one quarter.",
+              "source_fact_ids": [
+                "proj.ledgerlint.2022.2"
+              ],
+              "priority": 3
+            }
+          ]
+        }
+      ],
+      "items": []
+    },
+    {
+      "name": "Education",
+      "entries": [
+        {
+          "entry_id": "edu.lakeside.2019",
+          "title": "M.S. Computer Science",
+          "org": "Lakeside Institute of Technology",
+          "location": "Seattle, WA",
+          "start": "2017-09",
+          "end": "2019-06",
+          "bullets": [
+            {
+              "text": "Thesis: a Raft-based replicated key-value store with linearizable reads; 3x read throughput over the leader-only baseline.",
+              "source_fact_ids": [
+                "edu.lakeside.2019.1"
+              ],
+              "priority": 2
+            },
+            {
+              "text": "Teaching assistant for Distributed Systems (120 students); GPA 3.9/4.0.",
+              "source_fact_ids": [
+                "edu.lakeside.2019.2"
+              ],
+              "priority": 3
+            }
+          ]
+        },
+        {
+          "entry_id": "edu.eastvale.2017",
+          "title": "B.S. Computer Science",
+          "org": "Eastvale University",
+          "location": "Eastvale, OR",
+          "start": "2013-09",
+          "end": "2017-06",
+          "bullets": [
+            {
+              "text": "Graduated with honors; Dean's List for 6 of 8 semesters.",
+              "source_fact_ids": [
+                "edu.eastvale.2017.1"
+              ],
+              "priority": 3
+            }
+          ]
+        }
+      ],
+      "items": []
+    },
+    {
+      "name": "Certifications",
+      "entries": [],
+      "items": [
+        {
+          "text": "Distributed Systems Professional Certificate, Lakeside Institute Extension (2022)",
+          "source_fact_ids": [
+            "cert.lakeside.2022"
+          ],
+          "priority": 2
+        }
+      ]
+    }
+  ],
+  "skills": [
+    {
+      "label": "Languages",
+      "items": [
+        "Go",
+        "Java",
+        "Python",
+        "SQL",
+        "TypeScript"
+      ],
+      "source_fact_ids": [
+        "skills.languages"
+      ]
+    },
+    {
+      "label": "Infrastructure",
+      "items": [
+        "Kubernetes",
+        "Docker",
+        "Terraform",
+        "AWS",
+        "Linux"
+      ],
+      "source_fact_ids": [
+        "skills.infra"
+      ]
+    },
+    {
+      "label": "Data and messaging",
+      "items": [
+        "PostgreSQL",
+        "Redis",
+        "Kafka",
+        "Elasticsearch"
+      ],
+      "source_fact_ids": [
+        "skills.data"
+      ]
+    },
+    {
+      "label": "Practices",
+      "items": [
+        "Event sourcing",
+        "idempotency design",
+        "observability (Prometheus, OpenTelemetry)",
+        "on-call and incident response"
+      ],
+      "source_fact_ids": [
+        "skills.practices"
+      ]
+    }
+  ],
+  "target_keywords": [
+    "Go",
+    "Java",
+    "PostgreSQL",
+    "Kafka",
+    "idempotency",
+    "retries",
+    "reconciliation",
+    "low latency",
+    "distributed systems",
+    "design reviews",
+    "mentoring",
+    "on-call"
+  ]
+}

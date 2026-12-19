@@ -1,0 +1,102 @@
+{#-
+  modern_clean — default résumé template (docs/DESIGN_SYSTEM.md §4, §5.2, §8.3).
+  Single column, real text only, DOM order = reading order; most ATS-friendly.
+
+  Context: resume (TailoredResume as a plain dict), density (0–3), css (this folder's
+  style.css), font_faces (@font-face rules with data URIs). Autoescape must be on.
+  Loader root: src/landed_agent/templates/resume/  ->  "modern_clean/resume.html.j2".
+-#}
+{%- import "_macros.html.j2" as m -%}
+{%- set c = resume.contact -%}
+{%- set level = density | default(0) | int -%}
+{%- set level = 0 if level < 0 else (3 if level > 3 else level) -%}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ c.name }} — Résumé</title>
+<meta name="author" content="{{ c.name }}">
+<style>
+{{ font_faces | default("") | safe }}
+{{ css | default("") | safe }}
+</style>
+</head>
+<body class="density-{{ level }}">
+<header class="masthead">
+  <h1 class="name">{{ c.name }}</h1>
+  {%- if resume.headline %}
+  <p class="headline">{{ resume.headline }}</p>
+  {%- endif %}
+  <p class="contact">{{ m.contact_items(c, "all", 5) }}</p>
+</header>
+<main>
+{%- if resume.summary %}
+<section class="section section-summary">
+  <h2 class="section-title">Summary</h2>
+  {{ m.summary_paragraph(resume.summary) }}
+</section>
+{%- endif %}
+
+{%- for name in ["Experience", "Projects", "Education"] %}
+{%- for sec in resume.sections or [] if sec.name == name and m.has_content(sec) | trim %}
+<section class="section section-{{ name | lower }}">
+  <h2 class="section-title">{{ name }}</h2>
+  {%- for e in sec.entries or [] %}
+  <article class="entry">
+    <div class="entry-head">
+      <h3 class="entry-title">
+        {%- if name == "Projects" -%}
+        <span class="role">{{ e.title }}</span>
+        {%- if e.org %}<span class="sep"> · </span><span class="org">{{ e.org }}</span>{% endif -%}
+        {%- else -%}
+        <span class="role">{{ e.title }}</span>
+        {%- if e.org %}<span class="sep"> · </span><span class="org">{{ e.org }}</span>{% endif -%}
+        {%- if e.location %}<span class="loc">, {{ e.location }}</span>{% endif -%}
+        {%- endif -%}
+      </h3>
+      {%- set dates = m.date_range(e.start, e.end) | trim %}
+      {%- if dates %}
+      <span class="dates">{{ dates }}</span>
+      {%- endif %}
+    </div>
+    {{- m.bullet_list(e.bullets) }}
+  </article>
+  {%- endfor %}
+  {{- m.bullet_list(sec["items"], "bullets items") }}
+</section>
+{%- endfor %}
+{%- endfor %}
+
+{%- if resume.skills %}
+<section class="section section-skills">
+  <h2 class="section-title">Skills</h2>
+  {{ m.skills_list(resume.skills) }}
+</section>
+{%- endif %}
+
+{%- for name in ["Certifications", "Awards"] %}
+{%- for sec in resume.sections or [] if sec.name == name and m.has_content(sec) | trim %}
+<section class="section section-{{ name | lower }}">
+  <h2 class="section-title">{{ name }}</h2>
+  {%- for e in sec.entries or [] %}
+  <article class="entry">
+    <div class="entry-head">
+      <h3 class="entry-title">
+        <span class="role">{{ e.title }}</span>
+        {%- if e.org %}<span class="sep"> · </span><span class="org">{{ e.org }}</span>{% endif -%}
+      </h3>
+      {%- set dates = m.date_range(e.start, e.end) | trim %}
+      {%- if dates %}
+      <span class="dates">{{ dates }}</span>
+      {%- endif %}
+    </div>
+    {{- m.bullet_list(e.bullets) }}
+  </article>
+  {%- endfor %}
+  {{- m.bullet_list(sec["items"], "bullets items") }}
+</section>
+{%- endfor %}
+{%- endfor %}
+</main>
+</body>
+</html>

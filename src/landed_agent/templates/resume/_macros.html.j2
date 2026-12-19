@@ -1,0 +1,115 @@
+{#-
+  Shared macros for the résumé templates (docs/DESIGN_SYSTEM.md §8.3).
+  Import from a template with:   {% import "_macros.html.j2" as m %}
+  The Jinja loader root must be src/landed_agent/templates/resume/ (templates are
+  "<name>/resume.html.j2"). Every macro is pure: no context, no globals, no JavaScript.
+
+  Dict gotcha: always read the list-style key as x["items"], never x.items
+  (x.items is the dict method).
+-#}
+
+{#- "2023-03" -> "Mar 2023"; "2022" -> "2022"; "Present" -> "Present"; anything else verbatim. -#}
+{%- macro fmt_date(value) -%}
+{%- set v = (value if value is not none else "") | string | trim -%}
+{%- set months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] -%}
+{%- if v | lower == "present" -%}
+Present
+{%- elif v | length >= 7 and v[4] == "-" and v[:4].isdigit() and v[5:7].isdigit()
+         and 1 <= v[5:7] | int <= 12 -%}
+{{ months[v[5:7] | int - 1] }} {{ v[:4] }}
+{%- else -%}
+{{ v }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- "Mar 2023 – Present"; a single date when only one side is known or both are equal. -#}
+{%- macro date_range(start, end) -%}
+{%- set s = fmt_date(start) | trim -%}
+{%- set e = fmt_date(end) | trim -%}
+{%- if s and e and s != e -%}
+{{ s }} – {{ e }}
+{%- elif s -%}
+{{ s }}
+{%- else -%}
+{{ e }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- "https://www.linkedin.com/in/jane/" -> "linkedin.com/in/jane" (protocol and www. dropped). -#}
+{%- macro display_url(url) -%}
+{%- set u = (url if url is not none else "") | string | trim -%}
+{%- set u = u.split("://", 1)[-1] -%}
+{%- set u = u[4:] if u.startswith("www.") else u -%}
+{{ u.rstrip("/") }}
+{%- endmacro -%}
+
+{#- One contact item; email/phone/links stay real hyperlinks with readable text. -#}
+{%- macro contact_item(kind, value, url=none) -%}
+{%- if kind == "email" -%}
+<a class="contact-item" href="mailto:{{ value }}">{{ value }}</a>
+{%- elif kind == "phone" -%}
+<a class="contact-item" href="tel:{{ value | select('in', '+0123456789') | join }}">{{ value }}</a>
+{%- elif kind == "link" -%}
+<a class="contact-item" href="{{ url }}">{{ display_url(url) }}</a>
+{%- else -%}
+<span class="contact-item">{{ value }}</span>
+{%- endif -%}
+{%- endmacro -%}
+
+{#-
+  Contact line(s). part = "all" (location, email, phone, links; at most `limit` items),
+  "basic" (location, email, phone) or "links". Items are separated by " · " as real text,
+  so the PDF text layer reads naturally. work_authorization is never rendered.
+-#}
+{%- macro contact_items(contact, part="all", limit=5) -%}
+{%- set ns = namespace(items=[]) -%}
+{%- if part in ("all", "basic") -%}
+{%- if contact.location %}{% set ns.items = ns.items + [("location", contact.location, none)] %}{% endif -%}
+{%- if contact.email %}{% set ns.items = ns.items + [("email", contact.email, none)] %}{% endif -%}
+{%- if contact.phone %}{% set ns.items = ns.items + [("phone", contact.phone, none)] %}{% endif -%}
+{%- endif -%}
+{%- if part in ("all", "links") -%}
+{%- for link in contact.links or [] if link.url -%}
+{%- set ns.items = ns.items + [("link", link.label, link.url)] -%}
+{%- endfor -%}
+{%- endif -%}
+{%- for kind, value, url in ns.items[:limit] -%}
+{%- if not loop.first %}<span class="sep"> · </span>{% endif -%}
+{{ contact_item(kind, value, url) }}
+{%- endfor -%}
+{%- endmacro -%}
+
+{#- Bulleted list (hanging indent comes from CSS: li padding + negative text-indent). -#}
+{%- macro bullet_list(bullets, cls="bullets") -%}
+{%- if bullets %}
+<ul class="{{ cls }}">
+{%- for b in bullets if b.text %}
+  <li>{{ b.text }}</li>
+{%- endfor %}
+</ul>
+{%- endif -%}
+{%- endmacro -%}
+
+{#- Summary: the sentences flow as one paragraph. -#}
+{%- macro summary_paragraph(items) -%}
+<p class="summary">
+{%- for s in items if s.text -%}
+{{ s.text }}{% if not loop.last %} {% endif %}
+{%- endfor -%}
+</p>
+{%- endmacro -%}
+
+{#- Skills: one line per group — "Languages: Go, Python, SQL". -#}
+{%- macro skills_list(groups) -%}
+<ul class="skills">
+{%- for g in groups if g["items"] %}
+  <li><span class="skill-label">{{ g.label }}:</span> {{ g["items"] | join(", ") }}</li>
+{%- endfor %}
+</ul>
+{%- endmacro -%}
+
+{#- True when a section has anything to show (used to omit empty sections). -#}
+{%- macro has_content(section) -%}
+{%- if section.entries or section["items"] %}1{% endif -%}
+{%- endmacro -%}
