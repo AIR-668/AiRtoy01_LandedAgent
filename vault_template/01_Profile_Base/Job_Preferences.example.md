@@ -29,21 +29,22 @@ scoring:
 
 ### search：怎么搜
 - `keywords`：每个关键词各搜一次（`/scout`）。用岗位名而不是技术栈，例如 `backend engineer`。
-- `locations`：城市或 `Remote`，每个地点与每个关键词组合搜索。
+- `locations`：城市或 `Remote`，每个地点与每个关键词组合搜索；`Remote` 表示只搜远程岗位。
 - `remote_ok`：是否接受远程岗位。
 - `hours_old`：只看最近多少小时内发布的岗位，`72` 即 3 天，适合每天跑。
 - `sites`：数据源，可选 `linkedin`、`indeed`、`glassdoor`、`google`、`zip_recruiter`。
 - `results_per_search`：每次搜索最多取多少条，越大越慢、也越容易触发反爬。
 - `country_indeed`：Indeed 的国家站点，美国填 `USA`。
+- `proxies`（可选）：代理列表，例如 `["user:pass@host:port"]`；经常被限流时再配置。
 
 ### filters：怎么过滤
 - `blacklist_companies`：不想投的公司（外包、猎头公司等），命中即丢弃。
 - `blacklist_keywords`：JD 中出现即丢弃的词，例如 `C2C`、`contract-to-hire`。
 - `exclude_levels`：职级关键词黑名单，`principal`、`director` 这类超出你范围的级别。
-- `min_salary_usd`：年薪下限（美元）。JD 写明的上限低于它时会被降级；JD 没写薪资则不过滤。
+- `min_salary_usd`：年薪下限（美元）。JD 写明的年薪上限低于它时直接过滤掉；JD 没写薪资或不是美元时不过滤，交给薪资分判断。时薪、月薪会先折算成年薪。
 
 ### visa：身份
-- `needs_sponsorship`：是否需要雇主担保签证。为 `true` 时，明确写「no sponsorship」的岗位签证分记 1–2 分。
+- `needs_sponsorship`：是否需要雇主担保签证。为 `true` 时，JD 明确写「unable to sponsor / no sponsorship」、要求美国公民身份或安全许可的岗位一律记为 Skip（分数照常给出，笔记里写明原因）。
 - `status`：当前身份，仅作为打分与填表的参考。
 
 ### scoring：怎么打分
