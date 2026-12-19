@@ -15,9 +15,10 @@ from typing import Any
 import pytest
 from rich.cells import cell_len
 
-from landed_agent import doctor
+from landed_agent import doctor, vault_io
 from landed_agent.config import Settings, get_settings, reset_settings_cache
 from landed_agent.doctor import Check, Probes, run_checks, summarize
+from landed_agent.errors import VaultError
 from landed_agent.llm import UsageLedger
 from landed_agent.scheduler import ScheduleStatus
 
@@ -287,6 +288,15 @@ def test_missing_vault_is_an_error_with_the_setup_command(
         f"cp -Rn vault_template/. {shlex.quote(str(tmp_path / 'nowhere'))}/"
     )
     assert "master_resume" not in checks
+    # The same wording as every vault command (vault_io): what + why; the fix as a command.
+    shown = doctor._display_path(tmp_path / "nowhere", project_root())
+    assert checks["vault"].detail == f"vault 目录不存在：`{shown}`"
+    # The hint says what the fix does (doctor's rule), not why the vault is missing.
+    assert checks["vault"].hint == "按模板在 LANDED_VAULT_PATH 建好 vault，不覆盖已有内容"
+    assert cell_len(checks["vault"].hint) <= doctor.HINT_MAX_CELLS
+    with pytest.raises(VaultError) as caught:
+        vault_io.scan_jobs(get_settings().paths)
+    assert caught.value.what == vault_io.vault_missing_what(tmp_path / "nowhere")
 
 
 def test_missing_repository_vault_uses_setup(
@@ -294,7 +304,10 @@ def test_missing_repository_vault_uses_setup(
 ) -> None:
     monkeypatch.setenv("LANDED_VAULT_PATH", str(landed_home / "vault"))
     reset_settings_cache()
-    assert checks_for(get_settings())["vault"].fix == doctor.SETUP
+    check = checks_for(get_settings())["vault"]
+    assert check.fix == doctor.SETUP
+    assert check.hint == "按模板建好 vault，不覆盖已有内容"  # no LANDED_VAULT_PATH to point at
+    assert check.detail.startswith("vault 目录不存在：`")
 
 
 def test_missing_vault_directories_are_listed(vault: Path) -> None:
@@ -593,9 +606,10 @@ def test_python3_for_the_guard_hook(vault: Path) -> None:
 
 
 def test_gmail_token_scope_is_checked(vault: Path, landed_home: Path) -> None:
-    missing = checks_for(get_settings())["gmail"]
-    assert missing.level == "error"  # the same ✗ as `landed gmail status`
-    assert missing.fix == "open docs/USER_GUIDE.md"
+    never = checks_for(get_settings())["gmail"]
+    assert (never.level, never.ok) == ("info", True)  # optional: never set up is not broken
+    assert never.fix == "uv run landed setup gmail"
+    assert never.hint == "需要同步 Gmail 时再设置（只读授权）"  # the command is on 启用：
     write_token(landed_home, [READONLY])
     ok = checks_for(get_settings())["gmail"]
     assert (ok.level, ok.detail) == ("success", "已授权（只读 gmail.readonly）")
@@ -603,6 +617,40 @@ def test_gmail_token_scope_is_checked(vault: Path, landed_home: Path) -> None:
     wide = checks_for(get_settings())["gmail"]
     assert wide.level == "error"
     assert wide.fix == "uv run landed setup gmail --force"
+
+
+def test_gmail_set_up_but_broken_stays_an_error(vault: Path, landed_home: Path) -> None:
+    """Only "never set up" is optional: a token or credentials file that exists must work."""
+    (landed_home / "token.json").write_text("{not json", encoding="utf-8")
+    (landed_home / "token.json").chmod(0o600)
+    bad_token = checks_for(get_settings())["gmail"]
+    assert bad_token.level == "error"
+    assert bad_token.fix == "uv run landed setup gmail --force"
+    (landed_home / "token.json").unlink()
+    expired = {
+        "token": "fake-access-token",
+        "client_id": "landed-test.apps.googleusercontent.com",
+        "client_secret": "fake-" + "client-secret",
+        "scopes": [READONLY],
+        "expiry": "2020-01-01T00:00:00Z",
+    }
+    (landed_home / "token.json").write_text(json.dumps(expired), encoding="utf-8")
+    (landed_home / "token.json").chmod(0o600)
+    assert checks_for(get_settings())["gmail"].level == "error"  # expired, no refresh token
+    (landed_home / "token.json").unlink()
+    (landed_home / "credentials.json").write_text('{"web": {}}', encoding="utf-8")
+    assert checks_for(get_settings())["gmail"].level == "error"  # a Web client, not Desktop
+
+
+def test_fresh_install_without_gmail_is_healthy(vault: Path, landed_home: Path) -> None:
+    """A fresh setup.sh install (example profile, .env, no Gmail) exits 0: nothing is ✗."""
+    shutil.copy2(landed_home / ".env.example", landed_home / ".env")
+    reset_settings_cache()
+    result = run_checks(get_settings(), probes=probes(), today=TODAY, root=project_root())
+    summary = summarize(result)
+    assert [c.key for c in result if c.level == "error"] == []
+    assert summary["healthy"] is True
+    assert {c.key: c.level for c in result}["gmail"] == "info"
 
 
 # ── browser ─────────────────────────────────────────────────────────────────────────────────
