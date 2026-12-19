@@ -103,7 +103,8 @@ Gmail 授权状态
 ```
 
 想再确认授权的是哪个邮箱时加 `--check-account`。它会联网读取一次邮箱地址（只读，Gmail 的
-`getProfile`），打码显示，不写入任何文件：
+`getProfile`）并打码显示；访问令牌过期时会像同步一样顺带刷新并保存 `token.json`，不写入其他文件。
+授权已被撤销时这里会显示 ✗ 和重新授权的命令：
 
 ```bash
 uv run landed gmail status --check-account

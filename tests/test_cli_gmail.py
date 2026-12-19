@@ -16,7 +16,7 @@ from landed_agent import cli_gmail, vault_io
 from landed_agent.cli import LandedGroup, main
 from landed_agent.config import get_settings, reset_settings_cache
 from landed_agent.dedup_store import DedupStore
-from landed_agent.errors import MissingCredentialError
+from landed_agent.errors import ExternalServiceError, MissingCredentialError
 from landed_agent.gmail_client import load_messages
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,6 +178,7 @@ def test_setup_runs_the_flow_and_saves_the_token(
         "token_path": str(landed_home / "token.json"),
         "scopes": [READONLY],
         "account": "ch…ee@example.com",
+        "account_error": None,
     }
     assert seen["open_browser"] is False
     assert seen["credentials"] == landed_home / "credentials.json"
@@ -199,8 +200,15 @@ def test_setup_still_succeeds_when_the_account_cannot_be_read(
     assert result.exit_code == 0, result.stdout
     assert data["authorized"] is True
     assert data["account"] is None
+    assert data["account_error"] == {
+        "code": "missing_credential",
+        "what": "Gmail 授权已失效。",
+        "fix": "重新授权",
+    }
     human = run("setup", "gmail", "--force").stdout
-    assert "暂时读不到（不影响同步）" in human
+    assert "Gmail 授权已失效。" in human
+    assert "下一步：重新授权" in human
+    assert "gmail sync --dry-run" not in human  # no "all good" advice after a failed lookup
 
 
 def test_setup_when_already_authorized(landed_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -290,17 +298,37 @@ def test_status_check_account_shows_the_masked_address(landed_home: Path) -> Non
     assert "--check-account" not in human  # no hint once checked
 
 
-def test_status_check_account_when_the_lookup_fails(
+def test_status_check_account_reports_a_revoked_token(
     landed_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_token(landed_home)
     monkeypatch.setattr(cli_gmail, "get_reader", lambda _s: FakeProfileReader(error=True))
     _result, data = run_json("gmail", "status", "--check-account")
     assert data["account"] is None
-    assert data["ready"] is True
+    assert data["ready"] is False  # the token looked fine offline but Google refused it
+    assert data["account_error"]["code"] == "missing_credential"
+    assert data["next_step"] == "重新授权"
     human = run("gmail", "status", "--check-account").stdout
-    assert "!  账号" in human
-    assert "暂时读不到" in human
+    assert "✗  账号          Gmail 授权已失效。" in human
+    assert "授权已过期或已失效，暂时不能同步 Gmail" in human
+    assert "可以同步 Gmail" not in human
+
+
+def test_status_check_account_after_a_network_error(
+    landed_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Offline:
+        def account_email(self) -> str:
+            raise ExternalServiceError("读取 Gmail 失败。", why="网络不通", fix="检查网络后重试")
+
+    write_token(landed_home)
+    monkeypatch.setattr(cli_gmail, "get_reader", lambda _s: Offline())
+    _result, data = run_json("gmail", "status", "--check-account")
+    assert data["ready"] is True  # a network blip says nothing about the token
+    assert data["account_error"]["fix"] == "检查网络后重试"
+    human = run("gmail", "status", "--check-account").stdout
+    assert "!  账号          读取 Gmail 失败。" in human
+    assert "下一步：检查网络后重试" in human
 
 
 def test_status_check_account_skips_the_call_without_a_token(
@@ -332,7 +360,7 @@ def test_status_token_without_refresh(landed_home: Path) -> None:
     assert data["ready"] is False
     human = run("gmail", "status").stdout
     assert "✗  访问令牌      已过期且无法刷新" in human
-    assert "✗ 授权已过期，暂时不能同步 Gmail" in human
+    assert "✗ 授权已过期或已失效，暂时不能同步 Gmail" in human
 
 
 # ── gmail sync ──────────────────────────────────────────────────────────────────────────────

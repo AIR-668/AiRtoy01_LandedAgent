@@ -168,17 +168,28 @@ _GMAIL_TITLE = "无法读取 Gmail"
 # ── messages ────────────────────────────────────────────────────────────────────────────────
 
 
+_MASK_DOMAIN_RE = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}")
+_MASK_DOMAIN_MAX = 253  # longest DNS name
+_MASK_SHORT, _MASK_LONG = 3, 8  # local-part lengths where 1+1 / 2+2 characters are shown
+
+
 def mask_email(address: str) -> str:
     """``chloe.lee@example.com`` → ``ch…ee@example.com``: enough to tell accounts apart.
 
-    Anything that is not ``local@domain`` becomes ``…``.
+    At most about a third of the local part is shown (first character only below 3 characters,
+    1 + 1 below 8, 2 + 2 from 8); anything that is not ``local@hostname`` becomes ``…``.
     """
-    local, sep, domain = single_line(address).strip().partition("@")
-    if not sep or not local or not domain:
+    local, sep, domain = single_line(address).strip().rpartition("@")
+    if (
+        not sep
+        or not local
+        or len(domain) > _MASK_DOMAIN_MAX
+        or not _MASK_DOMAIN_RE.fullmatch(domain)
+    ):
         return "…"
-    if len(local) <= 2:
+    if len(local) < _MASK_SHORT:
         shown = f"{local[0]}…"
-    elif len(local) <= 4:
+    elif len(local) < _MASK_LONG:
         shown = f"{local[0]}…{local[-1]}"
     else:
         shown = f"{local[:2]}…{local[-2:]}"
@@ -1038,7 +1049,9 @@ class GmailReader:
         Callers show it through :func:`mask_email` and never log it.
         """
         profile = self._execute(lambda: self._service.users().getProfile(userId="me"), "getProfile")
-        return str((profile or {}).get("emailAddress") or "").strip()
+        if not isinstance(profile, Mapping):
+            return ""
+        return str(profile.get("emailAddress") or "").strip()
 
     def search(self, query: str, *, max_results: int = MAX_PER_QUERY) -> list[EmailMessage]:
         """Messages matching ``query`` (Gmail search syntax), metadata only."""
