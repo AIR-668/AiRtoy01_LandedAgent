@@ -7,8 +7,8 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 0 — 项目启动、调研与规范落地 |
-| 当前分支 | `feature/project-kickoff` |
+| 当前 Stage | Stage 1 — 工程地基 |
+| 当前分支 | `feature/project-scaffold` |
 | 最新 tag | — |
 | 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
 
@@ -16,7 +16,8 @@
 
 | Stage | 状态 | 完成日期 | 简报 |
 | :--- | :--- | :--- | :--- |
-| 0 | 🚧 进行中 | — | — |
+| 0 | ✅ 完成 | 2026-12-19 | 规范、7 个开发 subagent、guard hook、REFERENCES、DESIGN_SYSTEM、ADR 0001–0004、接口契约全部就绪；远程推送受限（403） |
+| 1 | 🚧 进行中 | — | — |
 
 ## 关键决策
 
@@ -25,6 +26,8 @@
 | 2026-12-19 | 本地完整执行 Git Flow，远程推送延后 | 本机凭证为 另一个 GitHub 账号，对 `AIR-668/AIR01_LandedAgent` 无写权限（HTTP 403）；未安装 `gh` |
 | 2026-12-19 | 不自动执行 Homebrew 安装 | 按 ROADMAP Stage 0 约定，Homebrew/系统依赖列入「需要我手动做」 |
 | 2026-12-19 | 简历渲染增加 Playwright Chromium 降级 | 本机无 pango，WeasyPrint 无法加载；同一套 HTML/CSS 两种渲染器 |
+| 2026-12-19 | Kanban 看板为自动生成的派生视图；看板/总控台过滤用 `tier != "Skip"`（DESIGN.md 示例里的 `status != "Skip"` 是笔误）；Tier B 文案为「常规投递」 | 状态只在 frontmatter 修改，避免双向同步；铁律 4 不暗示自动投递 |
+| 2026-12-19 | `APPLY_ENGINE=playwright`（确定性填表）为默认，browser-use 为可选 | browser-use 1.0 以本机用户身份执行 LLM 生成的 Python，存在提示注入风险 |
 | 2026-12-19 | 测试中的假密钥在运行时拼接 | 本机有企业级 Block Secrets pre-commit/pre-push hook，CI 也跑 gitleaks |
 
 ## 需要我手动做
@@ -51,22 +54,22 @@
 ## ToDo 追踪（复制自 ROADMAP 第 4 部分）
 
 ### Stage 0：项目启动、调研与规范落地
-- [ ] 先检查现状：`git status`、`git log`、`ls -R docs`、`git remote -v`。仓库已有 `LICENSE` 和 `docs/`（含本文件与 `DESIGN.md`）；保留已有内容，不要覆盖
-- [ ] 通读 `docs/DESIGN.md` 与本文件，在对话里输出一页「理解确认」（模块清单、数据流、风险点），**然后直接继续，不等我回复**
-- [ ] 检查环境：`git`、`gh`（已登录）、`uv`、Python ≥ 3.11、Chrome、Obsidian、WeasyPrint 系统依赖（macOS：`brew install pango`）；缺的能自动装就装（uv、Python 依赖），需要 Homebrew/系统安装的列入 PROGRESS.md「需要我手动做」
-- [ ] 补齐：`NOTICE`、`README.md`（占位简介）、`.gitignore`（`vault/`、`.env`、`.mcp.json`、`credentials.json`、`token.json`、`*.db`、`.venv/`、`__pycache__/`、`.DS_Store`）、`.editorconfig`
-- [ ] 在 main 上做初始化提交 `chore(repo): initialize repository scaffold`（含 docs/ 两份文档）并 push；然后创建并 push `develop`、`test`。此后不再直接提交 main
-- [ ] 用 `gh api` 为 main、develop 设置分支保护（要求 PR + CI 通过、禁止 force push）；若权限不足，把操作步骤写入 PROGRESS.md「需要我手动做」，继续
-- [ ] `.github/`：`pull_request_template.md`（含「截图」一栏）、`ISSUE_TEMPLATE/`（bug / feature / ux-feedback）、`CODEOWNERS`（`@AIR-668`）
-- [ ] `docs/CONTRIBUTING.md`：写入第 1 部分规范
-- [ ] `docs/PROGRESS.md`（复制本文件所有 Stage ToDo 作为追踪表，另设「待凭证验证」「已知问题」「需要我手动做」三个区块）和 `CHANGELOG.md`
-- [ ] 创建 `.claude/agents/` 下 7 个开发 subagent（见 0.2，写清 description、tools、model、工作守则）
-- [ ] `CLAUDE.md` v0：项目简介、目录约定、Git 规范摘要、「只有主会话做 git 操作」「测试不联网」「简历零编造」、常用命令；之后每个 Stage 增量更新
-- [ ] `.claude/settings.json`：命令白名单（`uv`、`pytest`、`ruff`、`mypy`、`git` 常用子命令、`gh api`、`bash scripts/*`），PreToolUse hook 禁止读写 `.env`/`credentials.json`/`token.json` 内容、禁止 `git push --force`、禁止在 main/develop 上直接 commit
-- [ ] `.env.example` 初版 + 在对话中列出第 3 部分「凭证清单」（一次性）
-- [ ] 派 `repo-researcher` 完成第 2 部分调研，产出 `docs/REFERENCES.md`（每项：是否存在、URL、License、Star、最近更新、可借用点、借用方式：依赖 / 拷贝并注明 / 仅借鉴思路）
-- [ ] 派 `ui-ux-designer` 产出 `docs/DESIGN_SYSTEM.md`（见第 6 部分）：品牌色、语义色（每个 status 一种颜色，Obsidian / Excel / 终端 / 简历通用）、字体层级、间距、图标与 emoji 用法、文案语气、深浅色模式
-- [ ] ADR：`docs/adr/0001-obsidian-as-ssot.md`、`0002-python-cli-plus-claude-commands.md`、`0003-gmail-readonly-python-client.md`（Python 只读客户端为主、MCP 可选：无头定时更稳定、可本地预过滤省 Token）、`0004-design-system.md`
+- [x] 先检查现状：`git status`、`git log`、`ls -R docs`、`git remote -v`。仓库已有 `LICENSE` 和 `docs/`（含本文件与 `DESIGN.md`）；保留已有内容，不要覆盖
+- [x] 通读 `docs/DESIGN.md` 与本文件，在对话里输出一页「理解确认」（模块清单、数据流、风险点），**然后直接继续，不等我回复**
+- [x] 检查环境：`git`、`gh`（已登录）、`uv`、Python ≥ 3.11、Chrome、Obsidian、WeasyPrint 系统依赖（macOS：`brew install pango`）；缺的能自动装就装（uv、Python 依赖），需要 Homebrew/系统安装的列入 PROGRESS.md「需要我手动做」
+- [x] 补齐：`NOTICE`、`README.md`（占位简介）、`.gitignore`（`vault/`、`.env`、`.mcp.json`、`credentials.json`、`token.json`、`*.db`、`.venv/`、`__pycache__/`、`.DS_Store`）、`.editorconfig`
+- [x] ⚠️（本地已完成，推送 403 → 见「需要我手动做」#1）在 main 上做初始化提交 `chore(repo): initialize repository scaffold`（含 docs/ 两份文档）并 push；然后创建并 push `develop`、`test`。此后不再直接提交 main
+- [x] ⚠️（无 gh 且无写权限 → 已写入 `scripts/publish_to_github.sh` 与「需要我手动做」#1）用 `gh api` 为 main、develop 设置分支保护（要求 PR + CI 通过、禁止 force push）；若权限不足，把操作步骤写入 PROGRESS.md「需要我手动做」，继续
+- [x] `.github/`：`pull_request_template.md`（含「截图」一栏）、`ISSUE_TEMPLATE/`（bug / feature / ux-feedback）、`CODEOWNERS`（`@AIR-668`）
+- [x] `docs/CONTRIBUTING.md`：写入第 1 部分规范
+- [x] `docs/PROGRESS.md`（复制本文件所有 Stage ToDo 作为追踪表，另设「待凭证验证」「已知问题」「需要我手动做」三个区块）和 `CHANGELOG.md`
+- [x] 创建 `.claude/agents/` 下 7 个开发 subagent（见 0.2，写清 description、tools、model、工作守则）
+- [x] `CLAUDE.md` v0：项目简介、目录约定、Git 规范摘要、「只有主会话做 git 操作」「测试不联网」「简历零编造」、常用命令；之后每个 Stage 增量更新
+- [x] `.claude/settings.json`：命令白名单（`uv`、`pytest`、`ruff`、`mypy`、`git` 常用子命令、`gh api`、`bash scripts/*`），PreToolUse hook 禁止读写 `.env`/`credentials.json`/`token.json` 内容、禁止 `git push --force`、禁止在 main/develop 上直接 commit
+- [x] `.env.example` 初版 + 在对话中列出第 3 部分「凭证清单」（一次性）
+- [x] 派 `repo-researcher` 完成第 2 部分调研，产出 `docs/REFERENCES.md`（每项：是否存在、URL、License、Star、最近更新、可借用点、借用方式：依赖 / 拷贝并注明 / 仅借鉴思路）
+- [x] 派 `ui-ux-designer` 产出 `docs/DESIGN_SYSTEM.md`（见第 6 部分）：品牌色、语义色（每个 status 一种颜色，Obsidian / Excel / 终端 / 简历通用）、字体层级、间距、图标与 emoji 用法、文案语气、深浅色模式
+- [x] ADR：`docs/adr/0001-obsidian-as-ssot.md`、`0002-python-cli-plus-claude-commands.md`、`0003-gmail-readonly-python-client.md`（Python 只读客户端为主、MCP 可选：无头定时更稳定、可本地预过滤省 Token）、`0004-design-system.md`
 
 **验收**：main/develop/test 在远程存在；`docs/REFERENCES.md` 每项都有许可证结论；`.claude/agents/` 7 个文件；`DESIGN_SYSTEM.md` 完成。
 
