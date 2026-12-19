@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -284,3 +285,20 @@ def test_settings_env_vars_are_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "OPENAI_API_KEY" in ENV_NAMES
     assert "LANDED_DB_PATH" in ENV_NAMES  # commented-out names count too
     assert not any(name in os.environ for name in ENV_NAMES)
+
+
+def test_landed_env_file_points_at_a_key_file_outside_the_repo(
+    monkeypatch: pytest.MonkeyPatch, landed_home: Path, tmp_path: Path
+) -> None:
+    fake_key = "sk-" + "test" * 10
+    keyfile = tmp_path / "outside" / "keys.env"
+    keyfile.parent.mkdir()
+    keyfile.write_text(f"OpenAI_API_KEY={fake_key}\n", encoding="utf-8")  # mixed-case name
+    (landed_home / ".env").write_text("RESUME_TEMPLATE=compact_pro\n", encoding="utf-8")
+    monkeypatch.setenv("LANDED_ENV_FILE", str(keyfile))
+    reset_settings_cache()
+    s = get_settings()
+    assert config.env_file_path() == keyfile.resolve()
+    assert s.openai_api_key is not None and s.openai_api_key.get_secret_value() == fake_key
+    assert s.resume_template == "modern_clean"  # the repo .env is not read in addition
+    assert fake_key not in json.dumps(config.masked_settings(s), default=str)

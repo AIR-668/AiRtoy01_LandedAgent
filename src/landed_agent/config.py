@@ -287,7 +287,15 @@ class Settings(BaseSettings):
 
 
 def env_file_path() -> Path:
-    """Absolute path of the ``.env`` file that settings are read from."""
+    """Absolute path of the dotenv file that settings are read from.
+
+    Default ``<project_root>/.env``. The ``LANDED_ENV_FILE`` environment variable (only from the
+    shell, never from a dotenv file) points at a file kept elsewhere, e.g. a key file outside the
+    repository that only the user can read; the CLI reads it so the agent never handles a key.
+    """
+    override = os.environ.get("LANDED_ENV_FILE", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
     return project_root() / ".env"
 
 
