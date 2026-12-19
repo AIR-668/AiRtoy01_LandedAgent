@@ -448,9 +448,9 @@ def test_board_swapped_for_a_link_after_the_check_is_refused(
 
 def test_error_paths_stay_in_backticks() -> None:
     """Every value put into a board or briefing error's ``what`` is a path in backticks."""
+    checked = 0
     for module in ("board", "briefing"):
         source = (Path(board.__file__).parent / f"{module}.py").read_text(encoding="utf-8")
-        checked = 0
         for node in ast.walk(ast.parse(source)):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
                 continue
@@ -470,7 +470,10 @@ def test_error_paths_stay_in_backticks() -> None:
                     assert isinstance(before, ast.Constant) and str(before.value).endswith("`")
                     assert after and isinstance(after[0], ast.Constant)
                     assert str(after[0].value).startswith("`"), f"{module}.py:{node.lineno}"
-        assert checked, module
+    assert checked
+    # briefing's missing-vault error is vault_io's (the same wording doctor shows).
+    assert vault_io.vault_missing_what("/x y/z") == "vault 目录不存在：`/x y/z`"
+    assert vault_io.missing_vault_error(VaultPaths.from_root(Path("/x"))).what.endswith("`/x`")
 
 
 def test_missing_vault_raises(tmp_path: Path) -> None:
