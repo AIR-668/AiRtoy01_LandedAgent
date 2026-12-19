@@ -106,3 +106,22 @@ for manual corrections, never on your own initiative).
 Rules: change a status only through `vault set-status` (it validates the transition, writes the
 timeline and the history DB); text copied from postings or e-mails goes into notes through the CLI,
 which strips newlines/control characters and quotes the JD.
+
+### 6.3 Résumé commands (`/tailor`)
+
+| Task | Command |
+| :--- | :--- |
+| Fact Bank (IDs, numbers, names) | `uv run landed --json resume facts --out vault/.landed/facts.json` |
+| Check a draft (no PDF) | `uv run landed --json resume audit vault/.landed/tailored/<job_id>.json` |
+| Build + attach to the job | `uv run landed --json resume build <draft.json> --job <job_id> [--template compact_pro]` |
+| ATS keyword coverage | `uv run landed --json resume ats --job <job_id> [--pdf …] [--write]` |
+| PNG preview | `uv run landed --json resume preview <pdf> [--out …]` |
+| List templates | `uv run landed --json resume templates` |
+
+Rules: every line of a draft cites 1–3 `source_fact_ids` from **its own entry**; only reword, never
+add numbers, dates, names, tools, titles or seniority words. `audit` exit 4 = fix every violation
+(no PDF is built); its `warnings` go to the `resume-auditor` subagent, who judges them. `build`
+fits to one page by default (tighter spacing, then priority 3 → 2 bullets are dropped), writes the
+PDF to `99_Attachments/Resumes/`, sets `resume_pdf`, moves Discovered → Tailored, writes the ATS
+table into 匹配度诊断 and re-exports Excel. Genuine gaps belong in the cover letter or interview
+prep, never in the résumé.
