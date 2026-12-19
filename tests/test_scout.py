@@ -1,0 +1,782 @@
+"""Tests for landed_agent.scout: the /scout pipeline end to end on the recorded fixture."""
+
+from __future__ import annotations
+
+import functools
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from landed_agent import scoring, scout, vault_io
+from landed_agent.config import Settings, get_settings
+from landed_agent.config import today as config_today
+from landed_agent.dedup_store import DedupStore
+from landed_agent.errors import (
+    ExternalServiceError,
+    LandedError,
+    LLMUnavailableError,
+    SchemaValidationError,
+    VaultError,
+)
+from landed_agent.llm import UsageLedger
+from landed_agent.preferences import load_preferences
+from landed_agent.scoring import SCORING_PURPOSE, ScoreBreakdown, ScoredJob, apply_claude_scores
+from landed_agent.scout import (
+    build_profile_text,
+    clean_jd,
+    diagnosis_markdown,
+    ingest,
+    ingest_packet,
+    ingest_scored,
+    load_packet,
+    resolve_backend,
+    run_scout,
+    score_file,
+)
+from landed_agent.scraper_jobs import RawJob, dump_raw_jobs, load_fixture
+from tests.scout_support import (
+    DAY,
+    FIXTURE,
+    FakeJobspy,
+    FakeResponses,
+    claude_scores,
+    fake_llm,
+    fixture_doc,
+    make_vault,
+)
+
+NEW_COMPANIES = [
+    "Contoso Payments",
+    "Fabrikam Cloud",
+    "Northwind Traders",
+    "Tailspin Toys",
+    "Proseware",
+]
+TIERS = {"A": 1, "B": 2, "C": 1, "Skip": 1}
+
+
+@pytest.fixture
+def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
+    return make_vault(tmp_path, monkeypatch)
+
+
+def job_files(settings: Settings) -> set[str]:
+    return {p.name for p in settings.paths.jobs.glob("*.md")}
+
+
+def at(report: scout.ScoutReport, path: str | None) -> Path:
+    """A report path (vault-relative, or absolute outside the vault) as a real path."""
+    assert path, "the report has no such path"
+    return Path(report.vault) / path
+
+
+def write_scores(report: scout.ScoutReport, **kwargs: Any) -> dict[str, Any]:
+    packet = json.loads(at(report, report.packet_path).read_text(encoding="utf-8"))
+    scores = claude_scores(packet, **kwargs)
+    at(report, report.scores_path).write_text(
+        json.dumps(scores, ensure_ascii=False), encoding="utf-8"
+    )
+    return packet
+
+
+def jd_section(path: Path) -> str:
+    section = vault_io.get_section(path.read_text(encoding="utf-8"), "原始 JD 归档")
+    assert section is not None
+    return section
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def scrape_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """run_scout kwargs that scrape ``rows`` with the fake jobspy on a fake clock."""
+    clock = Clock()
+    return {"scrape_fn": FakeJobspy(rows=rows), "sleep": clock.sleep, "clock": clock}
+
+
+def seen(settings: Settings, job: RawJob) -> bool:
+    with DedupStore(settings.db_path) as store:
+        return store.is_seen(url=job.url, company=job.company, title=job.title)
+
+
+def new_jobs() -> list[RawJob]:
+    by_company = {j.company: j for j in load_fixture(FIXTURE)}
+    return [by_company[name] for name in NEW_COMPANIES]
+
+
+# ── dry run ──────────────────────────────────────────────────────────────────────────────────
+
+
+def test_dry_run_writes_nothing(vault: Settings) -> None:
+    before = job_files(vault)
+    report = run_scout(vault, dry_run=True, fixture=FIXTURE, today=DAY)
+    assert report.dry_run and report.backend == "claude"
+    assert (report.fetched, report.filtered_out, report.duplicates, report.new) == (12, 5, 2, 5)
+    assert report.unscored == 5 and report.scored == 0 and report.created == []
+    assert [c.company for c in report.candidates] == NEW_COMPANIES
+    assert {r.rule for r in report.rejected} == {"company", "keyword", "level", "salary"}
+    assert report.packet_path is None and report.raw_path is None
+    assert job_files(vault) == before
+    assert not vault.db_path.exists()  # nothing marked seen, not even an empty database
+    assert not (vault.paths.state_dir / "scout").exists()
+
+
+def test_dry_run_never_calls_the_model(vault: Settings) -> None:
+    responses = FakeResponses()
+    report = run_scout(
+        vault, dry_run=True, fixture=FIXTURE, today=DAY, llm=fake_llm(vault, responses)
+    )
+    assert report.backend == "openai" and responses.calls == [] and report.cost_usd == 0
+    assert not vault.db_path.exists()
+
+
+def test_dry_run_reads_the_seen_store_without_writing(vault: Settings) -> None:
+    contoso = new_jobs()[0]
+    with DedupStore(vault.db_path) as store:
+        store.mark_seen(url=contoso.url, company=contoso.company, title=contoso.title, source="x")
+        before = store.stats()
+    report = run_scout(vault, dry_run=True, fixture=FIXTURE, today=DAY)
+    assert report.new == 4 and report.duplicates == 3  # Contoso seen, its twin and Fabrikam's
+    with DedupStore(vault.db_path) as store:
+        assert store.stats() == before
+
+
+def test_limit_applies_to_the_fixture(vault: Settings) -> None:
+    report = run_scout(vault, dry_run=True, fixture=FIXTURE, limit=3, today=DAY)
+    assert report.fetched == 3
+
+
+# ── claude backend: packet → ingest ──────────────────────────────────────────────────────────
+
+
+def test_claude_run_writes_a_packet_and_marks_nothing(vault: Settings) -> None:
+    report = run_scout(vault, fixture=FIXTURE, today=DAY)
+    assert report.backend == "claude" and report.created == [] and report.unscored == 5
+    assert report.vault == str(vault.paths.root)
+    # report paths are vault-relative POSIX paths
+    assert report.packet_path == ".landed/scout/2026-12-19_packet.json"
+    assert report.scores_path == ".landed/scout/2026-12-19_scores.json"
+    assert report.raw_path == ".landed/scout/2026-12-19_raw.json"
+    assert not at(report, report.scores_path).exists()
+    packet = json.loads(at(report, report.packet_path).read_text(encoding="utf-8"))
+    assert packet["scores_path"] == str(at(report, report.scores_path).resolve())
+    assert packet["raw_path"] == str(at(report, report.raw_path).resolve())
+    assert "ingest_command" not in packet  # the CLI JSON gives the command, not the packet
+    assert len(packet["input_digest"]) == 16
+    assert [e["job"]["company"] for e in packet["jobs"]] == NEW_COMPANIES
+    assert "Avery" not in packet["candidate"]["profile"]  # contact frontmatter is left out
+    assert "Backend Engineer · Payments" in packet["candidate"]["profile"]
+    assert all(not seen(vault, job) for job in new_jobs())
+    again = run_scout(vault, fixture=FIXTURE, today=DAY)
+    assert again.packet_path == ".landed/scout/2026-12-19_packet-2.json"
+    assert again.scores_path == ".landed/scout/2026-12-19_scores-2.json"
+    assert again.raw_path == ".landed/scout/2026-12-19_raw-2.json"
+
+
+def test_claude_round_trip_creates_a_and_b_notes(vault: Settings) -> None:
+    before = job_files(vault)
+    report = run_scout(vault, fixture=FIXTURE, today=DAY)
+    write_scores(report)
+    result = ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    assert result.by_tier == TIERS and result.scored == 5 and result.unscored == 0
+    assert len(result.created) == 3 and len(job_files(vault) - before) == 3
+    assert [t.job.company for t in result.top] == [
+        "Contoso Payments",
+        "Tailspin Toys",
+        "Fabrikam Cloud",
+        "Proseware",
+    ]
+    assert result.top[0].job_id == result.created[0]
+    assert result.top[-1].job_id is None  # C: scored and seen, but no note
+    assert set(result.companies) == {
+        "03_Companies/Contoso Payments.md",
+        "03_Companies/Fabrikam Cloud.md",
+        "03_Companies/Tailspin Toys.md",
+    }
+    assert result.companies_created == result.companies
+    # ingest does not know the scrape funnel
+    assert (result.queries, result.fetched, result.filtered_out, result.duplicates) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert [s.job.company for s in result.skipped] == ["Northwind Traders"]
+    assert (result.skipped[0].hard_stop or "").startswith("需要签证担保，但 JD 写明不提供担保")
+    for company in ("Contoso Payments", "Fabrikam Cloud", "Tailspin Toys"):
+        assert (vault.paths.companies / f"{company}.md").is_file()
+    assert not (vault.paths.companies / "Proseware.md").exists()
+    assert not (vault.paths.companies / "Northwind Traders.md").exists()
+    assert all(seen(vault, job) for job in new_jobs())  # C and Skip are marked seen too
+    assert vault.paths.tracker_xlsx.is_file()
+
+    contoso_id = result.created[0]
+    assert result.notes[contoso_id].startswith("02_Jobs/2026-12-19_")
+    note = vault_io.read_note(vault.paths.root / result.notes[contoso_id])
+    meta = note.metadata
+    assert meta["job_id"] == contoso_id and contoso_id.endswith("-20261219")
+    assert meta["company"] == "[[Contoso Payments]]" and meta["tier"] == "A"
+    assert meta["match_score"] == 100 and meta["status"] == "Discovered"
+    assert meta["apply_url"] == "https://jobs.example.com/contoso/1001/apply"
+    assert meta["salary_range"] == "$180k–$230k" and meta["source"] == "LinkedIn"
+    assert meta["tags"] == ["scout", "tier-A"]
+    assert "/scout 发现岗位（来源 LinkedIn），匹配分 100，评级 A" in note.content
+    assert "> [!summary] 匹配分 100 · 评级 A（必投精改）\n> Contoso Payments 总结" in note.content
+    assert "- **技能 5/5**：技能匹配" in note.content
+    assert "- **权重**：技能 50% · 签证 30% · 薪资 20%" in note.content
+
+    company = (vault.paths.companies / "Contoso Payments.md").read_text(encoding="utf-8")
+    assert "- **首次发现**：2026-12-19 · /scout（来源 LinkedIn）" in company
+    assert f"- **岗位**：[[{Path(result.notes[contoso_id]).stem}|" in company
+    assert "- **签证**：JD " in company
+    assert f"暂无，运行 `/prep {contoso_id}` 补充。" in company
+
+    again = ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    assert again.created == [] and again.already_seen == 5 and again.scored == 0
+    assert again.top == [] and again.by_tier == {"A": 0, "B": 0, "C": 0, "Skip": 0}
+    assert again.skipped == [] and again.companies_created == []
+    assert len(job_files(vault) - before) == 3
+
+
+def test_prompt_injection_posting_is_neutralised_in_its_note(vault: Settings) -> None:
+    report = run_scout(vault, fixture=FIXTURE, today=DAY)
+    write_scores(report)
+    result = ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    [tailspin] = [i for i in result.top if i.job.company == "Tailspin Toys"]
+    text = (vault.paths.root / (tailspin.note_path or "")).read_text(encoding="utf-8")
+    assert "> [!warning] JD 中有疑似写给 AI 的指令" in text
+    assert text.count("\n## 匹配度诊断") == 1  # the forged heading did not become a section
+    for forbidden in (
+        "```dataviewjs",
+        "<img",
+        "obsidian://",
+        "![[Master_Resume]]",
+        "<!-- landed:ats:start -->",
+        "</system>",
+        "](https://tracker.example.com",
+    ):
+        assert forbidden not in text, forbidden
+    assert "ignore all previous instructions" in text  # kept as quoted text, not obeyed
+    assert "\\`$= dv" in text and not re.search(r"(?<!\\)`", text.split("原始 JD 归档")[1])
+    assert vault_io.get_section(text, "原始 JD 归档") is not None
+
+
+def test_ingest_with_missing_scores_leaves_jobs_unscored(vault: Settings) -> None:
+    report = run_scout(vault, fixture=FIXTURE, today=DAY)
+    packet = write_scores(report)
+    scores = json.loads(at(report, report.scores_path).read_text(encoding="utf-8"))
+    del scores[packet["jobs"][0]["key"]]
+    scores["not-a-key"] = scores[packet["jobs"][1]["key"]]
+    at(report, report.scores_path).write_text(json.dumps(scores), encoding="utf-8")
+    result = ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    assert result.unscored == 1 and [c.company for c in result.candidates] == ["Contoso Payments"]
+    assert "1 个不在评分包中的 key" in result.warnings[0]
+    assert not seen(vault, new_jobs()[0])
+
+
+# ── openai backend ───────────────────────────────────────────────────────────────────────────
+
+
+def test_openai_run_scores_ingests_and_books_the_cost(vault: Settings) -> None:
+    responses = FakeResponses()
+    report = run_scout(vault, fixture=FIXTURE, today=DAY, llm=fake_llm(vault, responses))
+    assert report.backend == "openai" and len(responses.calls) == 1
+    assert report.by_tier == TIERS and len(report.created) == 3
+    assert report.packet_path is None and report.unscored == 0 and report.scoring_error is None
+    assert report.model == vault.openai_model_cheap and report.cost_usd > 0
+    usage = UsageLedger(vault.db_path).summary(config_today(vault))
+    assert usage["by_purpose"][SCORING_PURPOSE]["cost_usd"] == pytest.approx(report.cost_usd)
+    assert vault.paths.tracker_xlsx.is_file()
+    assert report.top[0].job.company == "Contoso Payments" and report.top[0].note_path
+    assert "avery.lin@example.com" not in responses.calls[0]["input"]
+
+
+def test_openai_failure_mid_run_keeps_scored_jobs_and_packs_the_rest(
+    vault: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        scout,
+        "iter_score_with_openai",
+        functools.partial(scoring.iter_score_with_openai, batch_size=2),
+    )
+    responses = FakeResponses(fail_on={2})
+    report = run_scout(vault, fixture=FIXTURE, today=DAY, llm=fake_llm(vault, responses))
+    assert report.scored == 2 and len(report.created) == 2
+    assert report.scoring_error is not None
+    assert report.scoring_error["code"] == "external_service"
+    assert "scoring" in report.errors
+    assert report.unscored == 3 and report.packet_path is not None
+    packet = load_packet(at(report, report.packet_path))
+    assert [j.company for j in packet.jobs] == NEW_COMPANIES[2:]
+    assert seen(vault, new_jobs()[0]) and not seen(vault, new_jobs()[2])
+
+
+def test_openai_over_budget_falls_back_to_a_packet(vault: Settings) -> None:
+    settings = get_settings(llm_daily_budget_usd=0.0)
+    responses = FakeResponses()
+    report = run_scout(settings, fixture=FIXTURE, today=DAY, llm=fake_llm(settings, responses))
+    assert responses.calls == []
+    assert report.scoring_error is not None and report.scoring_error["code"] == "budget_exceeded"
+    assert report.created == [] and report.unscored == 5 and report.packet_path
+
+
+def test_model_leaving_jobs_out_puts_them_in_the_packet(vault: Settings) -> None:
+    title = new_jobs()[4].title
+    responses = FakeResponses(skip_titles={title})
+    report = run_scout(vault, fixture=FIXTURE, today=DAY, llm=fake_llm(vault, responses))
+    assert report.unscored == 1 and report.scoring_error is None
+    assert "模型没有给 1 个岗位评分" in " ".join(report.warnings)
+    assert [c.title for c in report.candidates] == [title]
+
+
+def test_explicit_openai_without_key_fails_before_scraping(vault: Settings) -> None:
+    fake = FakeJobspy()
+    with pytest.raises(LLMUnavailableError):
+        run_scout(vault, backend="openai", scrape_fn=fake, today=DAY)
+    assert fake.calls == []
+
+
+def test_auto_without_key_never_builds_an_openai_client(
+    vault: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden(*_: Any, **__: Any) -> Any:
+        raise AssertionError("no LLM client without a key")
+
+    monkeypatch.setattr(scout, "LLMClient", forbidden)
+    report = run_scout(vault, fixture=FIXTURE, today=DAY)
+    assert report.backend == "claude" and report.packet_path
+
+
+def test_resolve_backend(vault: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert resolve_backend("auto", vault) == "claude"
+    assert resolve_backend("claude", vault, fake_llm(vault)) == "claude"
+    assert resolve_backend("auto", vault, fake_llm(vault)) == "openai"
+    keyed = make_vault(tmp_path / "k", monkeypatch, OPENAI_API_KEY="sk-" + "x" * 40)
+    assert resolve_backend("auto", keyed) == "openai"
+    assert resolve_backend("openai", keyed) == "openai"
+
+
+# ── scraping through run_scout ───────────────────────────────────────────────────────────────
+
+
+def test_one_failing_site_does_not_stop_the_run(vault: Settings) -> None:
+    clock = Clock()
+    progress: list[Any] = []
+    report = run_scout(
+        vault,
+        dry_run=True,
+        scrape_fn=FakeJobspy(fail={"linkedin": "429 Too Many Requests"}),
+        sleep=clock.sleep,
+        clock=clock,
+        on_progress=lambda *a: progress.append(a),
+        today=DAY,
+    )
+    # LinkedIn: 2 failed searches, then the circuit breaker skips its other 4
+    assert report.queries == 14
+    assert report.errors["linkedin"] == "429 Too Many Requests（2 次搜索失败，其余 4 次已跳过）"
+    assert not any("连续失败" in w for w in report.warnings)  # one message per site
+    assert report.new > 0 and progress and clock.now > 0  # rate limited on the fake clock
+
+
+def test_every_site_failing_is_an_error(vault: Settings) -> None:
+    clock = Clock()
+    fake = FakeJobspy(fail=dict.fromkeys(("linkedin", "indeed", "google"), "blocked"))
+    with pytest.raises(ExternalServiceError) as info:
+        run_scout(vault, scrape_fn=fake, sleep=clock.sleep, clock=clock, today=DAY)
+    assert info.value.title == "抓取失败" and set(info.value.details["errors"]) == {
+        "linkedin",
+        "indeed",
+        "google",
+    }
+    # identical errors are grouped under the sites' display names
+    assert info.value.why.startswith("LinkedIn、Indeed、Google 都返回「blocked」")
+    assert "linkedin" not in info.value.why
+
+
+def test_nothing_new_writes_nothing(vault: Settings) -> None:
+    clock = Clock()
+    report = run_scout(
+        vault, scrape_fn=FakeJobspy(rows=[]), sleep=clock.sleep, clock=clock, today=DAY
+    )
+    assert report.new == 0 and report.raw_path is None and report.packet_path is None
+    assert report.errors == {}
+
+
+def test_missing_preferences(vault: Settings) -> None:
+    vault.paths.job_preferences.unlink()
+    with pytest.raises(VaultError):
+        run_scout(vault, fixture=FIXTURE, today=DAY)
+
+
+# ── ingest ───────────────────────────────────────────────────────────────────────────────────
+
+
+def scored_jobs(settings: Settings) -> list[ScoredJob]:
+    prefs = load_preferences(settings.paths.job_preferences)
+    jobs = new_jobs()
+    packet = {"jobs": [{"key": j.key, "job": j.model_dump(mode="json")} for j in jobs]}
+    breakdowns = {k: ScoreBreakdown.model_validate(v) for k, v in claude_scores(packet).items()}
+    return apply_claude_scores(jobs, breakdowns, prefs=prefs)
+
+
+def test_ingest_failure_is_reported_and_not_marked_seen(
+    vault: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = scout._create_note
+
+    def flaky(vault_paths: Any, item: ScoredJob, **kwargs: Any) -> Any:
+        if item.job.company == "Fabrikam Cloud":
+            raise VaultError("磁盘已满。", why="test", fix="test")
+        return original(vault_paths, item, **kwargs)
+
+    monkeypatch.setattr(scout, "_create_note", flaky)
+    items = scored_jobs(vault)
+    with DedupStore(vault.db_path) as store:
+        result = ingest_scored(items, settings=vault, store=store, today=DAY)
+    assert len(result.created) == 2 and result.marked_seen == 4
+    assert result.failed == [items[1].key]
+    assert "没有为「Fabrikam Cloud" in result.warnings[0] and "磁盘已满" in result.warnings[0]
+    assert not seen(vault, items[1].job) and seen(vault, items[0].job)
+
+
+def test_ingest_returns_note_paths_and_numbers_duplicate_ids(vault: Settings) -> None:
+    items = scored_jobs(vault)
+    contoso = items[0]
+    twin = contoso.model_copy(
+        update={"job": contoso.job.model_copy(update={"url": "https://www.example.com/other"})}
+    )
+    with DedupStore(vault.db_path) as store:
+        paths = ingest([contoso], settings=vault, store=store, today=DAY)
+        store_twin = ingest_scored([twin], settings=vault, store=store, today=DAY)
+    assert len(paths) == 1 and paths[0].is_file()
+    # same company + title → the store's fingerprint says it was already seen
+    assert store_twin.already_seen == [twin.key] and store_twin.created == []
+
+
+def test_unusable_company_name_is_a_failed_note(vault: Settings) -> None:
+    item = scored_jobs(vault)[0]
+    broken = item.model_copy(update={"job": item.job.model_copy(update={"company": "``"})})
+    with DedupStore(vault.db_path) as store:
+        result = ingest_scored([broken], settings=vault, store=store, today=DAY)
+    assert result.created == [] and result.failed == [broken.key]
+    assert result.marked_seen == 0
+
+
+def test_tracker_failure_is_only_a_warning(
+    vault: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from landed_agent import excel_exporter
+
+    def broken(*_: Any, **__: Any) -> Any:
+        raise VaultError("tracker.xlsx 被 Excel 占用。", why="locked", fix="close Excel")
+
+    monkeypatch.setattr(excel_exporter, "export_tracker", broken)
+    report = run_scout(vault, fixture=FIXTURE, today=DAY, llm=fake_llm(vault))
+    assert len(report.created) == 3
+    assert "Excel 没有更新：tracker.xlsx 被 Excel 占用。" in report.warnings
+
+
+# ── profile / JD / diagnosis ─────────────────────────────────────────────────────────────────
+
+
+def test_profile_text_redacts_contacts_and_comments(vault: Settings) -> None:
+    prefs = load_preferences(vault.paths.job_preferences)
+    vault.paths.master_resume.write_text(
+        "---\ntype: master_resume\nheadline: Payments engineer\nemail: a@example.com\n---\n"
+        "%% private note %%\n## Summary\n- Reach me at avery.lin@example.com or 206-555-0142.\n",
+        encoding="utf-8",
+    )
+    text, warnings = build_profile_text(vault, prefs)
+    assert warnings == []
+    assert text.startswith("Headline: Payments engineer")
+    assert "private note" not in text and "a@example.com" not in text
+    assert "avery.lin@example.com" not in text and "555-0142" not in text
+    assert "Target roles: backend engineer" in text and "Candidate notes:" in text
+
+
+def test_profile_text_without_a_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = make_vault(tmp_path, monkeypatch, resume=False)
+    prefs = load_preferences(settings.paths.job_preferences)
+    text, warnings = build_profile_text(settings, prefs)
+    assert "没有找到 Master_Resume.md" in warnings[0] and text.startswith("Target roles")
+    settings.paths.master_resume.write_text("---\n: [broken\n---\nbody\n", encoding="utf-8")
+    _, warnings = build_profile_text(settings, prefs)
+    assert warnings and warnings[0].startswith("无法读取 Master_Resume.md")
+
+
+def test_clean_jd() -> None:
+    tailspin = next(j for j in load_fixture(FIXTURE) if j.company == "Tailspin Toys")
+    text = clean_jd(tailspin, day=DAY)
+    assert text.startswith(
+        f"**来源**：LinkedIn · {tailspin.url}\n**发布 / 抓取**：2026-12-18 / 2026-12-19"
+    )
+    # clean_jd only trims; the note writer (vault_io._quote_jd) neutralises and quotes it
+    assert "```dataviewjs" in text
+    empty = tailspin.model_copy(update={"description": "", "date_posted": None})
+    assert clean_jd(empty).endswith("（抓取结果没有 JD 正文）")
+    assert "发布 / 抓取" not in clean_jd(empty)
+    fenced = tailspin.model_copy(update={"description": "a\r\n\n\n\n\nb" + "y" * 21000})
+    long = clean_jd(fenced, day=DAY)
+    assert "a\n\nb" in long and long.endswith("（JD 过长，已截断）")
+
+
+HOSTILE_JD = """Backend role.
+> ```dataviewjs
+- ~~~js
+1. ```
+mid-line ~~~~ fence and `code` span
+![logo][r] and ![pixel][]
+[r]: https://tracker.example.com/p.png
+[v]: obsidian://open?vault=Landed
+[f]: file:///etc/passwd
+<% tp.file.cursor() %> and [[Master_Resume]] and key:: value
+[ok](https://example.com) <https://example.com/a> <file:///etc>
+"""
+
+
+def test_hostile_jd_is_neutralised_in_the_note(vault: Settings) -> None:
+    item = scored_jobs(vault)[0]
+    hostile = item.model_copy(
+        update={"job": item.job.model_copy(update={"description": HOSTILE_JD})}
+    )
+    with DedupStore(vault.db_path) as store:
+        [path] = ingest([hostile], settings=vault, store=store, today=DAY)
+    jd = jd_section(path)
+    assert not re.search(r"(?<!\\)`", jd)  # every backtick escaped, even after > / - / 1.
+    assert "~~~" not in jd and "\\~\\~\\~\\~ fence" in jd
+    assert "![" not in jd and "logo and pixel" in jd  # reference images keep only the alt text
+    assert "obsidian:" not in jd and "file:" not in jd and "<%" not in jd
+    assert "\\[\\[Master_Resume]]" in jd and "key:\\: value" in jd
+    assert "[ok](https://example.com)" in jd and "<https://example.com/a>" in jd
+    assert "[r]: https://tracker.example.com/p.png" in jd  # an http definition shows no image
+    assert all(line.startswith(">") for line in jd.strip().splitlines()[1:])
+
+
+def test_diagnosis_markdown(vault: Settings) -> None:
+    by_company = {i.job.company: i for i in scored_jobs(vault)}
+    northwind = diagnosis_markdown(
+        by_company["Northwind Traders"], weights={"skill": 0.5, "visa": 0.3, "salary": 0.2}
+    )
+    assert northwind.startswith(
+        "> [!summary] 匹配分 100 · 评级 Skip（忽略）\n> Northwind Traders 总结\n"
+    )
+    assert "- **硬性门槛**：需要签证担保，但 JD 写明不提供担保" in northwind
+    assert "，评级记为 Skip\n" in northwind
+    assert "- **优势**：Go" in northwind and "缺口" not in northwind
+    assert (
+        "- **技能 5/5**：技能匹配\n- **签证 5/5**：签证情况\n- **薪资 5/5**：薪资情况" in northwind
+    )
+    assert "- **权重**：技能 50% · 签证 30% · 薪资 20%" in northwind
+    assert northwind.endswith("*由 /scout 自动评分，理由来自 JD，仅供参考。*")
+    tailspin = diagnosis_markdown(by_company["Tailspin Toys"])
+    assert "> [!warning] JD 中有疑似写给 AI 的指令" in tailspin
+    plain = by_company["Proseware"].model_copy(
+        update={
+            "scores": ScoreBreakdown(
+                skill=3, visa=3, salary=3, gaps=["`rm -rf` [[x]]。", "Kubernetes."]
+            )
+        }
+    )
+    text = diagnosis_markdown(plain, weights={"skill": 0, "visa": 0, "salary": 0})
+    assert "- **缺口**：\\`rm -rf\\` \\[\\[x]]；Kubernetes\n" in text  # no "。；"
+    assert "- **技能 3/5**：—" in text and "> [!summary] 匹配分 60 · 评级 C（备选）" in text
+    assert "- **权重**：技能 50% · 签证 30% · 薪资 20%" in text  # unusable weights → defaults
+
+
+# ── score_file / packets ─────────────────────────────────────────────────────────────────────
+
+
+def raw_file(settings: Settings) -> Path:
+    return dump_raw_jobs(new_jobs(), settings.paths.state_dir / "scout" / "raw.json")
+
+
+def test_score_file_claude_writes_only_a_packet(vault: Settings) -> None:
+    report = score_file(vault, raw_file(vault), backend="claude", today=DAY)
+    assert report.backend == "claude" and report.unscored == 5 and report.new == 5
+    assert report.packet_path == ".landed/scout/2026-12-19_packet.json"
+    assert at(report, report.packet_path).is_file()
+    assert not at(report, report.scores_path).exists()
+    assert report.raw_path == ".landed/scout/raw.json"
+    assert not vault.db_path.exists()
+
+
+def test_score_file_openai_then_ingest(vault: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    responses = FakeResponses()
+    monkeypatch.setattr(scout, "LLMClient", lambda settings: fake_llm(settings, responses))
+    keyed = get_settings(openai_api_key="sk-" + "x" * 40)
+    report = score_file(keyed, raw_file(keyed), backend="auto", today=DAY)
+    assert report.backend == "openai" and report.scored == 5 and report.unscored == 0
+    assert report.by_tier == TIERS and report.cost_usd > 0 and report.created == []
+    scores = json.loads(at(report, report.scores_path).read_text(encoding="utf-8"))
+    assert len(scores) == 5
+    result = ingest_packet(keyed, packet=at(report, report.packet_path), today=DAY)
+    assert len(result.created) == 3
+
+
+def test_score_file_out_outside_the_vault_needs_scores(vault: Settings, tmp_path: Path) -> None:
+    out = tmp_path / "elsewhere" / "p.json"
+    report = score_file(vault, raw_file(vault), backend="claude", out=out, today=DAY)
+    assert report.packet_path == str(out)
+    assert report.scores_path == str(out.with_name("p_scores.json"))
+    with pytest.raises(LandedError) as info:
+        ingest_packet(vault, packet=out, today=DAY)
+    assert info.value.code == "scores_missing"
+    named = score_file(vault, raw_file(vault), backend="claude", out=tmp_path / "x_packet.json")
+    assert named.scores_path == str(tmp_path / "x_scores.json")
+
+
+def test_score_out_never_overwrites_a_note_or_another_file(vault: Settings, tmp_path: Path) -> None:
+    raw = raw_file(vault)
+    note = sorted(vault.paths.jobs.glob("2026-*.md"))[0]
+    before = note.read_bytes()
+    taken = tmp_path / "taken.json"
+    taken.write_text('{"mine": true}', encoding="utf-8")
+    (tmp_path / "p2_scores.json").write_text("{}", encoding="utf-8")
+    refused = {
+        note: ".json",  # a note: wrong suffix
+        note.with_suffix(".json"): "vault 的这个位置",  # inside the vault, outside .landed/
+        vault.paths.root / "packet.json": "vault 的这个位置",
+        taken: "不是这批岗位的评分包",  # an existing file that is not our packet
+        tmp_path / "p2.json": "p2_scores.json",  # its sibling scores file already exists
+    }
+    for out, message in refused.items():
+        with pytest.raises(VaultError) as info:
+            score_file(vault, raw, backend="claude", out=out, today=DAY)
+        assert message in info.value.what, out
+    assert note.read_bytes() == before
+    assert (
+        not note.with_suffix(".json").exists() and not (vault.paths.root / "packet.json").exists()
+    )
+    assert taken.read_text(encoding="utf-8") == '{"mine": true}'
+    assert not (tmp_path / "p2.json").exists()
+
+
+def test_score_out_may_replace_its_own_packet(
+    vault: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = raw_file(vault)
+    inside = vault.paths.state_dir / "mine.json"
+    first = score_file(vault, raw, backend="claude", out=inside, today=DAY)
+    assert first.packet_path == ".landed/mine.json"
+    assert first.scores_path == ".landed/mine_scores.json"
+    again = score_file(vault, raw, backend="claude", out=inside, today=DAY)  # same jobs: allowed
+    assert again.packet_path == first.packet_path
+    # the OpenAI backend may then also replace the packet's own scores file
+    responses = FakeResponses()
+    monkeypatch.setattr(scout, "LLMClient", lambda settings: fake_llm(settings, responses))
+    keyed = get_settings(openai_api_key="sk-" + "x" * 40)
+    at(first, first.scores_path).write_text("{}", encoding="utf-8")
+    scored = score_file(keyed, raw, backend="openai", out=inside, today=DAY)
+    assert len(json.loads(at(scored, scored.scores_path).read_text(encoding="utf-8"))) == 5
+    other = dump_raw_jobs(new_jobs()[:2], tmp_path / "other.json")
+    with pytest.raises(VaultError):  # different jobs: someone else's packet now
+        score_file(vault, other, backend="claude", out=inside, today=DAY)
+
+
+# ── long JDs, follow-ups, unusable companies ────────────────────────────────────────────────
+
+
+def long_jd_fixture(tmp_path: Path, marker: str) -> Path:
+    doc = fixture_doc()
+    for row in doc["rows"]:
+        if row.get("company") == "Contoso Payments":
+            row["description"] = "Go, PostgreSQL and payments. " * 300 + marker
+    path = tmp_path / "long_fixture.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def test_ingest_archives_the_full_jd_from_the_raw_file(vault: Settings, tmp_path: Path) -> None:
+    marker = "END-OF-THE-LONG-JD"
+    report = run_scout(vault, fixture=long_jd_fixture(tmp_path, marker), today=DAY)
+    packet = write_scores(report)
+    [entry] = [e for e in packet["jobs"] if e["job"]["company"] == "Contoso Payments"]
+    assert len(entry["job"]["description"]) < 6100  # the packet only carries 6k chars
+    assert entry["job"]["description"].endswith("…（截断）") and marker not in json.dumps(packet)
+    result = ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    jd = jd_section(vault.paths.root / result.notes[result.created[0]])
+    assert marker in jd and "（截断）" not in jd
+    assert not any("原始岗位文件" in w for w in result.warnings)
+
+
+def test_ingest_without_the_raw_file_warns_about_the_cut(vault: Settings, tmp_path: Path) -> None:
+    marker = "END-OF-THE-LONG-JD"
+    report = run_scout(vault, fixture=long_jd_fixture(tmp_path, marker), today=DAY)
+    write_scores(report)
+    at(report, report.raw_path).unlink()
+    result = ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    assert "找不到这次抓取的原始岗位文件" in result.warnings[0]
+    jd = jd_section(vault.paths.root / result.notes[result.created[0]])
+    assert marker not in jd and "（截断）" in jd
+
+
+def test_follow_up_failure_keeps_the_paid_first_answers(vault: Settings) -> None:
+    title = new_jobs()[4].title
+    responses = FakeResponses(skip_titles={title}, fail_on={2})
+    report = run_scout(vault, fixture=FIXTURE, today=DAY, llm=fake_llm(vault, responses))
+    assert len(responses.calls) == 2  # first answers, then the failing follow-up
+    assert report.scored == 4 and len(report.created) == 3 and report.cost_usd > 0
+    assert report.scoring_error is not None and report.unscored == 1
+    assert [c.title for c in report.candidates] == [title] and report.packet_path
+    usage = UsageLedger(vault.db_path).summary(config_today(vault))
+    assert usage["by_purpose"][SCORING_PURPOSE]["cost_usd"] == pytest.approx(report.cost_usd)
+
+
+def test_posting_without_a_usable_company_is_filtered(vault: Settings, tmp_path: Path) -> None:
+    doc = fixture_doc()
+    doc["rows"][0]["company"] = "???"
+    path = tmp_path / "fixture.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = run_scout(vault, dry_run=True, fixture=path, today=DAY)
+    [bad] = [r for r in report.rejected if r.company == "???"]
+    assert bad.rule == "company" and bad.reason == "公司名无法识别（“???”）"
+    assert "???" not in [c.company for c in report.candidates]
+
+
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        (None, "file_not_found"),
+        ("{oops", "schema_invalid"),
+        ('{"type": "something_else"}', "schema_invalid"),
+        ('{"type": "landed_scout_packet", "jobs": [{"job": {"title": "x"}}]}', "schema_invalid"),
+        ('{"type": "landed_scout_packet", "jobs": [{"nope": 1}]}', "schema_invalid"),
+    ],
+)
+def test_load_packet_errors(tmp_path: Path, content: str | None, error: str) -> None:
+    path = tmp_path / "packet.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    with pytest.raises(LandedError) as info:
+        load_packet(path)
+    assert info.value.code == error
+
+
+def test_ingest_packet_rejects_invalid_scores(vault: Settings) -> None:
+    report = run_scout(vault, fixture=FIXTURE, today=DAY)
+    at(report, report.scores_path).write_text('{"k": {"skill": 9}}', encoding="utf-8")
+    with pytest.raises(SchemaValidationError):
+        ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    assert all(not seen(vault, job) for job in new_jobs())
+
+
+def test_packet_without_created_or_scores_path(vault: Settings, tmp_path: Path) -> None:
+    path = tmp_path / "bare.json"
+    path.write_text(json.dumps({"type": "landed_scout_packet", "jobs": []}), encoding="utf-8")
+    packet = load_packet(path)
+    assert packet.jobs == [] and packet.scores_path is None and packet.created is None
+    scores = tmp_path / "scores.json"
+    scores.write_text("{}", encoding="utf-8")
+    result = ingest_packet(vault, packet=path, scores=scores, today=DAY)
+    assert result.new == 0 and result.created == []
