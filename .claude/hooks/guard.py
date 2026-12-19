@@ -109,6 +109,11 @@ APPLY_SUBMIT_CODE_RE = re.compile(r"\bsubmit_application\b")  # code reaching th
 LANDED_WORD_RE = re.compile(r"(?<![\w-])landed(?:_agent)?(?![\w/-])")
 APPLY_WORD_RE = re.compile(r"(?<![\w./-])apply(?![\w./-])")
 SAFE_APPLY_SUBCOMMANDS = {"preflight", "start", "abort"}
+FILE_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"}
+QUOTE_CHARS_RE = re.compile(r"[\"'\\]")  # the shell drops these when it joins a word (app''ly)
+LANDED_MODULES = {"landed_agent", "landed_agent.cli", "landed_agent.__main__"}
+# A landed sub-command group the shell cannot change: plain lowercase words (vault, apply, …).
+STATIC_GROUP_RE = re.compile(r"[a-z][a-z-]*")
 APPLY_SUBMIT_MESSAGE = (
     "This submits a real job application (iron rule 4). Approve only if you, the user, said "
     "「提交」 for exactly this job after reviewing the filled form."
@@ -315,20 +320,73 @@ def _is_safe_apply_step(command: str) -> bool:
     )
 
 
+def _landed_groups(command: str) -> "list[str] | None":
+    """The sub-command group of every ``landed`` call, as the shell would see it.
+
+    ``landed`` (any path) or ``python -m landed_agent[.cli]``; landed's global options are all
+    flags, so the group is the first argument that does not start with ``-``. Quotes and
+    backslashes are resolved the way bash does (``app''ly`` -> ``apply``); a group built from
+    ``$``, backticks, globs or braces stays as written. ``None`` when the command cannot be split.
+    """
+    try:
+        # a newline ends a command like ';'
+        text = command.replace("\r", "\n").replace("\n", " ; ")
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    groups: "list[str]" = []
+    simple: "list[str]" = []
+    skip_next = False
+    for token in [*tokens, ";"]:
+        if skip_next:
+            skip_next = False
+            continue
+        punctuation = token != "" and all(ch in "();<>|&" for ch in token)
+        if punctuation and ("<" in token or ">" in token):
+            skip_next = True  # a redirect and its target are not arguments
+            continue
+        if not punctuation:
+            simple.append(token)
+            continue
+        for i, word in enumerate(simple):
+            module = i > 0 and simple[i - 1] == "-m" and word in LANDED_MODULES
+            if os.path.basename(word) == "landed" or module:
+                rest = [arg for arg in simple[i + 1 :] if not arg.startswith("-")]
+                groups.append(rest[0] if rest else "")
+        simple = []
+    return groups
+
+
 def needs_apply_confirmation(command: str) -> bool:
     """True when a command could submit an application, so the user must approve it.
 
-    Fail-safe by design: a command naming both ``landed`` and ``apply`` asks unless it is exactly
-    ``uv run landed --json apply preflight|start|abort …`` (so ``$'submit'``, variables, xargs,
-    ``bash -c``, eval, env prefixes, ``--env-file`` and a human-mode ``start`` all ask), and any
-    mention of ``submit_application`` asks. A lone ``git commit`` / ``git tag`` only carries a
-    message, so its text is not inspected unless it contains ``$(`` or a backtick.
+    Fail-safe by design. Unless the command is exactly
+    ``uv run landed --json apply preflight|start|abort …``, it asks when:
+
+    * it names both ``landed`` and ``apply``, also once quotes are dropped (``app''ly``), so
+      ``$'submit'``, variables, xargs, ``bash -c``, eval, env prefixes and ``--env-file`` ask;
+    * a ``landed`` call's sub-command is ``apply`` or is built by the shell (``$'\\x61pply'``,
+      ``${X}ly``, globs, braces, command substitution);
+    * it mentions ``submit_application``.
+
+    A lone ``git commit`` / ``git tag`` only carries a message, so its text is not inspected
+    unless it contains ``$(`` or a backtick.
     """
     if _is_plain_git_message(command):
         return False
-    if APPLY_SUBMIT_CODE_RE.search(command):
+    joined = QUOTE_CHARS_RE.sub("", command)
+    if APPLY_SUBMIT_CODE_RE.search(command) or APPLY_SUBMIT_CODE_RE.search(joined):
         return True
-    if LANDED_WORD_RE.search(command) and APPLY_WORD_RE.search(command):
+    names_landed = bool(LANDED_WORD_RE.search(command) or LANDED_WORD_RE.search(joined))
+    names_apply = bool(APPLY_WORD_RE.search(command) or APPLY_WORD_RE.search(joined))
+    groups = _landed_groups(command)
+    if groups is None:
+        risky = names_landed
+    else:
+        risky = any(g == "apply" or (g and not STATIC_GROUP_RE.fullmatch(g)) for g in groups)
+    if (names_landed and names_apply) or risky:
         return not _is_safe_apply_step(command)
     return False
 
@@ -421,9 +479,11 @@ def main() -> None:
         check_payload(payload)
     except SystemExit:
         raise
-    except Exception:  # a crashing guard must not wave a headless call through
+    except Exception:  # a crashing guard must not wave a call through
         if headless():
             deny("the guard could not check this call.")
+        if payload.get("tool_name") == "Bash":
+            ask("The safety hook could not check this command. Approve only if you expected it.")
 
 
 def check_payload(payload: "dict[str, object]") -> None:
@@ -431,10 +491,14 @@ def check_payload(payload: "dict[str, object]") -> None:
     raw_input = payload.get("tool_input") or {}
     tool_input: "dict[str, object]" = raw_input if isinstance(raw_input, dict) else {}
     cwd = _text(payload.get("cwd")) or os.getcwd()
-    if headless() and tool == "Bash" and not isinstance(tool_input.get("command"), str):
-        deny("the hook input could not be parsed.")
+    if headless():
+        key = "command" if tool == "Bash" else "file_path" if tool in FILE_TOOLS else ""
+        if not tool or (key and not isinstance(tool_input.get(key, ""), str)):
+            deny("the hook input could not be parsed.")
+        if tool == "Bash" and not isinstance(tool_input.get("command"), str):
+            deny("the hook input could not be parsed.")
 
-    if tool in {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"}:
+    if tool in FILE_TOOLS:
         path = _text(tool_input.get("file_path")) or _text(tool_input.get("notebook_path"))
         if path and is_secret_path(path):
             deny("access to secret files is not allowed: " + os.path.basename(path))

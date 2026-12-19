@@ -376,6 +376,23 @@ APPLY_SUBMITS = [
     "LANDED_ENV_FILE=/a/b.env uv run landed --json apply start x",
     "uv run --env-file e landed --json apply start x",
     "uv run landed --json apply start x --answer submit",
+    # the shell joins quoted or escaped pieces back into `apply` (security re-review M1)
+    "uv run landed --json app''ly submit x --nonce 1",
+    'uv run landed --json "app"ly submit x --nonce 1',
+    "uv run landed --json ap\\ply submit x --nonce 1",
+    "uv run landed --json $'\\x61pply' submit x --nonce 1",
+    "uv run landed --json ${Z:-app}ly submit x --nonce 1",
+    "uv run landed --json vault list\nuv run landed --json app''ly submit x",
+    "uv run lan''ded --json apply submit x",
+    "uv run python -m landed_agent ap''ply submit x",
+    "uv run landed --json >/tmp/o $'\\x61pply' submit x",
+    "uv run landed --json ap?ly submit x",
+    "uv run landed --json {ap,}ply submit x",
+    "uv run landed --json $(printf '\\x61pply') submit x",
+    "uv run landed --json `printf apply` submit x",
+    "uv run landed --json apply sub''mit x",
+    "python -c 'import landed_agent.auto_applier as a; a.submit_''application(1)'",
+    "uv run landed --json 'apply",
 ]
 NOT_APPLY_SUBMITS = [
     "uv run landed --json apply start acme-x",
@@ -389,6 +406,12 @@ NOT_APPLY_SUBMITS = [
     "bash scripts/ci_worktree.sh feature/apply-command",
     "cat .claude/commands/apply.md",
     "uv run landed --json vault list",
+    # variables in paths and redirects are fine as long as the sub-command is plain
+    'cd "$S" && uv run --project "$R" landed doctor',
+    "LANDED_ENV_FILE=$K uv run landed --json scout run --limit 5",
+    "uv run landed --json vault list 2>/dev/null",
+    'uv run landed --json vault show x > "$S/o.json"',
+    "uv run pytest -q -k submit tests/test_cli.py",
 ]
 
 
@@ -414,6 +437,48 @@ def test_other_commands_do_not_prompt(repo: Path, command: str) -> None:
     assert result.stdout == ""
 
 
+def test_a_guard_crash_asks_interactively_and_denies_headless(repo: Path) -> None:
+    # a NUL byte in cwd makes the branch lookup raise inside the checks
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": "git commit -m x"},
+        "cwd": "/tmp\x00x",
+    }
+    for env, code, asks in (({}, 0, True), ({"LANDED_HEADLESS": "1"}, 2, False)):
+        result = subprocess.run(
+            [sys.executable, str(GUARD)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env={**{k: v for k, v in os.environ.items() if k != "LANDED_HEADLESS"}, **env},
+            timeout=20,
+            check=False,
+        )
+        assert result.returncode == code, result.stderr
+        assert ('"ask"' in result.stdout) is asks
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"tool_name": 5, "tool_input": {}}',
+        '{"tool_input": {"command": "git status"}}',
+        '{"tool_name": "Write", "tool_input": {"file_path": ["x"]}}',
+    ],
+)
+def test_headless_denies_inputs_it_cannot_read(raw: str) -> None:
+    result = subprocess.run(
+        [sys.executable, str(GUARD)],
+        input=raw,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "LANDED_HEADLESS": "1"},
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 2, raw
+
+
 def test_project_settings_always_ask_before_apply_submit() -> None:
     settings = json.loads((GUARD.parents[1] / "settings.json").read_text(encoding="utf-8"))
     ask_rules = settings["permissions"]["ask"]
@@ -421,6 +486,11 @@ def test_project_settings_always_ask_before_apply_submit() -> None:
     assert "Bash(uv run landed apply submit:*)" in ask_rules
     allow_rules = settings["permissions"]["allow"]
     assert not any("apply" in rule for rule in allow_rules)
+    # no blanket uv/uvx or scripts/* rule: publish_to_github.sh pushes and must prompt
+    assert not {"Bash(uv:*)", "Bash(uvx:*)", "Bash(bash scripts/*)", "Bash(./scripts/*)"} & set(
+        allow_rules
+    )
+    assert not any("publish_to_github" in rule for rule in allow_rules)
 
 
 SYSTEM_PYTHON = Path("/usr/bin/python3")
