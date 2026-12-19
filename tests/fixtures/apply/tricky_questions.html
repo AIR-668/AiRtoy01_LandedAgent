@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tricky questions (fictional)</title></head>
+<body>
+<!-- Fictional form: questions whose wording must never be answered automatically, choices the
+     page (or the human) already made, a photo input before the resume input, and a footer
+     newsletter form with its own Submit button. -->
+<h1>Apply: Data Engineer at Fabrikam Studios (fictional)</h1>
+<form id="apply" action="https://apply.example.test/submit" method="post" enctype="multipart/form-data">
+  <div><label for="fn">First Name *</label><input id="fn" name="first_name" required></div>
+  <div><label for="photo">Profile photo</label><input id="photo" type="file" name="photo" accept="image/*"></div>
+  <div><label for="cv">Resume / CV *</label><input id="cv" type="file" name="resume" accept=".pdf,.doc,.docx" required></div>
+  <div><input type="checkbox" id="nospons" name="nospons"><label for="nospons">I do not require visa sponsorship now or in the future</label></div>
+  <div><input type="checkbox" id="noreloc" name="noreloc"><label for="noreloc">I am not willing to relocate</label></div>
+  <div><label for="ca">Are you legally authorized to work in Canada? *</label>
+    <select id="ca" name="ca" required><option value="">Select...</option><option value="y">Yes</option><option value="n">No</option></select></div>
+  <fieldset><legend>Will you require sponsorship? *</legend>
+    <input type="radio" name="sp" id="spy" value="yes"><label for="spy">Yes</label>
+    <input type="radio" name="sp" id="spn" value="no" checked><label for="spn">No</label></fieldset>
+  <div><label for="gender">Gender</label>
+    <select id="gender" name="gender"><option value="">Select</option><option>Male</option><option selected>Female</option><option>Decline to self-identify</option></select></div>
+  <div><label for="sal">Please state your salary expectations</label><textarea id="sal" name="sal"></textarea></div>
+  <div><label for="leave">Why do you want to leave your current employer?</label><textarea id="leave" name="leave"></textarea></div>
+  <div><label for="gh">Tell us about a project on GitHub you are proud of</label><textarea id="gh" name="gh"></textarea></div>
+  <div><label for="loc">Why are you interested in this location?</label><textarea id="loc" name="loc"></textarea></div>
+  <div><label for="st">State</label><input id="st" name="state"></div>
+  <button type="submit" id="final">Save and Submit</button>
+</form>
+<footer>
+  <form id="news" action="https://apply.example.test/newsletter" method="post">
+    <label for="nl">Email *</label><input id="nl" type="email" name="newsletter_email" required>
+    <button type="submit">Submit</button>
+  </form>
+</footer>
+</body>
+</html>

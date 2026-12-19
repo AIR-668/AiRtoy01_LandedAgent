@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Every way to submit (fictional test page)</title></head>
+<body>
+<form id="f" action="https://apply.example.test/submit" method="post">
+  <label for="name">Full name</label><input id="name" name="name" value="Avery Lin">
+  <button type="submit" id="btn_submit">Submit</button>
+  <input type="submit" id="input_submit" value="Send">
+  <button type="button" id="btn_js_submit" onclick="document.getElementById('f').submit()">Finish later</button>
+  <button type="button" id="btn_request_submit" onclick="document.getElementById('f').requestSubmit()">Save draft</button>
+</form>
+<form id="xhr_form" action="#" onsubmit="event.preventDefault(); fetch('https://apply.example.test/api/submit', {method: 'POST', body: 'x'}); document.body.dataset.sent = '1';">
+  <input id="xhr_field" name="q" value="x">
+  <button type="submit" id="xhr_submit">Submit application</button>
+</form>
+<div role="button" id="aria_submit" tabindex="0"
+     onclick="fetch('https://apply.example.test/api/submit', {method: 'POST', body: 'y'}); document.body.dataset.sent = '1';">Submit</div>
+<a href="#" id="link_submit" onclick="fetch('https://apply.example.test/api/submit', {method: 'POST', body: 'z'}); document.body.dataset.sent = '1'; return false;">Send application</a>
+<button type="button" id="add_more">Add another</button>
+</body>
+</html>
