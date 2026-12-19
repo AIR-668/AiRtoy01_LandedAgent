@@ -1492,3 +1492,186 @@ Deviations from / additions to the contract above (all backwards-compatible):
     prints the result line first; on failure (exit 1, no second error block) 下一步 is the rerun
     command with 「按上面每个渠道的「修复」处理后重新运行」 under it; `--json` keeps raising
     `notify_failed` with every result in `error.details.results`.
+
+### Stage 8 part B — board, briefing, `/morning-brief`: as built (deviations from the contract above)
+
+- **`board.py`.** `render_board(vault) -> Path` as contracted, plus `refresh_board(vault, *,
+  now=None) -> BoardResult(path, cards, by_status, hidden_skip, invalid, changed, backup_path)`
+  (writes atomically and only when the text changed) and `try_refresh_board(vault, *, now=None)
+  -> BoardRefresh(warning, backup_path)` (never raises; `warning` = 「看板没有刷新：…」).
+  A board that is a symbolic link, or that exists but cannot be read (no permission, not UTF-8,
+  a folder), raises a `VaultError` (what / why / fix, the path in backticks) and is never read
+  through, backed up or replaced (the read uses `O_NOFOLLOW`). Before rewriting, an old board
+  holding lines the generator would not write (`foreign_lines(current, text)`: non-blank lines
+  outside the `%% kanban:settings` block that are neither in the new text nor shaped like a
+  generated card, so a dragged card, a collapsed lane or text typed into a generated card does
+  not count; a change to the generated wording backs up existing boards once) is copied to
+  `vault/.landed/board/backup/<stem>.<YYYYMMDD-HHMMSS>[-N].md` (`BACKUP_DIR` under `.landed/`,
+  stamped with `now` or the current time in `LANDED_TIMEZONE`; `backup_path`; an info log
+  only, the callers print it). `HIDDEN_FOLDER_HINT` tells humans how to see `.landed` in
+  Finder. Format = obsidian-kanban
+  2.0.51 (LIBRARY_APIS §18.2): `kanban-plugin: board` frontmatter, a leading non-status lane
+  `## ℹ️ 只读看板` (`INFO_LANE`, one card: 「拖动卡片不会修改岗位状态」<br>`landed vault set-status
+  <job_id> <状态>`<br>「卡片和列在刷新时按岗位笔记重写，自己的内容请写进晨报的「我的笔记」」), then one
+  `## <emoji> <Status> · <中文>` lane per `JobStatus` in state-machine order (9 状态列 + 1 说明列;
+  `## 🛬 已获 Offer`, because the English is not repeated when the Chinese label holds it). Cards have three lines, `- [ ] [[stem|Company]]<br><Role≤32…><br>匹配
+  <score|—> · <tier>`, plus ` @{YYYY-MM-DD}` when the job has a deadline and is not Rejected /
+  Ghosted (an Offer keeps its reply deadline); sorted by deadline, score desc, company, role,
+  job_id. `list-collapse` has 10 entries (info lane open, Rejected / Ghosted collapsed); settings
+  footer `%% kanban:settings … %%`; nothing outside the lanes (the plugin drops it on re-save).
+  The board is rebuilt from the frontmatter, so a card dragged to another lane is put back by
+  the next refresh. `_*.md` templates and `tier: Skip` jobs are left out
+  (`hidden_skip` counts them); invalid notes are reported in `invalid`, never written; job notes
+  are never touched. Untrusted text goes through `safe_label(text, *, limit=None)` (one line, no
+  invisible characters, no Tasks signifiers, `[ ] { } | \ # ^ ` < > % $ =` mapped to look-alikes,
+  `::` → `：`, word-boundary cut with `…`, `vault_io.neutralize_markdown`) and links through
+  `note_link(path, label, *, table=False)`: `[[stem|label]]` (`\|` in tables), or a URL-encoded
+  `[label](<folder>/<stem>)` Markdown link when the file name holds characters a wikilink cannot
+  carry (`` ` % $ = { } < > ~ \ :: `` and control characters). Also public: `BOARD_FILE`,
+  `INFO_LANE`, `LANES`, `COLLAPSED_LANES`, `ROLE_MAX` (32), `BACKUP_DIR`, `HIDDEN_FOLDER_HINT`,
+  `BoardRefresh`, `foreign_lines`,
+  `lane_title`, `card_line`,
+  `build_board`, `board_path`, `plain_label(text, *, limit)` (one plain line for terminal and
+  notification text: no Markdown escapes), `vault_rel(path, vault)` (vault-relative POSIX path,
+  or the path itself outside the vault) and `display_path(path, vault)` (`vault/…` for humans).
+- **`briefing.py`.** `build_briefing(settings, *, today, sync=None, scout=None, prep_paths=(),
+  steps=(), now=None, write=True, top_n=5) -> Briefing(markdown, summary_lines, notify_lines, path,
+  headline, title, level, written, backup_path, counts: dict[str, int], llm_cost_yesterday:
+  float | None)` (extra kwargs: `steps` fill `## 运行记录`, `now` for tests, `write=False` = dry
+  run). `counts` keys: `new_jobs`, `status_changes`, `overdue`, `due_today`, `upcoming`,
+  `within_7d`, `passed_interviews`, `pending`, `invalid_notes`. Dates come from every job except
+  Rejected / Ghosted (an Offer's 「Offer 答复截止」 is a deadline like any other); an interview
+  date that has passed is not 逾期 but a line in the `[!info] 面试已过（N）` callout ending with
+  「记得更新状态：`landed vault set-status <job_id> <状态>`」. Sections, in order: H1 `# ☀️ 晨报 · <date>` + `[!summary] 今日重点`
+  (headline = the two most urgent of 已逾期 / 今天 / 「7 天内 N 项截止或面试」 / 「待人工确认 N 项」 /
+  「新岗位 N 个」, never 「今天没有紧急事项」 while items wait; then 3–5 bullets in this fixed order:
+  deadlines (≤ 2), failed steps, `[[#待人工确认|待人工确认 N 项：需要你决定]]`, a prep doc missing for
+  a live interview with the real `/prep <job_id> --stage … --date …`, a passed interview
+  (`[[#今日截止|<公司> 面试已过 N 天：记得更新状态]]`, or 「N 个面试已过：记得更新状态」), new jobs
+  (when an A / B job is among them), status changes, new jobs that are C only, and last the cost
+  (only when unknown, > $0 or ≥ 80 % of the daily budget; bullets never end with 「。」); a quiet
+  day gets filler bullets ending with a next step (the passed-interview bullet replaces the
+  `/tailor` one); then the 「更新于 …」 line; a `[!danger] 运行出错（N）`
+  callout when a step failed), `## 新岗位` (the one 「新岗位 N 个」 number = job notes discovered
+  today, Skip excluded; top N A/B by score, today's C notes linked on one line, the radar's C /
+  Skip count; `[!info] 待评分岗位` for an unscored packet), `## 状态变化` (timeline `状态 X → Y`
+  entries since yesterday; a dry-run sync adds its previews), `## 今日截止` (`[!danger] 已逾期`,
+  `[!warning] 今天截止` / 今天面试, `[!info]` for passed interviews), `## 面试倒计时` (table
+  截止/面试日 | 岗位 | 事项 | 状态 | 备战手册, the date cell 「2026-12-22（还剩 3 天）」 as two
+  `<span class="ld-nowrap">` parts so a narrow table breaks only between date and countdown, bold
+  within 3 days; an empty state with the next step), `## 待人工确认` (kept **verbatim**, deliberately not
+  in a callout, DESIGN_SYSTEM §8.2; created with a hint only when missing), `## 昨日 LLM 花费`
+  (`read_costs(db_path, day, *, today, budget_usd=0.0) -> CostSummary`, read-only:
+  `immutable=1`, or `mode=ro` when a `-wal` exists; never creates the DB; a missing or empty file
+  is $0, but an unreadable ledger or a path that is not a regular file sets `error` and the
+  briefing says 「花费未知」 without a month line, never $0.00), `## 运行记录` (a 「⚠️ 岗位笔记 · N
+  篇格式有误」 line with `landed vault validate` when notes are invalid), `## 我的笔记`. Public
+  helpers: `step_level(step)` (a prep skipped or in attention without a doc is a warning) and
+  `fix_lines(step)` (the step's fix lines, nothing for ok steps, lines naming `tests/fixtures`
+  dropped). Regenerating keeps
+  待人工确认, 我的笔记 and everything after it, and every user-written H2 (re-anchored after the
+  section it followed). Frontmatter: `type: briefing`, `date`, `cssclasses` (adds `landed-note`,
+  `landed-briefing` = `CSS_CLASSES`), `generated`, `new_jobs`, `status_changes`, `deadlines_7d`,
+  `pending`, `llm_cost_yesterday`, `landed_hash` (sha256[:16] of the generated parts); other keys
+  are kept (`llm_cost_yesterday` is null when unknown). A briefing whose generated parts no
+  longer match `landed_hash`, or whose YAML is broken while it has no `landed_hash`, is backed up
+  first to
+  `vault/.landed/brief/backup/<stem>.<YYYYMMDD-HHMMSS>.md` (`Briefing.backup_path`).
+- **`run_morning_brief(settings, *, steps=DEFAULT_STEPS, notify=True, today=None, now=None,
+  dry_run=False, runners=None, on_step=None) -> MorningBrief(day, briefing, steps,
+  new_interviews, prep_docs, scout, notifications, notified, dry_run, headless)`.** `steps` ⊆
+  {`gmail`, `scout`, `prep`} (unknown → `ValueError`). A missing vault
+  root fails first with one `VaultError` worded exactly like `vault_io`'s (「vault 目录不存在：…」;
+  no step run, no `details.steps`; the error notification is still sent unless `--no-notify` /
+  dry run). A vault without `02_Jobs` skips the Excel step (info 「还没有岗位笔记…」). Order: Gmail sync → scout (`backend="auto"`)
+  → heuristic `prep_builder.run_prep` for each `SyncReport.new_interviews` (never `--force`; a
+  curated doc → skipped) → Excel + board refresh (the board step is `attention` with the backup
+  path when hand-written lines were saved) → briefing → one notification (`notifier.send`, link
+  「打开今日晨报」 = `obsidian_url`; the title is cut to the headline's first part when it would not
+  fit the 30-character macOS subtitle). Every step becomes a
+  `StepResult(name, label, status: ok|attention|skipped|failed, summary, what, why, fix, code, at,
+  requested, earlier, data)`; a failing step never stops the others (`LandedError` → failed with
+  its what / why / fix; any other exception → `unexpected_error`, message redacted);
+  `MissingCredentialError` → skipped with the fix (no Gmail token), or, for a prep, `attention`
+  「没有生成备战手册：…」 with `search_client.no_key_fix(job_id, stage, date)` (the real `/prep`
+  command; never a fixture or a placeholder). The step state is saved before the briefing is
+  built, so it survives a failed write. A `build_briefing` failure puts the steps that ran into
+  `error.details.steps`, sends 「❌ 晨报未完成：<cause>」 (cause = the first clause of what happened,
+  a file name replaced by 「晨报文件」 when it would overflow the macOS subtitle, 「晨报没有写入」
+  when the clause only names a hidden path; body = what happened + 「在终端运行
+  landed brief run 查看原因和修复方法」, no 「。」 at the ends; no local paths, a path in backticks
+  becomes one 「（路径已隐藏）」 even with spaces; no `why`) and re-raises. Per-day state
+  `vault/.landed/brief/<date>_steps.json`: a step skipped by flag keeps that day's earlier
+  result (`earlier: true`), so `--skip-gmail --skip-scout` reruns keep the morning's run log.
+  Never applies, never opens the job-search Chrome, never fills a form; `notified` = at least
+  one channel accepted the notification; `headless` = `runtime.is_headless()`; `dry_run` =
+  Gmail / scout previews only, no prep / Excel / board / write / notification. `BriefRunners`
+  (gmail, scout, prep, excel, board, send) is the injection point for tests (`board(vault,
+  moment)` returns `Path | board.BoardResult`; `moment` stamps a backup with the brief's clock).
+- **CLI (`cli_brief.py`).** `landed brief run [--skip-gmail] [--skip-scout] [--no-notify]
+  [--dry-run]` — `--no-notify` instead of the contract's `--notify` (notifying is the default, as
+  `run_daily.sh` expects). JSON: `date`, `vault`, `path` / `backup_path` (vault-relative),
+  `written`, `title`, `headline`, `level`, `summary_lines`, `counts` (ints),
+  `llm_cost_yesterday` (null when unknown), `steps` (without `requested` / `data`),
+  `new_interviews`, `prep_docs`, `scout` (`packet_path`, `scores_path`, `unscored`, `scored`,
+  `ingest_command`) or null, `notified`, `notifications`, `dry_run`, `headless`, and `markdown`
+  in a dry run. Exit 0 even when a step failed (the failure is in `steps` and the briefing); 1
+  when the briefing itself cannot be written (`error.details.steps` lists the steps that ran; the
+  human output prints them on stderr). Human output: the result line, the path, the summary
+  bullets, the steps (label column ≤ 12 cells, fits 60 columns, fix lines aligned; a command too
+  wide for the line, such as the long `/prep …`, is printed whole on its own line at indent 4;
+  only a 「：」 right after it moves up, other punctuation there is dropped), the 通知 line; the
+  four flags have `metavar=""` (no `<bool>`), and `--dry-run` says 「只预览：仍会联网，…」 first;
+  `--help` and the `--dry-run` hint say 「联网：Gmail（只读）+ 招聘网站；离线加 --skip-gmail
+  --skip-scout」. Registration (cli.py,
+  not edited by Stage 8B): add `cli_brief` to the `from landed_agent import (...)` list and
+  `app.add_typer(cli_brief.brief_app, name="brief")`.
+- **`landed vault board`** (`cli_vault.py`): JSON `vault`, `path` (vault-relative), `changed`,
+  `cards`, `by_status`, `hidden_skip` (ints), `invalid` (vault-relative paths), `backup_path`
+  (vault-relative or null; the human output warns with the backup path and
+  `HIDDEN_FOLDER_HINT`); an empty board says 「看板是空的」 with `/scout` as the next step.
+  `vault set-status` (only when the status changed) and `vault new-job` refresh the board and
+  add `"board_refreshed": bool`, `"board_warning"` (the warning text or null) and
+  `"board_backup_path"` (vault-relative or null) to their JSON, printing the same backup warning; a refresh failure is a warning (「稍后运行
+  `landed vault board`」), never an error. The morning brief refreshes it too.
+  Not hooked (files owned elsewhere; one-line `board.try_refresh_board(settings.paths)` after
+  their writes, the result's `warning` / `backup_path` shown when set): `email_sync.sync_gmail`, `scout` ingest / run, `resume build`.
+- **`/morning-brief`** (`.claude/commands/morning-brief.md`): arguments only `--skip-gmail
+  --skip-scout --no-notify`; allowed-tools = `uv run landed --json brief run | scout ingest |
+  vault list | vault show`, `Read(./vault/**)`, `Read(./.claude/commands/scout.md)`,
+  `Edit(./vault/.landed/scout/**)` (it writes only the scout scores file) — all inside `scripts/headless.settings.json`'s allow list
+  (`tests/test_cli_brief.py` pins both). Flow: `brief run <flags> --no-notify` → when
+  `scout.unscored > 0` and not `scored`, score the packet with `/scout`'s rubric, write
+  `<vault>/<scout.scores_path>`, run `scout.ingest_command` → `brief run --skip-gmail
+  --skip-scout <notify flag>` (rebuild + the single notification) → ≤ 6-line reply.
+- **Vault template.** Dashboard (`🎯 求职总控台`): a folded `[!info]- 使用提示`, DataviewJS KPIs
+  (本周新增 / 已投递 / 面试中 / Offer), a Tasks 今日待办 callout, a `[!warning]` 7-day table
+  (截止/面试日 merged with the countdown, the company linked with the role in `title`, Offer
+  included, passed interviews 「已过去 N 天」 without `data-ld`, date and countdown as two
+  `.ld-countdown` spans), a `[!question] 待人工确认` Tasks callout (`not done`,
+  `path includes 05_Daily_Briefings`, `heading includes 待人工确认`, `sort by path reverse` = newest
+  briefing first), the funnel (阶段 | 中文 | 累计到达
+  | 占已发现 | 上一阶段转化率; furthest stage reached, same rule as tracker.xlsx), jobs by tier
+  (`tier != "Skip"`, everything but Rejected / Ghosted) and the last 10 timeline entries; every
+  cell is built as DOM text, links go through `dv.fileLink`, commands in empty states are
+  `<code>`, every `ICON` / label lookup of a value read from a note is guarded with
+  `typeof s === "string" && Object.hasOwn(ICON, s)`, dates go through a guard that drops values
+  Dataview cannot parse, and every table sits in a `.ld-scroll` box. First screen (KPI + 今日待办 +
+  7 天内截止) ≤ 900px at 960 and 700px wide in the preview. `landed.css` adds `.ld-updated`, `.ld-empty`, `.ld-tier-title`, `.ld-num`,
+  `.ld-nowrap`, `.ld-scroll` (`overflow-x: auto`), briefing / note tables (the briefing's tables
+  are scrolling blocks, so a wide table never widens the page; no nowrap cell), Properties
+  hidden through `--metadata-display-reading` / `--metadata-display-editing`, and unscoped Kanban
+  card spacing (no new colour values, 4-pt spacing, 0.875em only on badges). The example
+  briefing `05_Daily_Briefings/2026-12-19_Briefing.md` and the board are generated by
+  `uv run python scripts/obsidian_preview.py example` (real `run_morning_brief`, fictional
+  reports and ledger); `… render` writes the static previews
+  `docs/assets/obsidian_{dashboard,board,briefing}_{light,dark}.png` (banner 「静态预览（非
+  Obsidian 实际截图）」; DataviewJS run against a stand-in for the Dataview API).
+- **Small changes outside 8B's modules.** `ui.StatusToken.full_label` leaves the English out when
+  `label_zh` already holds it (`🛬 已获 Offer`, not `🛬 已获 Offer Offer`).
+  `excel_exporter`'s 7-day deadline highlight excludes only Rejected / Ghosted, so an Offer's
+  reply deadline is highlighted like any other (DESIGN_SYSTEM §3.4 / §8.4).
+  `notifier` (an 8A file): `_fit` never shortens a `` · `` segment holding a date (it shortens
+  the company or role instead), and `macos_command` lets a short first or second bullet give the
+  room it does not need to the other one.
+  Dashboard: the 7-day table's 备战手册 cell says 「—」, not 「待生成」, once the interview is over.
