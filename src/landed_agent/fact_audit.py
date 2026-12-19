@@ -170,6 +170,14 @@ def _cell(text: str) -> str:
     return re.sub(r"\s+", " ", text).replace("|", "\\|").strip()
 
 
+def _unique_casefold(items: Iterable[str]) -> list[str]:
+    """Drop repeats that differ only in case, keeping the first spelling (「Rust」 not 「rust」)."""
+    seen: dict[str, str] = {}
+    for item in items:
+        seen.setdefault(item.casefold(), item)
+    return list(seen.values())
+
+
 def _quote(items: Iterable[str]) -> str:
     return "、".join(f"「{i}」" for i in items)
 
@@ -549,7 +557,7 @@ class _Auditor:
             brand = lowercase_brand(word)
             if brand and brand not in source.canon and word not in source.vocab:
                 bad.append(word)
-        return list(dict.fromkeys(bad))
+        return _unique_casefold(bad)
 
     def bad_claims(self, text: str, source: _Source) -> list[str]:
         """Job titles and seniority / degree / honour words that ``source`` lacks."""

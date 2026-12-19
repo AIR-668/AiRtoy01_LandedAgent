@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from landed_agent import fact_audit
 from landed_agent.fact_audit import KIND_LABELS, AuditReport, Violation, audit
 from landed_agent.fact_bank import (
     FactBank,
@@ -1038,3 +1039,8 @@ def test_added_precision_is_rejected(bank: FactBank, text: str, fact: str, kind:
     entry_id = CONTOSO if fact.startswith(CONTOSO) else NW
     report = audit(one_bullet(bank, text, fact, entry_id=entry_id), bank)
     assert [v.kind for v in report.violations] == ["date_not_in_source" if kind == "date" else NAME]
+
+
+def test_violation_lists_each_unsupported_name_once() -> None:
+    """「Rust」 and 「rust」 are one problem, so the reviewer sees it once."""
+    assert fact_audit._unique_casefold(["Rust", "rust", "Kafka", "RUST"]) == ["Rust", "Kafka"]
