@@ -23,6 +23,7 @@ from typer.core import TyperGroup
 from landed_agent import __version__, cli_vault
 from landed_agent.config import config_app
 from landed_agent.errors import LandedError
+from landed_agent.excel_exporter import export_app
 from landed_agent.llm import llm_app
 from landed_agent.logging_setup import configure_logging, redact
 from landed_agent.ui import AppContext, emit_error
@@ -180,3 +181,4 @@ def main(
 app.add_typer(config_app, name="config")
 app.add_typer(llm_app, name="llm")
 app.add_typer(cli_vault.app, name="vault")
+app.add_typer(export_app, name="export")
