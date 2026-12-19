@@ -14,11 +14,21 @@ GUARD = Path(__file__).resolve().parents[1] / ".claude" / "hooks" / "guard.py"
 
 
 def run_guard(
-    tool: str, tool_input: dict[str, str], *, cwd: Path, headless: bool = False
+    tool: str,
+    tool_input: dict[str, str],
+    *,
+    cwd: Path,
+    headless: bool = False,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if k != "LANDED_HEADLESS"}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"LANDED_HEADLESS", "LANDED_ALLOW_MASTER_EDIT"}
+    }
     if headless:
         env["LANDED_HEADLESS"] = "1"
+    env.update(extra_env or {})
     payload = {"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd)}
     return subprocess.run(
         [sys.executable, str(GUARD)],
@@ -169,3 +179,74 @@ def test_headless_writes_stay_inside_vault(repo: Path) -> None:
     assert (
         run_guard("Write", {"file_path": str(repo / "scripts" / "x.sh")}, cwd=repo).returncode == 0
     )
+
+
+MASTER = "vault/01_Profile_Base/Master_Resume.md"
+
+
+@pytest.mark.parametrize("tool", ["Edit", "Write", "MultiEdit", "NotebookEdit"])
+def test_master_resume_cannot_be_edited_by_file_tools(repo: Path, tool: str) -> None:
+    result = run_guard(tool, {"file_path": MASTER}, cwd=repo)
+    assert result.returncode == 2
+    assert "iron rule 1" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"echo '- Led 40 engineers' >> {MASTER}",
+        f'echo x > "{MASTER}"',
+        f"true && printf x >| {MASTER}",
+        f"cat draft.md | tee -a {MASTER}",
+        f"sed -i '' 's/6 years/9 years/' {MASTER}",
+        f"perl -pi -e 's/6/9/' {MASTER}",
+        f"cp /tmp/better.md {MASTER}",
+        f"rsync -a /tmp/better.md {MASTER}",
+        f"ln -sf /tmp/better.md {MASTER}",
+        "mv /tmp/better.md vault/01_Profile_Base/master_resume.md",
+        f"mv {MASTER} /tmp/gone.md",
+        f"rm -f {MASTER}",
+        f"dd if=/tmp/x of={MASTER}",
+        f"sudo cp /tmp/x {MASTER}",
+        f"python3 -c \"open('{MASTER}','w').write('x')\"",
+        f"python3 - <<'PY'\nfrom pathlib import Path\nPath('{MASTER}').write_text('x')\nPY",
+        f"git commit --allow-empty -m x; python3 -c \"open('{MASTER}','w').write('x')\"",
+    ],
+)
+def test_master_resume_cannot_be_written_from_bash(repo: Path, command: str) -> None:
+    assert run_guard("Bash", {"command": command}, cwd=repo).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cat {MASTER}",
+        f"grep -n Northwind {MASTER} | head -5",
+        f"grep -n Skills {MASTER} 2>/dev/null",
+        "grep -rn 'Master_Resume.md' src/ 2>&1 | head",
+        f"cp {MASTER} /tmp/backup.md",
+        f"wc -l {MASTER} > /tmp/count.txt",
+        "uv run landed --json resume facts --out vault/.landed/facts.json",
+        "cp vault_template/01_Profile_Base/Master_Resume.example.md /tmp/x.md",
+        "bash scripts/setup.sh",
+        'git commit -q -m "feat: protect Master_Resume.md" '
+        '-m "Co-Authored-By: Claude <noreply@anthropic.com>"',
+        'git commit -m "docs: never open(Master_Resume.md) for writing\n\nbody > text"',
+    ],
+)
+def test_master_resume_reads_stay_allowed(repo: Path, command: str) -> None:
+    result = run_guard("Bash", {"command": command}, cwd=repo)
+    assert result.returncode == 0, result.stderr
+
+
+def test_master_resume_reads_and_example_edits_stay_allowed(repo: Path) -> None:
+    assert run_guard("Read", {"file_path": MASTER}, cwd=repo).returncode == 0
+    example = "vault_template/01_Profile_Base/Master_Resume.example.md"
+    assert run_guard("Edit", {"file_path": example}, cwd=repo).returncode == 0
+
+
+def test_user_can_opt_in_to_supervised_master_edits(repo: Path) -> None:
+    allow = {"LANDED_ALLOW_MASTER_EDIT": "1"}
+    assert run_guard("Edit", {"file_path": MASTER}, cwd=repo, extra_env=allow).returncode == 0
+    headless = run_guard("Write", {"file_path": MASTER}, cwd=repo, headless=True, extra_env=allow)
+    assert headless.returncode == 2
