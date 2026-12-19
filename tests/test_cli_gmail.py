@@ -111,9 +111,11 @@ def write_client(home: Path) -> Path:
 # ── setup gmail ─────────────────────────────────────────────────────────────────────────────
 
 
-def test_setup_is_refused_when_headless(landed_home: Path) -> None:
+@pytest.mark.parametrize("value", ["1", "true", "yes"])
+def test_setup_is_refused_when_headless(landed_home: Path, value: str) -> None:
+    """Any truthy LANDED_HEADLESS counts, the same fail-safe rule as the guard hook."""
     write_client(landed_home)
-    result, data = run_json("setup", "gmail", env={"LANDED_HEADLESS": "1"})
+    result, data = run_json("setup", "gmail", env={"LANDED_HEADLESS": value})
     assert result.exit_code == 5
     assert data["ok"] is False
     assert data["error"]["code"] == "headless_not_allowed"

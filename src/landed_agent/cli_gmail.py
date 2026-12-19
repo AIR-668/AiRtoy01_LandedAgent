@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import os
 import sys
 from collections import Counter
 from datetime import date
@@ -54,13 +53,13 @@ from landed_agent.gmail_client import (
     load_messages,
     mask_email,
 )
+from landed_agent.runtime import HEADLESS_ENV, is_headless
 from landed_agent.schemas import JobStatus
 
 __all__ = ["HEADLESS_ENV", "WIDE_LAYOUT_COLUMNS", "gmail_app", "setup_app"]
 
 logger = logging.getLogger(__name__)
 
-HEADLESS_ENV = "LANDED_HEADLESS"
 #: Below this terminal width the sync result uses two lines per job instead of a table.
 WIDE_LAYOUT_COLUMNS = 100
 _NEXT = "下一步："
@@ -119,7 +118,7 @@ def _level_text(level: str, message: str) -> Text:
 
 
 def _headless() -> bool:
-    return os.environ.get(HEADLESS_ENV, "").strip() == "1"
+    return is_headless()
 
 
 def _transition_text(old: JobStatus, new: JobStatus) -> Text:
