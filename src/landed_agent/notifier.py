@@ -113,6 +113,7 @@ _ELLIPSIS = "…"
 _BULLET = "• "
 _SEGMENT = " · "
 _MIN_SEGMENT = 6
+_DATED = re.compile(r"\d{2}-\d{2}")  # a segment holding a date is never shortened
 _MACOS_JOINER = "；"
 _TITLE_HEAD_SHARE = 0.6
 # The request cannot have reached the platform: safe to send again.
@@ -151,13 +152,18 @@ def _fit(text: str, limit: int) -> str:
     """``text`` in ``limit`` characters, shortening the longest `` · `` segment first.
 
     ``"Acme · Senior Data Analyst, Payments Platform · 截止 12-20"`` keeps the company and the
-    date and shortens the role; text without segments is cut at the end.
+    date and shortens the role; a segment with a date (and its countdown) is never shortened,
+    so ``"Globex Logistics · Offer 答复截止 2026-12-21（还剩 2 天）"`` shortens the company.
+    Text without segments is cut at the end.
     """
     if len(text) <= limit:
         return text
     parts = text.split(_SEGMENT)
     while len(parts) > 1 and len(_SEGMENT.join(parts)) > limit:
-        longest = max(range(len(parts)), key=lambda index: len(parts[index]))
+        undated = [index for index in range(len(parts)) if not _DATED.search(parts[index])]
+        if not undated:
+            break
+        longest = max(undated, key=lambda index: len(parts[index]))
         excess = len(_SEGMENT.join(parts)) - limit
         target = max(len(parts[longest]) - excess, _MIN_SEGMENT)
         if target >= len(parts[longest]):
@@ -370,8 +376,14 @@ def macos_command(notification: Notification, *, osascript: str = "osascript") -
     """
     subtitle = _clip_middle(notification.title, MACOS_SUBTITLE_MAX)
     lines = notification.lines[:MACOS_BODY_LINES]
-    room = (MACOS_BODY_MAX - len(_MACOS_JOINER) * (len(lines) - 1)) // max(len(lines), 1)
-    body = _MACOS_JOINER.join(_fit(line, room) for line in lines) or notification.title
+    left = MACOS_BODY_MAX - len(_MACOS_JOINER) * max(len(lines) - 1, 0)
+    rooms = [0] * len(lines)
+    for done, index in enumerate(sorted(range(len(lines)), key=lambda i: len(lines[i]))):
+        # A short bullet takes only what it needs; the room it leaves goes to the longer one.
+        rooms[index] = min(len(lines[index]), left // (len(lines) - done))
+        left -= rooms[index]
+    fitted = (_fit(line, room) for line, room in zip(lines, rooms, strict=True))
+    body = _MACOS_JOINER.join(fitted) or notification.title
     command = [osascript]
     for statement in _APPLESCRIPT:
         command += ["-e", statement]

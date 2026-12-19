@@ -102,6 +102,7 @@ for manual corrections, never on your own initiative).
 | New job note | `uv run landed --json vault new-job --company "…" --role "…" [--url …] [--jd-file …]` |
 | Change status | `uv run landed --json vault set-status <job_id> <Status> --note "…"` |
 | Excel tracker | `uv run landed --json export excel` |
+| Regenerate the Kanban board (`00_Dashboard/📋 投递进度看板.md`) | `uv run landed --json vault board` |
 
 Rules: change a status only through `vault set-status` (it validates the transition, writes the
 timeline and the history DB); text copied from postings or e-mails goes into notes through the CLI,
@@ -212,11 +213,15 @@ example applicant profile blocks every submit.
 
 | Task | Command |
 | :--- | :--- |
+| Morning brief: Gmail sync, scout, prep, today's briefing, notification | `uv run landed --json brief run [--skip-gmail] [--skip-scout] [--no-notify] [--dry-run]` |
 | Full self-check with a fix per problem | `uv run landed --json doctor` (exit 1 when something must be fixed) |
 | Send a test notification | `uv run landed --json notify test [--channel slack]` |
 | Is the daily brief scheduled, when did it last run | `uv run landed --json schedule status` |
 | Install / remove the daily brief (user's approval) | `uv run landed schedule install --time 08:00` · `uv run landed schedule uninstall` |
 
+`brief run` goes online (Gmail read-only, and job sites when `Job_Preferences.md` exists). Pass
+`--skip-gmail --skip-scout` for an offline run. It never fills a form or submits. The briefing keeps
+the user's ticks and 待人工确认 items, and it backs up a hand-edited briefing before rewriting it.
 Rules: scheduled runs (`scripts/run_daily.sh`, `LANDED_HEADLESS=1`) are read-only and never apply;
 they run under `scripts/headless.settings.json` and the guard hook, which allow only single
 `uv run landed --json <workflow>` commands. Only the user installs or removes the schedule. Notify
