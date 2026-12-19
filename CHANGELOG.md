@@ -33,9 +33,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   e-mail ledger (migration v2).
 - Read-only Excel tracker `landed export excel` with status colours, score bars, deadline
   highlighting and a funnel chart.
+- Résumé engine (Milestone 1): Master Résumé → Fact Bank with stable fact IDs; deterministic
+  zero-fabrication fact audit; `modern_clean` and `compact_pro` one-page templates (embedded
+  OFL fonts, WeasyPrint or Chromium); fit-to-one-page loop, text-layer check, PNG preview; ATS
+  keyword coverage Before → After; `landed resume facts | audit | build | ats | preview |
+  templates`; `/tailor` command with the read-only `resume-auditor` reviewer.
 
 ### Security
 - Guard hook blocks remote branch deletion, mirror/prune pushes, mutating GitHub API calls,
   `--no-verify`, `git clean -x` and deleting or moving `vault/`; headless mode is an allow-list.
 - Untrusted posting text cannot forge note sections or Excel formulas; vault path refs and export
   paths are confined.
+- Agents cannot edit `Master_Resume.md`; résumé outputs never land in `01_Profile_Base/`;
+  rebuilding a sent résumé needs `--replace` and keeps the old PDF; résumé rendering is offline
+  with JavaScript disabled; JD keywords cannot break the note's ATS block.
+
+### Fixed
+- Headless allow-list used `Write(path)`, which Claude Code never matches; now `Edit(path)`.
+- WeasyPrint's missing-pango banner no longer corrupts `--json` output.
