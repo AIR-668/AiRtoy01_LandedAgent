@@ -117,6 +117,7 @@
 | 15 | （已接受的风险）项目预批准了 `uv run pytest`。如果先用 Write 往 `tests/` 写一个文件，再运行 pytest，就能执行任意 Python 代码，包括驱动浏览器或调用提交函数 | 只有 CLAUDE.md §6.7 的规则在约束（不写、不运行驱动浏览器或提交的代码）；默认权限模式下 Write 会先弹窗问你 | 用 `/apply` 时不要开启 `acceptEdits` 或跳过权限的模式；USER_GUIDE 写明这一点 | — |
 | 16 | （已接受的风险）`APPLY_MODE=auto` 时，可以不经你逐次确认就提交 | 设计如此：只能在你自己的密钥 / `.env` 文件里打开（Agent 不能写 `.env`），表单里只要有没人确认过的回答就不会自动提交，也从不自动提交开放式回答 | 默认是 `assist`；USER_GUIDE 说明 auto 模式的边界 | — |
 | 17 | （已接受的风险）`apply submit` / `apply resolve` 的权限弹窗只有在你读过聊天里的完整审核内容后才有保护作用 | 习惯性点「允许」会让确认失去意义 | `/apply` 每次都把公司、岗位、网站、简历文件和每条回答完整列出来，弹窗的说明写清这一步会做什么 | — |
+| 18 | 求职 Chrome 永远确认不了是不是「我们的」：`verify_profile` 和 `launch_chrome.sh` 读 `<CHROME_PROFILE_DIR>/DevToolsActivePort`，但 Chrome 只在 `--remote-debugging-port=0` 时写这个文件（已在 Chromium 源码中核实，LIBRARY_APIS §19），固定端口 9222 时从来不写 | `chrome status` 总是 `ours: null`，每次 `apply preflight` 都有 `chrome_profile` 警告；端口上换成别的浏览器时 `ours: false` 也不会触发 | ✅ Stage 9 已修复：保留固定端口（端口 0 会让 Chrome 进入自动化模式，招聘网站能看到 `navigator.webdriver`），改为用 `lsof` + `ps`（Linux 读 `/proc/<pid>/cmdline`；`ps` 用 UTF-8 locale，中文路径不会被转义）查看占用端口的进程，要求它带 `--user-data-dir=<求职用户目录>`（绝对路径）和这个调试端口。无法确认（看不到进程：别的用户或 root 的程序，或没有 `lsof`）时一律拒绝：preflight 报错、不填表，`chrome launch` 和脚本不复用，`apply submit` 连接前再查一次。CLI 和脚本规则一致，并有测试（单元测试用注入的探针；另有两条测试用真实的 `lsof` / `ps`：一个本地假端点，和测试用 Chromium） | — |
 
 ---
 
