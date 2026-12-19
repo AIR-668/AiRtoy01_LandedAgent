@@ -29,11 +29,13 @@ import shlex
 import subprocess
 import sys
 
-SECRET_BASENAMES = {"credentials.json", "token.json"}
+SECRET_BASENAMES = {"credentials.json", "token.json", ".mcp.json"}
 SECRET_TOKEN_RE = re.compile(
     r"(?<![\w.-])\.env(?![\w-])(?!\.example)(\.[\w-]+)?(?![\w.-])"
     r"|(?<![\w.-])[\w.-]*\w\.env(?![\w.-])"  # key files kept elsewhere, e.g. openai.env
     r"|(?<![\w.-])(?:credentials|token)\.json(?![\w.-])"
+    r"|(?<![\w.-])\.mcp\.json(?![\w.-])"  # MCP server config may carry API keys
+    r"|(?<![\w.-])client_secret[\w.-]*\.json(?![\w.-])"  # Google's download, before renaming
 )
 EXISTENCE_CHECK_RE = re.compile(r"^\s*(test\s+-[efsr]|\[\s+-[efsr]|ls\b)")
 # The one way to use a key file: hand its path to the CLI, which reads it itself.
@@ -89,17 +91,23 @@ MASTER_MESSAGE = (
 )
 QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 
+# `intel …` is not here: `prep run` fetches pages itself from URLs the CLI chose, while a free
+# `intel fetch <url>` would give untrusted text an outbound channel in an unattended run.
 HEADLESS_ALLOWED_RE = re.compile(
     r"^\s*uv run landed --json "
-    r"(?:gmail sync|scout run|scout ingest|prep run|prep star|intel \w+|brief run|"
+    r"(?:gmail sync|scout run|scout ingest|prep run|prep star|brief run|"
     r"export excel|vault show|vault list|vault board|notify \w+)(?:\s|$)"
 )
 SHELL_META_RE = re.compile(r"[;&|`<>\n]|\$\(")
+# Inside double quotes bash still expands $(…), `…` and ${…}; headless commands never need them.
+HEADLESS_RAW_META_RE = re.compile(r"[$`\\\n\r]")
 
 
 def is_secret_path(path: str) -> bool:
     base = os.path.basename(path.rstrip("/"))
     if base in SECRET_BASENAMES:
+        return True
+    if base.startswith("client_secret") and base.endswith(".json"):
         return True
     if base == ".env" or (base.endswith(".env") and len(base) > len(".env")):
         return True
@@ -218,14 +226,29 @@ def check_bash_master(command: str) -> None:
             simple.append(token)
 
 
+def _headless_tokens(command: str) -> "list[str] | None":
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return None
+
+
 def check_bash_headless(command: str) -> None:
     unquoted = QUOTED_RE.sub("''", command)
-    if SHELL_META_RE.search(unquoted) or not HEADLESS_ALLOWED_RE.match(command):
+    tokens = _headless_tokens(command)
+    if (
+        HEADLESS_RAW_META_RE.search(command)
+        or SHELL_META_RE.search(unquoted)
+        or not HEADLESS_ALLOWED_RE.match(command)
+        or tokens is None
+    ):
         deny(
             "headless runs (LANDED_HEADLESS=1) may only run single read-only "
             "`uv run landed --json <workflow>` commands; applying, git, gh and other shell "
             "commands are not allowed."
         )
+    if any(t == "--out" or t.startswith("--out=") for t in tokens or []):
+        deny("headless runs may not choose output paths (--out); the CLI's defaults are used.")
 
 
 def references_secret(command: str) -> bool:
@@ -301,6 +324,12 @@ def main() -> None:
     try:
         payload = json.load(sys.stdin)
     except ValueError:
+        if headless():  # fail closed when nobody is watching
+            deny("the hook input could not be parsed.")
+        return
+    if not isinstance(payload, dict):
+        if headless():
+            deny("the hook input could not be parsed.")
         return
     tool = payload.get("tool_name", "")
     tool_input = payload.get("tool_input") or {}
