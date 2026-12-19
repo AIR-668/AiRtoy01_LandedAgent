@@ -11,4 +11,17 @@ Third-party code copied or adapted into this repository (if any) is listed
 below together with its source URL and original license. Each such file also
 carries a header comment naming its origin.
 
-(none yet)
+Fonts bundled in src/landed_agent/templates/resume/fonts/ (unmodified WOFF2,
+SIL Open Font License 1.1, full text in src/landed_agent/templates/resume/fonts/OFL.txt):
+
+  * Source Sans 3 v3.052R (Regular, Semibold, Bold)
+    Copyright 2010-2024 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+    Source: https://github.com/adobe-fonts/source-sans/releases/tag/3.052R
+    License: https://github.com/adobe-fonts/source-sans/blob/release/LICENSE.md
+
+  * IBM Plex Sans v1.3.6 (Regular, SemiBold)
+    Copyright 2017 IBM Corp., with Reserved Font Name 'Plex'.
+    Source: https://github.com/IBM/plex/releases/tag/%40ibm%2Fplex-sans%401.3.6
+    License: https://github.com/IBM/plex/blob/master/LICENSE.txt
+
+No third-party source code has been copied into this repository.
