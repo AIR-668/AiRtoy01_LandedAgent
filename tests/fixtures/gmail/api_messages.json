@@ -1,0 +1,65 @@
+{
+  "_comment": "Fictional raw Gmail API responses: users.messages.list pages and users.messages.get(format=metadata) bodies, shaped like the gmail.v1 discovery document (internalDate = epoch ms as a string).",
+  "list_pages": [
+    {
+      "messages": [
+        {"id": "18cc0a1b2c3d4e01", "threadId": "18cc0a1b2c3d4e01"},
+        {"id": "18cc0a1b2c3d4e02", "threadId": "18c9f3a2b10e4d12"}
+      ],
+      "nextPageToken": "page-2",
+      "resultSizeEstimate": 3
+    },
+    {
+      "messages": [
+        {"id": "18cc0a1b2c3d4e03", "threadId": "18cc0a1b2c3d4e03"},
+        {"id": "18cc0a1b2c3d4e01", "threadId": "18cc0a1b2c3d4e01"}
+      ],
+      "resultSizeEstimate": 3
+    }
+  ],
+  "messages": {
+    "18cc0a1b2c3d4e01": {
+      "id": "18cc0a1b2c3d4e01",
+      "threadId": "18cc0a1b2c3d4e01",
+      "labelIds": ["INBOX", "UNREAD"],
+      "snippet": "Thank you for applying to Tailspin Payments &amp; we&#39;ll be in touch soon.",
+      "internalDate": "1797440400000",
+      "payload": {
+        "mimeType": "multipart/alternative",
+        "headers": [
+          {"name": "From", "value": "Tailspin Payments Careers <careers@tailspin.example>"},
+          {"name": "Subject", "value": "=?UTF-8?B?UsOpc3Vtw6kgcmXDp3Ug4oCUIFRhaWxzcGluIFBheW1lbnRz?="},
+          {"name": "Date", "value": "Wed, 16 Dec 2026 09:00:00 -0800"}
+        ]
+      }
+    },
+    "18cc0a1b2c3d4e02": {
+      "id": "18cc0a1b2c3d4e02",
+      "threadId": "18c9f3a2b10e4d12",
+      "labelIds": ["INBOX"],
+      "snippet": "Reminder: your CodeSignal assessment is due Thursday, December 24.",
+      "payload": {
+        "mimeType": "text/plain",
+        "headers": [
+          {"name": "from", "value": "\"Tailspin Payments\" <recruiting@tailspin.example>"},
+          {"name": "subject", "value": "OA reminder"},
+          {"name": "date", "value": "Thu, 17 Dec 2026 10:30:00 -0800"}
+        ]
+      }
+    },
+    "18cc0a1b2c3d4e03": {
+      "id": "18cc0a1b2c3d4e03",
+      "threadId": "18cc0a1b2c3d4e03",
+      "labelIds": ["SENT"],
+      "snippet": "Thanks, I am available on Tuesday.",
+      "internalDate": "1797624900000",
+      "payload": {
+        "mimeType": "text/plain",
+        "headers": [
+          {"name": "From", "value": "Avery Chen <avery.chen@example.com>"},
+          {"name": "Subject", "value": "Re: Interview availability"}
+        ]
+      }
+    }
+  }
+}

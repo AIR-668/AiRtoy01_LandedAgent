@@ -194,7 +194,15 @@ class _LazyStderrHandler(logging.StreamHandler[TextIO]):
 
 
 _MARKER = "_landed_handler"
-_NOISY_LIBRARIES = ("httpx", "httpx2", "httpcore", "openai", "urllib3", "asyncio")
+_NOISY_LIBRARIES = (
+    "httpx",
+    "httpx2",
+    "httpcore",
+    "openai",
+    "urllib3",
+    "asyncio",
+    "googleapiclient",
+)
 _FILE_FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 
 
