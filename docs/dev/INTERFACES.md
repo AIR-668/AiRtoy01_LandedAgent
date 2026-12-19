@@ -1,0 +1,737 @@
+# Interface contracts (developer reference)
+
+> Owned by the PM / tech lead. Implementers code **against** this file; changing a contract means
+> updating this file in the same branch. Sections are added as stages start.
+
+## 0. Conventions shared by every module
+
+- Package: `src/landed_agent/`. Python ≥ 3.11, `from __future__ import annotations` everywhere.
+- Every public function: type hints + docstring. Data crossing module boundaries = pydantic v2 models.
+- Errors: raise subclasses of `landed_agent.errors.LandedError(what, why="", fix="", code=..., details=...)`.
+  The CLI renders them as *发生了什么 / 为什么 / 下一步怎么做*; `--verbose` adds the traceback.
+- Paths: never hard-code; get them from `config.get_settings().paths` (a `VaultPaths`).
+- Dates: `datetime.date` in models; "today" comes from `config.today()` (respects `LANDED_TIMEZONE`),
+  and every function that needs "today" accepts an optional `today: date | None = None` for tests.
+- Writes into the vault: only through `vault_io` (atomic temp file + `os.replace`).
+- External clients are injectable (constructor/keyword argument) so tests pass fakes.
+- CLI: one Typer sub-app per module, registered in `cli.py`. Every command reads
+  `ctx.obj: AppContext(json: bool, verbose: bool)`; output via `ui.emit(data, json_mode=..., human=...)`.
+  JSON output is a single JSON object on stdout: `{"ok": true, ...}` or, on error,
+  `{"ok": false, "error": {"code", "what", "why", "fix", "details"}}` with a non-zero exit code.
+- Exit codes: `0` ok · `1` LandedError · `2` usage error (Click) · `3` budget exceeded ·
+  `4` audit/validation failed (fact audit, vault validate) · `5` human confirmation required/aborted.
+
+## 1. Stage 1 — foundation
+
+### `errors.py`
+```python
+class LandedError(Exception):
+    code: ClassVar[str] = "landed_error"; exit_code: ClassVar[int] = 1
+    def __init__(self, what: str, why: str = "", fix: str = "", *, code: str | None = None,
+                 details: dict[str, Any] | None = None) -> None
+    def to_dict(self) -> dict[str, Any]   # {"code","what","why","fix","details"}
+# Subclasses (code / exit_code):
+ConfigError("config_error") · MissingCredentialError("missing_credential") ·
+VaultError("vault_error") · SchemaValidationError("schema_invalid", 4) ·
+JobNotFoundError("job_not_found") · InvalidTransitionError("invalid_transition") ·
+BudgetExceededError("budget_exceeded", 3) · LLMUnavailableError("llm_unavailable") ·
+ExternalServiceError("external_service") · FactAuditError("fact_audit_failed", 4) ·
+ResumeRenderError("render_failed") · ConfirmationRequired("confirmation_required", 5)
+```
+
+### `config.py`
+```python
+def project_root() -> Path            # $LANDED_HOME, else nearest parent with pyproject.toml whose
+                                      # [project].name == "landed-agent", else cwd
+class VaultPaths(BaseModel):          # all absolute
+    root; dashboard ("00_Dashboard"); profile ("01_Profile_Base"); star_stories (profile/"STAR_Stories")
+    jobs ("02_Jobs"); companies ("03_Companies"); interviews ("04_Interviews")
+    briefings ("05_Daily_Briefings"); attachments ("99_Attachments"); resumes (attachments/"Resumes")
+    exports (attachments/"Exports"); receipts (attachments/"Receipts")
+    state_dir (root/".landed"); cache_dir (state_dir/"cache")
+    master_resume (profile/"Master_Resume.md"); applicant_profile (profile/"Applicant_Profile.json")
+    job_preferences (profile/"Job_Preferences.md"); tracker_xlsx (exports/"tracker.xlsx")
+    def ensure(self) -> None          # mkdir -p every directory (not files)
+class Settings(BaseSettings):         # env names = upper-case field names, see .env.example
+    landed_vault_path: Path = Path("vault"); landed_db_path: Path | None = None
+    landed_timezone: str = "America/Los_Angeles"
+    openai_api_key: SecretStr | None; openai_model_cheap: str; openai_embedding_model: str | None
+    browser_use_model: str; llm_daily_budget_usd: float = 2.0
+    gmail_credentials_path: Path = Path("credentials.json"); gmail_token_path: Path = Path("token.json")
+    gmail_lookback_days: int = 14
+    tavily_api_key: SecretStr | None; exa_api_key: SecretStr | None
+    apply_mode: Literal["assist", "auto"] = "assist"; chrome_cdp_port: int = 9222
+    chrome_profile_dir: Path = Path("~/.landed-agent-chrome-profile")
+    resume_renderer: Literal["auto", "weasyprint", "chromium"] = "auto"; resume_template: str = "modern_clean"
+    notify_channels: list[str] = ["macos"]   # parsed from comma-separated env
+    slack_webhook_url / feishu_webhook_url / discord_webhook_url / telegram_bot_token: SecretStr | None
+    telegram_chat_id: str | None
+    @property paths -> VaultPaths      # relative paths resolved against project_root()
+    @property db_path -> Path          # landed_db_path or paths.state_dir / "landed.db"
+def get_settings(**overrides: Any) -> Settings   # cached; overrides bypass cache
+def reset_settings_cache() -> None
+def today(settings: Settings | None = None) -> date
+def masked_settings(settings: Settings) -> dict[str, str]   # secrets → "sk-…a1b2 (set)" / "(not set)"
+```
+CLI: `landed config show`, `landed config paths`.
+
+### `ui.py` (design tokens → code; values come from `docs/DESIGN_SYSTEM.md`)
+```python
+@dataclass(frozen=True) class Token: key; label_en; label_zh; emoji; glyph; rich_style;
+    light_fg; light_bg; dark_fg; dark_bg; excel_fill; excel_font
+STATUS_TOKENS: dict[str, Token]   # keys = JobStatus values
+TIER_TOKENS: dict[str, Token]     # "A","B","C","Skip"
+LEVEL_TOKENS: dict[str, Token]    # "success","info","warning","error"
+THEME: rich.theme.Theme
+def get_console(*, stderr: bool = False) -> Console
+def status_text(status: str) -> Text          # icon + label, styled
+def tier_text(tier: str) -> Text
+def print_success(message: str, *, where: str | None = None) -> None
+def print_warning(message: str, *, fix: str | None = None) -> None
+def print_error(err: LandedError, *, verbose: bool = False) -> None   # 3-part panel
+def emit(data: Mapping[str, Any], *, json_mode: bool, human: Callable[[], None] | None = None) -> None
+```
+
+### `schemas.py` (Stage 1 = enums only; Stage 2 adds models)
+```python
+class JobStatus(StrEnum): DISCOVERED="Discovered"; TAILORED="Tailored"; APPLIED="Applied"; OA="OA"
+    SCREEN="Screen"; ONSITE="Onsite"; OFFER="Offer"; REJECTED="Rejected"; GHOSTED="Ghosted"
+class Tier(StrEnum): A="A"; B="B"; C="C"; SKIP="Skip"
+```
+
+### `logging_setup.py`
+```python
+def redact(text: str) -> str      # emails → "<email>", phones → "<phone>", keys/tokens → "<secret>"
+class RedactingFilter(logging.Filter)   # applies redact() to msg and args
+def configure_logging(*, verbose: bool = False, log_file: Path | None = None) -> None
+```
+Patterns: emails; phone numbers (≥ 10 digits with separators, E.164); `sk-…`/`sk-proj-…`; `ghp_`/`gho_`/
+`github_pat_`; Slack `xox[abpr]-`; Slack/Discord/Feishu webhook URLs; Telegram `\d{8,10}:[\w-]{35}`;
+`Bearer <token>`; Google `ya29.` / `1//` refresh tokens; Tavily `tvly-`.
+
+### `db.py` (SQLite + migrations; extended by later stages)
+```python
+def connect(path: Path) -> sqlite3.Connection    # parent dirs created, WAL, foreign keys, row_factory=Row
+def migrate(conn) -> int                          # applies MIGRATIONS in order, returns schema version
+MIGRATIONS: list[str]   # v1 = llm_usage(id, ts, day, model, purpose, prompt_tokens,
+                        #                     completion_tokens, cost_usd, ok)
+```
+
+### `llm.py`
+```python
+class LLMResult(BaseModel, Generic[T]): data: T; model: str; prompt_tokens: int; completion_tokens: int; cost_usd: float
+class UsageLedger:  # SQLite-backed (db.py)
+    def __init__(self, db_path: Path) -> None
+    def record(self, *, model, purpose, prompt_tokens, completion_tokens, cost_usd, ok=True) -> None
+    def spent_on(self, day: date) -> float
+    def summary(self, day: date) -> dict[str, Any]   # per purpose / model totals
+PRICES_PER_1M: dict[str, tuple[float, float]]   # model prefix → (input, output) USD; unknown → conservative default
+def estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float
+class LLMClient:
+    def __init__(self, settings: Settings, *, ledger: UsageLedger | None = None, client: Any = None) -> None
+    @property available -> bool                  # key configured (or injected client)
+    def complete_json(self, *, system: str, user: str, schema: type[T], purpose: str,
+                      model: str | None = None, max_output_tokens: int = 1200) -> LLMResult[T]
+    def embed(self, texts: list[str], *, purpose: str, model: str | None = None) -> list[list[float]]
+```
+- No key → `LLMUnavailableError` (callers fall back to the Claude backend).
+- Before each call: `spent_today + estimated_upper_bound > budget` → `BudgetExceededError` (no call made).
+- After each call: record actual usage (also on failure with `ok=False`, tokens 0).
+CLI: `landed llm usage [--day YYYY-MM-DD]`, `landed llm budget`.
+
+### `cli.py`
+- `app = typer.Typer(cls=LandedGroup, ...)`; `LandedGroup.invoke` catches `LandedError` and renders
+  it (JSON or panel) then exits with `err.exit_code` — works under `typer.testing.CliRunner` too.
+- Root callback options: `--json`, `--verbose/-v`, `--version`.
+- Sub-apps: `config`, `llm` (Stage 1); `vault`, `export` (2); `resume` (3); `scout` (4);
+  `gmail`, `setup` (5); `intel`, `prep` (6); `apply`, `chrome` (7); `notify`, `brief`, `schedule`,
+  `doctor` (8).
+- Entry point: `[project.scripts] landed = "landed_agent.cli:app"`.
+
+## 2. Vault file formats (contract between the template, the parsers and the docs)
+
+General: files whose name starts with `_` (e.g. `_Job_Template.md`) are templates and are ignored by
+every tool (list, export, validate, dashboard queries exclude them with `WHERE !startswith(file.name, "_")`).
+
+### 2.1 Job note `02_Jobs/<YYYY-MM-DD>_<Company>_<Role>.md`
+File name parts: characters `\/:*?"<>|#^[]` removed, whitespace → `-`, each part ≤ 60 chars.
+`job_id` = `<company-slug>-<role-slug ≤ 40>-<YYYYMMDD>` (lower-case ASCII, `-` separated); a `-2`, `-3`
+suffix keeps it unique.
+
+```yaml
+---
+type: job
+job_id: "northwind-senior-software-engineer-payments-20261218"
+company: "[[Northwind Payments]]"   # wikilink to 03_Companies/<Company>.md
+role: "Senior Software Engineer, Payments"
+location: "Remote / Seattle, WA"
+salary_range: "$185k - $240k"       # free text, optional
+source: "LinkedIn"                   # LinkedIn | Indeed | Glassdoor | Google | ZipRecruiter | Referral | Manual
+apply_url: "https://jobs.northwind.example/listing/123"
+match_score: 92                      # 0–100 or null
+score_skill: 5                       # 1–5 or null
+score_visa: 4                        # 1–5 or null
+score_salary: 4                      # 1–5 or null
+tier: "A"                            # A | B | C | Skip
+status: "OA"                         # see state machine
+discovered_date: 2026-12-18
+applied_date: 2026-12-18             # null until Applied
+last_email_date: 2026-12-20          # null if none
+next_deadline: 2026-12-24            # OA due / interview date, null if none
+next_deadline_label: "OA 截止"        # short label for countdowns, null if none
+resume_pdf: "[[99_Attachments/Resumes/2026-12-18_Northwind-Payments_Senior-Software-Engineer.pdf]]"
+prep_doc: "[[04_Interviews/2026-12-22_Northwind-Payments_OA_Prep]]"
+gmail_thread_id: "18c9f3a2b10e4d12"
+receipt: null                        # "[[99_Attachments/Receipts/<job_id>/receipt.png]]" after applying
+tags: [backend, distributed-systems, tier-A]
+---
+```
+Unknown keys written by the user are preserved (models use `extra="allow"`); key order is preserved
+on rewrite, new keys are appended.
+
+Body sections (H2, exact titles, in this order):
+```markdown
+# Senior Software Engineer, Payments @ [[Northwind Payments]]
+
+## 匹配度诊断
+## 邮件与状态时间线
+- **2026-12-20**：收到 OA 邀请（截止 2026-12-24，时长 60 分钟）
+- **2026-12-18**：状态 Tailored → Applied
+## 原始 JD 归档
+```
+Timeline entry format: `- **YYYY-MM-DD**：<text>` (full-width colon). Newest first. Re-adding an
+identical (date, text) entry is a no-op.
+
+### 2.2 State machine
+```
+Discovered → Tailored → Applied → {OA, Screen, Onsite}
+OA → {Screen, Onsite} · Screen → {OA, Onsite} · Onsite → {Offer}
+any non-terminal → {Rejected, Ghosted} · Ghosted → {OA, Screen, Onsite, Offer, Rejected}
+Offer → {Rejected}   (offer rescinded / declined)
+same status → same status: allowed no-op
+```
+Anything else raises `InvalidTransitionError` whose `fix` lists the allowed targets and mentions
+`--force` (manual override, recorded in the timeline as "(manual override)").
+
+### 2.3 `01_Profile_Base/Master_Resume.md` (parsed into the Fact Bank)
+```markdown
+---
+type: master_resume
+name: "Avery Lin"
+headline: "Backend Engineer · Payments & Distributed Systems"
+email: "avery.lin@example.com"
+phone: "+1 (555) 010-0142"
+location: "Seattle, WA"
+links:
+  - {label: "LinkedIn", url: "https://www.linkedin.com/in/avery-lin-demo"}
+  - {label: "GitHub", url: "https://github.com/avery-lin-demo"}
+work_authorization: "F-1 OPT (STEM), requires H-1B sponsorship"
+---
+
+## Summary
+- [summary.1] Backend engineer with 6 years building payment and ledger systems …
+
+## Experience
+### [exp.northwind.2023] Senior Software Engineer | Northwind Payments
+> Seattle, WA | 2023-03 – Present | tags: payments, distributed-systems, go
+
+- [exp.northwind.2023.1] Led the redesign of the settlement ledger …, cutting p99 latency 38% (420 ms → 260 ms).
+- [exp.northwind.2023.2] …
+
+## Projects
+### [proj.ledgerlint.2022] LedgerLint (open source) | Personal project
+> Remote | 2022-01 – 2022-08 | tags: python, static-analysis
+
+- [proj.ledgerlint.2022.1] …
+
+## Education
+### [edu.lakeside.2019] M.S. Computer Science | Lakeside Institute of Technology
+> Seattle, WA | 2017-09 – 2019-06
+
+- [edu.lakeside.2019.1] Thesis: … (optional bullets)
+
+## Skills
+- [skills.languages] Languages: Go, Python, Java, SQL
+- [skills.infra] Infrastructure: Kubernetes, Kafka, PostgreSQL, AWS
+
+## Certifications
+- [cert.aws.2022] AWS Certified Solutions Architect – Associate (2022)
+```
+Rules: Obsidian comments (`%% … %%`, inline or multi-line) and HTML comments are ignored; section names from {Summary, Experience, Projects, Education, Skills, Certifications, Awards};
+entry heading `### [<id>] <Title> | <Organisation>`; the meta line `> <Location> | <Start> – <End> | tags: a, b`
+(dates `YYYY-MM` or `YYYY`, end may be `Present`); bullets `- [<id>] text`; IDs are unique,
+lower-case, dot-separated; bullet IDs are `<entry id>.<n>`. Lines without an ID are ignored by the
+parser (free notes) and reported as warnings.
+
+### 2.4 `01_Profile_Base/Applicant_Profile.json` (form filling)
+```json
+{
+  "first_name": "Avery", "last_name": "Lin", "preferred_name": "Avery",
+  "email": "avery.lin@example.com", "phone": "+1 (555) 010-0142",
+  "location": {"city": "Seattle", "state": "WA", "country": "United States", "postal_code": "98101"},
+  "links": {"linkedin": "…", "github": "…", "portfolio": null},   // empty string or null = not set
+  "work_authorization": {"authorized_us": true, "requires_sponsorship": true, "visa_status": "F-1 OPT STEM"},
+  "education": [{"school": "…", "degree": "M.S.", "field": "Computer Science", "graduation": "2019-06"}],
+  "employment": {"current_company": "Northwind Payments", "current_title": "Senior Software Engineer", "years_experience": 6},
+  "preferences": {"willing_to_relocate": true, "earliest_start": "2027-02-01", "salary_expectation": "$190,000"},
+  "eeo": {"gender": "Decline to self-identify", "race": "Decline to self-identify", "veteran": "I am not a protected veteran", "disability": "I do not wish to answer"},
+  "screening_answers": {"how_did_you_hear": "Company careers page"}
+}
+```
+
+### 2.5 `01_Profile_Base/Job_Preferences.md`
+YAML frontmatter is machine-read; the body is free-form notes for the agent.
+```yaml
+---
+type: job_preferences
+search:
+  keywords: ["backend engineer", "software engineer payments"]
+  locations: ["Seattle, WA", "Remote"]
+  remote_ok: true
+  hours_old: 72
+  sites: [linkedin, indeed, google]
+  results_per_search: 25
+  country_indeed: "USA"
+filters:
+  blacklist_companies: ["Initech Staffing"]
+  blacklist_keywords: ["C2C", "contract-to-hire", "staffing agency"]
+  exclude_levels: ["intern", "principal", "director"]
+  min_salary_usd: 150000
+visa:
+  needs_sponsorship: true
+  status: "F-1 OPT STEM"
+scoring:
+  weights: {skill: 0.5, visa: 0.3, salary: 0.2}
+  tier_thresholds: {A: 85, B: 70, C: 55}     # match_score ≥ threshold; below C → Skip
+---
+```
+
+### 2.6 `01_Profile_Base/STAR_Stories/STAR_<topic>.md`
+```yaml
+---
+type: star
+title: "Re-architecting the settlement ledger under peak load"
+competencies: [ownership, dive-deep, deliver-results]   # normalised competency keys
+tags: [leadership, technical-depth]
+source_fact_ids: [exp.northwind.2023.1]                  # optional link to résumé facts
+---
+## Situation
+## Task
+## Action
+## Result
+```
+
+### 2.7 Company note `03_Companies/<Company>.md`
+```yaml
+---
+type: company
+name: "Northwind Payments"
+domains: ["northwind.example"]        # used to match Gmail senders
+careers_url: "https://jobs.northwind.example"
+ats: "greenhouse"                      # greenhouse | lever | workday | ashby | other
+values_framework: "generic"            # amazon_lp | google | meta | generic
+tags: [fintech]
+---
+```
+Body sections: `## 概览`, `## 在招岗位` (Dataview query), `## 面试情报`, `## 价值观与 STAR 映射`.
+
+### 2.8 Interview prep `04_Interviews/<YYYY-MM-DD>_<Company>_<Stage>_Prep.md` (date = interview / OA deadline when known, else the generation date) and briefing
+`05_Daily_Briefings/<YYYY-MM-DD>_Briefing.md` — frontmatter `type: interview_prep` (company, job_id,
+stage, interview_date, generated, sources) / `type: briefing` (date). Detailed layout in Stage 6/8.
+
+## 3. Stage 2 — data layer
+
+### `schemas.py` (models)
+```python
+class JobNote(BaseModel):                       # model_config: extra="allow", validate_assignment=True
+    type: Literal["job"] = "job"
+    job_id: str
+    company: str                                # always stored as "[[Name]]" (validator wraps bare names)
+    role: str
+    location: str | None = None; salary_range: str | None = None; source: str | None = None
+    apply_url: str | None = None
+    match_score: int | None = None              # 0..100
+    score_skill: int | None = None; score_visa: int | None = None; score_salary: int | None = None  # 1..5
+    tier: Tier = Tier.C
+    status: JobStatus = JobStatus.DISCOVERED
+    discovered_date: date | None = None; applied_date: date | None = None
+    last_email_date: date | None = None; next_deadline: date | None = None
+    next_deadline_label: str | None = None
+    resume_pdf: str | None = None; prep_doc: str | None = None
+    gmail_thread_id: str | None = None; receipt: str | None = None
+    tags: list[str] = []
+    @property company_name -> str               # "[[Tailspin Payments|Tailspin]]" -> "Tailspin Payments"
+    def to_frontmatter(self) -> dict[str, Any]  # contract key order (§2.1) + extras; dates stay `date`
+class TimelineEntry(BaseModel): day: date; text: str
+    def render(self) -> str                      # "- **2026-12-20**：text"
+    @classmethod def parse(cls, line: str) -> TimelineEntry | None
+class CompanyNote(BaseModel): type="company"; name; domains: list[str]=[]; careers_url: str|None;
+    ats: str|None; values_framework: str = "generic"; tags: list[str]=[]   (extra="allow")
+class InterviewPrep(BaseModel): type="interview_prep"; company; job_id; stage; interview_date: date|None;
+    generated: date; sources: int = 0
+@dataclass(frozen=True) class JobRecord: path: Path; job: JobNote
+class StatusHistorySink(Protocol):
+    def record_status(self, job_id: str, from_status: str, to_status: str, *, note: str = "",
+                      source: str = "manual", at: datetime | None = None) -> None
+```
+
+### `state_machine.py`
+```python
+ALLOWED_TRANSITIONS: Mapping[JobStatus, frozenset[JobStatus]]    # §2.2
+def allowed_targets(current: JobStatus) -> list[JobStatus]
+def can_transition(current: JobStatus, target: JobStatus) -> bool
+def check_transition(current: JobStatus, target: JobStatus, *, force: bool = False) -> None  # InvalidTransitionError
+```
+
+### `vault_io.py`
+```python
+SECTION_DIAGNOSIS = "匹配度诊断"; SECTION_TIMELINE = "邮件与状态时间线"; SECTION_JD = "原始 JD 归档"
+@dataclass class Note: path: Path; metadata: dict[str, Any]; content: str
+def atomic_write_text(path: Path, text: str) -> None          # tmp file in same dir + fsync + os.replace
+def read_note(path: Path) -> Note
+def write_note(note: Note) -> None                             # yaml: sort_keys=False, allow_unicode=True
+def load_job(path: Path) -> JobNote                           # SchemaValidationError (file, field, msg, fix)
+def iter_job_files(vault: VaultPaths) -> Iterator[Path]        # 02_Jobs/*.md, skips "_" prefix
+def list_jobs(vault, *, status: Collection[JobStatus] | None = None, tier: Collection[Tier] | None = None,
+              company: str | None = None) -> list[JobRecord]   # invalid notes are skipped + logged
+def validate_vault(vault) -> ValidationReport                 # ok, checked, errors[ValidationIssue(path, field, message, fix)], warnings
+def find_job(vault, ref: str) -> JobRecord                    # job_id | file stem | path; JobNotFoundError w/ difflib suggestions
+def job_filename(day: date, company: str, role: str) -> str
+def make_job_id(company: str, role: str, day: date, existing: Collection[str] = ()) -> str
+def create_job_note(vault, job: JobNote, *, diagnosis: str = "", jd_markdown: str = "",
+                    exist_ok: bool = False) -> Path           # body skeleton per §2.1; duplicate job_id → VaultError
+def update_job(vault, ref: str, **fields: Any) -> JobRecord   # validated; unknown keys/order preserved
+def get_section(content: str, title: str) -> str | None
+def set_section(content: str, title: str, markdown: str) -> str   # pure; creates the H2 if missing
+def replace_section(path: Path, title: str, markdown: str) -> None
+def append_timeline(path: Path, entry: TimelineEntry) -> bool # idempotent, newest-first; False if already present
+def set_status(vault, ref: str, new_status: JobStatus, *, note: str = "", day: date | None = None,
+               source: str = "manual", force: bool = False,
+               history: StatusHistorySink | None = None) -> JobRecord
+    # check_transition → status (+ applied_date when entering Applied and empty) → timeline
+    # "状态 Old → New（note）" (+ "(manual override)" when forced) → history.record_status(...)
+def ensure_company_note(vault, name: str, *, domains: Collection[str] = (), careers_url: str | None = None,
+                        ats: str | None = None) -> Path      # creates 03_Companies/<Name>.md if missing (merges domains)
+```
+
+### `dedup_store.py` (SQLite via `db.py`, migration v2)
+```python
+TRACKING_PARAMS: frozenset[str]   # utm_*, gclid, fbclid, msclkid, ref, refId, trk, trackingId, src, source, lever-source, gh_src, ...
+def normalize_url(url: str) -> str   # lower-case scheme/host, drop fragment + tracking params + trailing "/", sort query;
+                                     # LinkedIn → https://www.linkedin.com/jobs/view/<id>; Greenhouse/Lever keep job path
+def url_hash(url: str) -> str        # sha256(normalized)[:16]
+def fingerprint(company: str, title: str, location: str = "") -> str   # normalised text (case, punctuation,
+                                     # Inc/LLC/Ltd/Corp suffixes, seniority kept) → sha256[:16]
+class DedupStore:                    # context manager; implements StatusHistorySink
+    def __init__(self, db_path: Path) -> None
+    def is_seen(self, *, url: str | None = None, company: str | None = None, title: str | None = None,
+                location: str = "") -> bool                   # url hash OR company+title fingerprint
+    def mark_seen(self, *, url: str, company: str, title: str, source: str, location: str = "",
+                  job_id: str | None = None, seen_at: datetime | None = None) -> bool   # True if new
+    def link_job(self, *, url: str, job_id: str) -> None
+    def mark_applied(self, job_id: str, *, applied_at: datetime | None = None) -> None
+    def is_applied(self, job_id: str) -> bool
+    def record_status(...)  # StatusHistorySink
+    def status_history(self, job_id: str) -> list[StatusChange]
+    def is_email_processed(self, message_id: str) -> bool
+    def mark_email_processed(self, message_id: str, *, thread_id: str | None, job_id: str | None,
+                             category: str, processed_at: datetime | None = None) -> None
+    def stats(self) -> dict[str, int]
+# v2 tables: jobs_seen(url_hash PK, fingerprint IDX, company, title, location, url, source, first_seen,
+#            job_id, applied_at) · status_history(id PK, job_id IDX, from_status, to_status, note, source, at)
+#            · processed_emails(message_id PK, thread_id, job_id, category, processed_at)
+```
+
+### `excel_exporter.py`
+```python
+COLUMNS: list[ColumnSpec]   # 公司 · 岗位 · 评级 · 匹配分 · 状态 · 截止/面试日 · 截止说明 · 地点 · 薪资 · 来源 ·
+                            # 发现日期 · 投递日期 · 最后邮件 · 投递链接 · Obsidian · job_id
+@dataclass class ExportResult: path: Path; rows: int; by_status: dict[str, int]; generated_at: datetime
+def export_tracker(vault: VaultPaths, *, out: Path | None = None, today: date | None = None) -> ExportResult
+```
+- Sheet "岗位总表": styled header, freeze row 1, autofilter, auto widths (CJK chars count double, capped),
+  status fills/fonts from `ui.STATUS_TOKENS` (+ label text, never color alone), tier fills, match-score
+  data bar, deadline conditional formatting with `TODAY()` (overdue / ≤ 3 days / ≤ 7 days), clickable
+  apply URL, an `obsidian://open?vault=<vault dir name>&file=<relative path>` link per row.
+- Sheet "漏斗统计": counts per status (all 9, zero rows included), stage conversion rates, a bar chart.
+- Atomic write; Excel is never read back.
+
+### CLI (Stage 2)
+`landed vault validate` (exit 4 on errors) · `landed vault list [--status S] [--tier T]` ·
+`landed vault show <ref>` · `landed vault new-job --company C --role R [--url --location --source --tier --score --jd-file --date]` ·
+`landed vault set-status <ref> <status> [--note] [--date] [--force]` · `landed export excel [--out PATH]`.
+
+## 4. Stage 3 — résumé engine (Milestone 1)
+
+### `fact_bank.py`
+```python
+class Link(BaseModel): label: str; url: str
+class Contact(BaseModel): name; headline: str | None; email: str | None; phone: str | None;
+    location: str | None; links: list[Link] = []; work_authorization: str | None
+class Entry(BaseModel): id; section: str; title: str; org: str; location: str | None;
+    start: str | None; end: str | None; tags: list[str] = []; bullet_ids: list[str] = []
+class Fact(BaseModel): id; section: str; entry_id: str | None
+    kind: Literal["summary", "bullet", "skill", "certification", "award"]
+    text: str; numbers: list[str]; dates: list[str]; proper_nouns: list[str]
+class FactBank(BaseModel): source_path: str | None; source_sha256: str; contact: Contact
+    entries: dict[str, Entry]; facts: dict[str, Fact]; warnings: list[str] = []
+def parse_master_resume(text: str, *, source: Path | None = None) -> FactBank   # §2.3; duplicate/malformed IDs → SchemaValidationError
+def load_master_resume(path: Path) -> FactBank
+def save_fact_bank(bank: FactBank, path: Path) -> None          # JSON (atomic)
+def extract_numbers(text: str) -> list[str]   # normalised: "38%", "420ms"/"420 ms"→"420ms", "$1.2M", "3x", "10,000"→"10000"
+def extract_dates(text: str) -> list[str]     # "2023", "2023-03", month names → "YYYY-MM"
+def extract_proper_nouns(text: str) -> list[str]   # capitalised / CamelCase / ALLCAPS / tech tokens (Go, C++, Node.js)
+```
+
+### Tailored résumé (`resume_models.py`)
+```python
+class TailoredBullet(BaseModel): text: str; source_fact_ids: list[str] (min 1); priority: int = 2   # 1 keep · 2 normal · 3 drop first
+class TailoredEntry(BaseModel): entry_id: str; title: str; org: str; location: str | None; start: str | None;
+    end: str | None; bullets: list[TailoredBullet] = []
+class TailoredSection(BaseModel): name: Literal["Experience", "Projects", "Education", "Certifications", "Awards"];
+    entries: list[TailoredEntry] = []; items: list[TailoredBullet] = []      # items for list-style sections
+class TailoredSkillGroup(BaseModel): label: str; items: list[str]; source_fact_ids: list[str] (min 1)
+class TailoredResume(BaseModel): job_id: str; template: str = "modern_clean"; contact: Contact
+    headline: str | None = None; summary: list[TailoredBullet] = []; sections: list[TailoredSection]
+    skills: list[TailoredSkillGroup] = []; target_keywords: list[str] = []
+```
+Stored at `vault/.landed/tailored/<job_id>.json`.
+
+### `fact_audit.py` (deterministic — no LLM)
+```python
+ViolationKind = Literal["missing_source", "unknown_fact", "cross_entry_source", "number_not_in_source",
+    "date_not_in_source", "proper_noun_not_in_source", "entry_header_mismatch", "unknown_entry",
+    "contact_mismatch", "headline_mismatch", "skill_not_in_source", "empty_text"]
+class Violation(BaseModel): kind: ViolationKind; location: str; detail: str; fact_ids: list[str] = []
+class AuditReport(BaseModel): passed: bool; violations: list[Violation]; checked_bullets: int; warnings: list[str]
+    def to_markdown(self) -> str
+def audit(tailored: TailoredResume, bank: FactBank) -> AuditReport
+```
+Rules: every bullet cites ≥ 1 existing fact; bullets inside an entry may only cite that entry's facts
+(plus `skills.*`); numbers / dates / proper nouns in a bullet must appear in the cited facts (normalised,
+case-insensitive; a small allow-list of generic capitalised words); entry headers (title, org, location,
+start, end) and contact must equal the master exactly; headline must equal the master headline or be
+null; every skill item must appear in its cited skill facts.
+
+### `resume_engine.py`
+```python
+TEMPLATES: tuple[str, ...] = ("modern_clean", "compact_pro")   # src/landed_agent/templates/resume/<name>/{resume.html.j2, style.css}
+class PageCheck(BaseModel): pages: int; fits: bool; overflow_lines: int; overflow_height_pt: float; page_height_pt: float
+class RenderResult(BaseModel): pdf_path: Path; renderer: Literal["weasyprint", "chromium"]; template: str; density: int; check: PageCheck
+def available_renderers() -> list[str]
+def render_html(tailored: TailoredResume, *, template: str = "modern_clean", density: int = 0) -> str   # density 0..3 tightens spacing
+def render_pdf(tailored, out: Path, *, bank: FactBank, template: str | None = None,
+               renderer: str = "auto", density: int = 0) -> RenderResult   # runs audit FIRST → FactAuditError (no PDF written)
+def check_pages(pdf: Path) -> PageCheck
+def extract_text(pdf: Path) -> str
+def verify_text_layer(pdf: Path, *, expected_sections: Sequence[str]) -> TextLayerReport   # ok, missing, order_ok, chars
+def fit_to_one_page(tailored, out: Path, *, bank: FactBank, template: str | None = None, renderer: str = "auto",
+                    max_rounds: int = 3) -> FitResult   # density ↑ first, then drop priority-3 → 2 bullets (oldest entries first);
+                                                       # never drops priority 1; FitResult(tailored, render, actions: list[str])
+def preview_png(pdf: Path, out: Path, *, page: int = 0, scale: float = 2.0) -> Path   # pypdfium2
+```
+
+### `ats.py`
+```python
+def extract_keywords(jd_text: str, *, extra: Sequence[str] = ()) -> list[str]   # tech lexicon + aliases (k8s→Kubernetes, golang→Go)
+class AtsRow(BaseModel): keyword: str; before: bool; after: bool
+class AtsReport(BaseModel): keywords; rows; coverage_before: float; coverage_after: float; added: list[str]; missing: list[str]
+    def to_markdown(self) -> str          # Before → After table for the job note's 匹配度诊断
+def ats_report(keywords: Sequence[str], before_text: str, after_text: str) -> AtsReport
+```
+
+### CLI (Stage 3)
+`landed resume facts [--out]` · `landed resume audit <tailored.json>` (exit 4 on violations) ·
+`landed resume build <tailored.json> [--template] [--renderer] [--fit] [--job <ref>] [--out]` —
+with `--job`: PDF → `99_Attachments/Resumes/<date>_<Company>_<Role>.pdf`, job `resume_pdf` set, ATS
+report written to 匹配度诊断, status → Tailored (when Discovered), Excel re-exported ·
+`landed resume ats --job <ref> [--pdf] [--keywords k1,k2]` · `landed resume preview <pdf> [--out]` ·
+`landed resume templates`.
+
+## 5. Stage 4 — `/scout`
+
+### `preferences.py`
+```python
+class SearchPrefs(BaseModel): keywords: list[str]; locations: list[str]; remote_ok: bool = True; hours_old: int = 72
+    sites: list[str] = ["linkedin", "indeed", "google"]; results_per_search: int = 25; country_indeed: str = "USA"
+class FilterPrefs(BaseModel): blacklist_companies: list[str] = []; blacklist_keywords: list[str] = []
+    exclude_levels: list[str] = []; min_salary_usd: int | None = None
+class VisaPrefs(BaseModel): needs_sponsorship: bool = False; status: str | None = None
+class ScoringPrefs(BaseModel): weights: dict[str, float] = {"skill": .5, "visa": .3, "salary": .2}
+    tier_thresholds: dict[str, int] = {"A": 85, "B": 70, "C": 55}
+class JobPreferences(BaseModel): search; filters; visa; scoring; notes: str = ""
+def load_preferences(path: Path) -> JobPreferences      # §2.5; SchemaValidationError with field + fix
+```
+
+### `scraper_jobs.py` (python-jobspy; see LIBRARY_APIS §1)
+```python
+class RawJob(BaseModel): source: str; title: str; company: str; url: str; apply_url: str | None
+    location: str | None; description: str = ""; date_posted: date | None; is_remote: bool | None
+    salary_min: float | None; salary_max: float | None; salary_currency: str | None; salary_interval: str | None
+    job_type: str | None; external_id: str | None
+class ScrapeResult(BaseModel): jobs: list[RawJob]; errors: dict[str, str]; queries: int
+def scrape(prefs: JobPreferences, *, limit: int | None = None, scrape_fn: Callable[..., Any] | None = None,
+           min_interval_s: float = 2.0) -> ScrapeResult   # one call per (keyword, location, site); a failing
+                                                         # site is recorded in errors, others continue
+def normalize_row(row: Mapping[str, Any]) -> RawJob | None   # NaN-safe; annual salary normalisation
+def apply_filters(jobs: Sequence[RawJob], prefs) -> FilterResult  # kept, rejected: list[Rejected(job, reason)]
+def dedupe(jobs, store: DedupStore) -> DedupeResult             # new, duplicates (read-only: does NOT mark)
+def load_fixture(path: Path) -> list[RawJob]
+```
+
+### `scoring.py`
+```python
+class ScoreBreakdown(BaseModel): skill: int; visa: int; salary: int   # 1..5 each
+    skill_reason: str; visa_reason: str; salary_reason: str; summary: str; strengths: list[str] = []; gaps: list[str] = []
+class ScoredJob(BaseModel): job: RawJob; scores: ScoreBreakdown; match_score: int; tier: Tier; hard_stop: str | None = None
+def compute_match(scores: ScoreBreakdown, weights: Mapping[str, float]) -> int     # round(100 × Σ wᵢsᵢ / (5 × Σ wᵢ))
+def assign_tier(match: int, thresholds: Mapping[str, int]) -> Tier
+def detect_hard_stop(job: RawJob, prefs) -> str | None   # e.g. needs sponsorship + "unable to sponsor" → reason;
+                                                        # a hard stop forces tier Skip but never edits the scores
+def score_with_openai(jobs, *, prefs, profile_text: str, llm: LLMClient, batch_size: int = 8) -> list[ScoredJob]
+def build_claude_packet(jobs, *, prefs, profile_text: str) -> dict[str, Any]     # rubric + jobs for Claude to score
+def apply_claude_scores(jobs, scores: Mapping[str, ScoreBreakdown], *, prefs) -> list[ScoredJob]   # keyed by url_hash
+```
+
+### `scout.py`
+```python
+class ScoutReport(BaseModel): fetched; filtered_out; duplicates; scored; created: list[str]; by_tier: dict[str, int]
+    top: list[ScoredJob]; errors: dict[str, str]; dry_run: bool; cost_usd: float; packet_path: str | None
+def run_scout(settings, *, dry_run: bool = False, limit: int | None = None, fixture: Path | None = None,
+              backend: Literal["auto", "openai", "claude"] = "auto", scrape_fn=None, llm=None, store=None,
+              today: date | None = None) -> ScoutReport
+def ingest(scored: Sequence[ScoredJob], *, settings, store, today: date | None = None) -> list[Path]
+    # A/B → 02_Jobs note (diagnosis + cleaned JD) + 03_Companies link; every job marked seen in the store
+```
+Claude backend: `run_scout(backend="claude")` writes `vault/.landed/scout/<date>_packet.json` and returns
+with `packet_path`; the slash command scores and calls `landed scout ingest --packet P --scores S`.
+Dry-run never writes notes and never marks jobs as seen.
+
+### CLI (Stage 4)
+`landed scout run [--dry-run] [--limit N] [--fixture PATH] [--backend auto|openai|claude]` ·
+`landed scout score <raw.json> [--backend] [--out]` · `landed scout ingest --packet P --scores S`.
+
+## 6. Stage 5 — `/sync-gmail` (read-only)
+
+### `gmail_client.py`
+```python
+SCOPES: tuple[str, ...] = ("https://www.googleapis.com/auth/gmail.readonly",)   # never anything else
+ATS_SENDER_DOMAINS: frozenset[str]   # greenhouse.io, greenhouse-mail.io, lever.co, hire.lever.co, myworkday.com,
+    # workday.com, ashbyhq.com, smartrecruiters.com, icims.com, jobvite.com, taleo.net, successfactors.com,
+    # bamboohr.com, workable.com, hackerrank.com, hackerrankforwork.com, codesignal.com, codility.com,
+    # karat.com, hirevue.com, linkedin.com, indeed.com, wellfound.com, ...
+class EmailMessage(BaseModel): message_id: str; thread_id: str; sender: str; sender_email: str
+    sender_domain: str; subject: str; snippet: str; date: datetime; labels: list[str] = []
+def authorize(credentials_path: Path, token_path: Path, *, flow_factory: Callable[..., Any] | None = None) -> Any
+    # InstalledAppFlow.run_local_server(port=0); token written atomically with chmod 600
+def load_credentials(token_path: Path, *, refresh: bool = True) -> Any   # MissingCredentialError → fix "landed setup gmail"
+class GmailReader:                        # wraps a googleapiclient service; ONLY messages.list / messages.get
+    def __init__(self, service: Any, *, max_retries: int = 3) -> None
+    def search(self, query: str, *, max_results: int = 200) -> list[EmailMessage]   # format="metadata"
+def build_queries(*, companies: Sequence[str], domains: Sequence[str], lookback_days: int,
+                  max_len: int = 1400) -> list[str]   # newer_than:Nd + (from:ats OR from:domain OR "Company" …), split by length
+def get_reader(settings: Settings) -> GmailReader
+```
+
+### `email_rules.py` / `email_classifier.py`
+```python
+def prefilter(msg: EmailMessage, *, company_domains: Collection[str], company_names: Collection[str]) -> tuple[bool, str]
+EmailCategory = Literal["confirmation", "oa_invite", "interview_invite", "rejection", "offer",
+                        "recruiter_outreach", "other"]
+class EmailClassification(BaseModel): category: EmailCategory; confidence: float; deadline: date | None
+    interview_date: date | None; platform: str | None; duration_minutes: int | None; onsite: bool = False
+    company_guess: str | None; role_guess: str | None; reasons: list[str]; method: Literal["rules", "llm"]
+def classify_rules(msg: EmailMessage, *, today: date) -> EmailClassification
+def classify(msg, *, llm: LLMClient | None = None, today: date | None = None,
+             threshold: float = 0.75) -> EmailClassification   # rules first; LLM only below threshold (subject+snippet only)
+def extract_deadline(text: str, *, reference: date) -> date | None
+def extract_duration_minutes(text: str) -> int | None
+def detect_platform(text: str, sender_domain: str) -> str | None
+```
+
+### `email_sync.py`
+```python
+CATEGORY_TO_STATUS: Mapping[EmailCategory, JobStatus | None]  # confirmation→Applied, oa_invite→OA,
+    # interview_invite→Screen (Onsite when cls.onsite), rejection→Rejected, offer→Offer, others→None
+class MatchResult(BaseModel): job_id: str | None; confidence: float; method: Literal["thread", "company+role", "company", "none"]; candidates: list[str]
+def match_email(msg, cls, jobs: Sequence[JobRecord], companies: Sequence[CompanyNote]) -> MatchResult
+class SyncAction(BaseModel): message_id; job_id; category; from_status; to_status | None; changed: bool; summary: str; deadline: date | None
+class PendingItem(BaseModel): message_id; date; sender_domain; subject; category; confidence; reason; candidates: list[str]
+class SyncReport(BaseModel): scanned; prefiltered_out; already_processed; actions: list[SyncAction]; pending: list[PendingItem]
+    new_interviews: list[str]; dry_run: bool; cost_usd: float; briefing_path: str | None
+def sync_gmail(settings, *, reader: GmailReader | None = None, store: DedupStore | None = None,
+               llm: LLMClient | None = None, lookback_days: int | None = None, dry_run: bool = False,
+               today: date | None = None, min_confidence: float = 0.75) -> SyncReport
+def write_pending(vault: VaultPaths, day: date, items: Sequence[PendingItem]) -> Path   # "## 待人工确认" in today's briefing
+```
+Rules: oldest message first; processed `message_id`s are skipped (idempotent); a matched + confident
+email updates `status` (only legal transitions — otherwise just the timeline), `last_email_date`,
+`next_deadline`/`next_deadline_label`, `gmail_thread_id`, and appends a one-line timeline summary
+(never the body). Low confidence / unmatched → pending, status untouched. OA / interview invites are
+listed in `new_interviews` so `/sync-gmail` can run `/prep`.
+
+### CLI (Stage 5)
+`landed setup gmail` (guided OAuth) · `landed gmail status` · `landed gmail sync [--days N] [--dry-run] [--fixture PATH]`
+· `landed gmail classify <messages.json>` (debug, offline).
+
+## 7. Stage 6 — `/prep`
+
+- `search_client.py`: `SearchResult(url, title, snippet, published: date | None, source, score)`;
+  `SearchClient` protocol `search(query, *, max_results=5, days=None) -> list[SearchResult]`;
+  `TavilySearch`, `ExaSearch`, `FixtureSearch(path)`; `get_search_client(settings)`
+  (MissingCredentialError when neither key is set); `build_intel_queries(company, role, stage) -> list[str]`;
+  `search_all(client, queries, *, max_results, min_interval_s) -> list[SearchResult]` (dedup by normalised URL).
+- `scraper_intel.py`: `IntelDoc(url, title, markdown, fetched_at, from_cache, ok, error)`;
+  `fetch_markdown(urls, *, cache_dir, ttl_days=7, fetcher=None, now=None) -> list[IntelDoc]` (default
+  fetcher = crawl4ai `AsyncWebCrawler` + `PruningContentFilter` → `fit_markdown`; cache = one `.md` +
+  `.json` meta per URL hash); `clean_markdown(md, *, max_chars=20000) -> str`.
+- `star_matcher.py`: `StarStory` (§2.6 + parsed S/T/A/R); `load_stories(dir)`; `CompanyValue(key, name,
+  description, keywords)`; `VALUE_FRAMEWORKS` (`amazon_lp`, `google`, `meta`, `generic`);
+  `values_for(company_note | None, framework=None)`; `match_stories(stories, values, *, embed=None,
+  min_score=0.2, top_k=2) -> StarMapping(matches, gaps(value, suggestion), method)`.
+- `prep_builder.py`: `QuestionItem(category: coding|system_design|behavioral|oa|process, text, sources,
+  corroborated)`; `IntelSummary(company, role, stage, process, questions, sources, notes)`;
+  `summarize_heuristic(docs, *, company) -> IntelSummary` (offline fallback); `render_prep_doc(...) -> str`;
+  `write_prep(settings, *, ref | company, stage, interview_date, summary, mapping, today) -> Path`
+  (04_Interviews note + company note sections + job `prep_doc`); `run_prep(settings, *, ref, stage=None,
+  interview_date=None, search=None, fetcher=None, embed=None, today=None) -> PrepReport`.
+- CLI: `landed intel search <company> [--role --stage --fixture]` · `landed intel fetch <url…> | --from results.json`
+  · `landed prep run <ref> [--stage --date]` · `landed prep build <ref> --summary summary.json` · `landed prep star [--company]`.
+
+## 8. Stage 7 — `/apply` (assist by default)
+
+- `applicant_profile.py`: `ApplicantProfile` (§2.4) + `load_applicant_profile(path)`.
+- `submit_guard.py`: `ApplyState` = NAVIGATING → FILLING → REVIEW_REQUIRED → SUBMITTING → SUBMITTED |
+  SUBMITTED_UNCONFIRMED | ABORTED; `ReviewReason` = CAPTCHA, LOGIN_REQUIRED, ACCOUNT_CREATION,
+  OPEN_QUESTION, UNKNOWN_REQUIRED_FIELD, UPLOAD_FAILED, FINAL_SUBMIT. `SubmitGuard(mode, *, headless)`
+  validates edges, records history, and `can_submit()` is True only after an explicit human "submit"
+  decision on a FINAL_SUBMIT review (mode `auto` may skip FINAL_SUBMIT only when no other reason is
+  open); always False when headless (`LANDED_HEADLESS=1`). SUBMITTED_UNCONFIRMED is never recorded as Applied.
+- `form_filler.py` (deterministic Playwright): `SUBMIT_GUARD_JS` init script blocks every form submit /
+  submit-button click unless `window.__landedAllowSubmit === true` and counts blocked attempts;
+  `fill_form(page, profile, resume_pdf, *, answers={}) -> FillReport(fields, unfilled_required,
+  open_questions, file_uploaded, captcha_detected, login_detected)`; `detect_captcha`, `detect_login`,
+  `find_submit_button`, `click_submit(page)`.
+- `auto_applier.py`: `preflight(settings, ref) -> ApplyPlan` (PDF exists + audit passes, not applied
+  (store + status), Chrome on 127.0.0.1:port, not headless); `start_application(settings, ref, *,
+  connector=None, engine=None) -> ReviewPacket` (fills, stops at REVIEW_REQUIRED, saves packet JSON +
+  screenshot, returns a one-time `nonce`); `submit_application(settings, ref, *, nonce, connector=None)
+  -> ApplyResult` (re-checks guard, clicks submit, waits for confirmation, saves receipt, sets Applied,
+  marks store, exports Excel); `abort_application(settings, ref)`.
+- CLI: `landed chrome launch|status` · `landed apply preflight <ref>` · `landed apply start <ref> [--engine]`
+  (interactive prompt when stdin is a TTY, otherwise exits 5 with the review packet) ·
+  `landed apply submit <ref> --nonce N` · `landed apply abort <ref>`.
+
+## 9. Stage 8 — experience layer
+
+- `notifier.py`: `Notification(title, lines, url, level)`; channels `macos` (osascript), `slack`, `feishu`,
+  `discord`, `telegram`; `send(notification, *, settings, channels=None, http=None) -> list[ChannelResult]`
+  (never raises; failures are logged and returned).
+- `board.py`: `render_board(vault) -> Path` regenerates `00_Dashboard/📋 投递进度看板.md` from frontmatter
+  (derived view; lanes = statuses).
+- `briefing.py`: `build_briefing(settings, *, today, sync=None, scout=None, prep_paths=()) -> Briefing(markdown,
+  summary_lines, path)`; preserves the `## 待人工确认` section; `run_morning_brief(settings, *, steps, notify)`.
+- `scheduler.py`: `install/uninstall/status` of `~/Library/LaunchAgents/com.landedagent.daily.plist`.
+- `doctor.py`: `run_checks(settings) -> list[Check(name, ok, level, detail, fix)]`.
+- CLI: `landed notify test [--channel]` · `landed vault board` · `landed brief run [--skip-gmail --skip-scout --notify]`
+  · `landed schedule install|uninstall|status [--time 08:00]` · `landed doctor`.

@@ -1,0 +1,482 @@
+# Library API cheat-sheet (verified 2026-12-19)
+
+Method: installed every package into a scratch venv (`/tmp/libprobe/.venv`, CPython 3.12.16, macOS arm64, via `uv`) and read the installed source / ran `inspect.signature` / ran small probes. Source paths below are relative to `.venv/lib/python3.12/site-packages/`. No service was called (no API keys). Things I could not run are marked **UNVERIFIED**.
+
+Install set resolved cleanly together (one venv): python-jobspy 1.5.0, browser-use 1.0.12, crawl4ai 0.9.6, weasyprint 70.0, openai 3.74.1, google-api-python-client 2.204.1, google-auth-oauthlib 1.6.0, playwright 1.66.1, pypdf 7.4.1, pypdfium2 5.15.2, openpyxl 3.1.5, python-frontmatter 1.3.0, typer 0.29.5, rich 15.0.0, pydantic-settings 2.16.4, tenacity 9.2.1 (9.1.4 first, then upgraded in place fine), httpx 0.29.0, tavily-python 0.8.5, exa-py 2.31.0, pre-commit 4.7.0. Python floor: browser-use >=3.11, typer >=3.11, pydantic-settings >=3.11, others >=3.10 => **use Python >=3.11 (3.12 recommended)**.
+
+---------------------------------------------------------------------------
+
+## 1. python-jobspy 1.5.0
+Import: `from jobspy import scrape_jobs`. Requires-Python >=3.10. Deps: beautifulsoup4, curl_cffi, markdownify, pandas>=2.1.2 (pulls numpy), pydantic, requests. **Yes, it pulls pandas + numpy (~65 MB)**; with pandas 3.1.2 / numpy 2.5.5 it imports fine. Sources: `jobspy/__init__.py`, `jobspy/model.py`.
+
+```python
+scrape_jobs(
+    site_name: str | Site | Iterable[str|Site] | None = None,   # None => all sites except google
+    search_term: str | None = None,
+    google_search_term: str | None = None,      # only used by site "google"
+    location: str | None = None,
+    distance: int | None = 50,                  # miles
+    is_remote: bool | None = False,
+    job_type: str | JobType | None = None,      # fulltime|parttime|contract|temporary|internship|perdiem|other|volunteer
+    easy_apply: bool | None = None,
+    results_wanted: int | None = 15,            # per site; ge=1
+    country_indeed: str | Country | None = "usa",   # lowercase country names, e.g. "usa","canada","uk" ("us" also resolves to USA)
+    proxies: str | Iterable[str] | None = None, # "user:pass@host:port" strings, rotated
+    ca_cert: str | Path | None = None,
+    description_format: str | DescriptionFormat | None = "markdown",  # markdown|html|plain
+    linkedin_fetch_description: bool | None = False,   # DEPRECATED since 1.2.0 (DeprecationWarning), removed in 2.0
+    linkedin_company_ids: Iterable[int] | None = None,
+    offset: int | None = 0,
+    hours_old: int | None = None,               # ge=0
+    enforce_annual_salary: bool | None = False,
+    verbose: int | None = 1,                    # 0..2 (None disables logging config)
+    user_agent: str | None = None,
+    fetch_description: bool | None = False,     # NEW: replaces linkedin_fetch_description (fetch full description)
+) -> pandas.DataFrame
+```
+Site names (enum `Site`, string values): `linkedin, indeed, zip_recruiter, glassdoor, google, bayt, naukri, bdjobs, hellowork, seek`. Note `google` is excluded from the default list; `zip_recruiter` has an underscore.
+
+Return: `pd.DataFrame`, columns exactly `list(JobPost.model_fields)`:
+`id, site, job_url, job_url_direct, title, company, location, date_posted, job_type, salary_source, interval, min_amount, max_amount, currency, is_remote, job_level, job_function, listing_type, emails, description, company_industry, company_url, company_logo, company_url_direct, company_addresses, company_num_employees, company_revenue, company_description, skills, experience_range, company_rating, company_reviews_count, vacancy_count, work_from_home_type`.
+`location` is flattened to a display string; list fields (`job_type`, `emails`, `skills`) are comma-joined strings; `date_posted` is a `datetime.date`. Rows sorted by `site`, `date_posted desc`. Empty result => empty frame with typed columns.
+
+```python
+from jobspy import scrape_jobs
+df = scrape_jobs(site_name=["indeed", "linkedin"], search_term="data engineer",
+                 location="Austin, TX", results_wanted=30, hours_old=72,
+                 is_remote=False, country_indeed="usa", fetch_description=True, verbose=0)
+for err_site, msg in df.attrs["errors"].items(): ...    # per-site failures land here
+records = df.where(df.notna(), None).to_dict("records")  # NaN -> None before JSON/pydantic
+```
+Gotchas:
+- **Scrape failures do not raise.** Each site's error/warning is stored in `df.attrs["errors"]` / `df.attrs["warnings"]` (`{site: str}` / `{site: [str]}`); an unreachable/blocked site just yields 0 rows. Only invalid args raise `ValueError` ("Invalid hours_old: ..."). `df.attrs` is lost on most pandas ops (copy it first).
+- Unsupported combos are warned + ignored (e.g. glassdoor skips unsupported `country_indeed`, indeed ignores some `job_type`).
+- Sites run in a ThreadPoolExecutor, one per site, concurrently.
+- `df` holds NaN (not None) for missing values; `min_amount/max_amount/company_rating` are float.
+- CLI entry points installed: `jobspy`, `mcp-jobspy` (MCP extra). Not needed.
+- Live scraping not run (network to job boards out of scope) - field availability per site is **UNVERIFIED**.
+
+---------------------------------------------------------------------------
+
+## 2. browser-use 1.0.12  (**complete rewrite vs 0.x**)
+Requires-Python `>=3.11,<4`. Hard-pinned deps: `browser-harness==0.1.16`, `pydantic-ai-slim[anthropic,google,openai]==2.66.0`, `pydantic==2.14.3`, `mcp==2.3.0`, `google-genai==2.34.0`, `pillow==13.0.0`, `python-dotenv==1.2.4`, `genai-prices`, `idna==3.20`, `uuid7`. **Exact `pydantic==2.14.3` pin: other libs must be compatible; keep browser-use in its own venv/extra if a conflict appears.** It does **not** depend on Playwright and **not** on LangChain. Sources: `browser_use/__init__.py`, `agent/service.py`, `browser/browser.py`, `tools.py`, `agent/prompt.py`, `agent/views.py`, `llm/__init__.py`, `legacy.py`.
+
+Architecture (important): 1.0 is a "web coding agent". The model writes **Python cells** run in a persistent REPL with browser-harness helpers over **raw CDP** (browser-harness daemon; `cdp-use` is installed as a transitive dep of browser-harness). There is no DOM/Page/Element API, no `BrowserSession`, no `BrowserProfile`, no `Controller` actions, no `available_file_paths`, no step callbacks. Accessing a removed 0.x name raises a descriptive error (`browser_use/legacy.py`).
+
+Public imports: `from browser_use import Agent, Browser, Tools, Controller (=Tools alias), ActionResult, ChatOpenAI, ChatAnthropic, ChatGoogle, ChatBrowserUse, AgentHistoryList`.
+
+### Connect to an existing Chrome via CDP
+```python
+Browser(kind=None, *, profile=None, headless=None, user_data_dir=None, executable_path=None, local=False,
+        use_cloud=None, cdp_url: str|None=None, keep_alive=False, cloud_*..., allowed_domains: list[str]|None=None,
+        prohibited_domains: list[str]|None=None, block_ip_addresses=False)
+```
+- `Browser(cdp_url="http://127.0.0.1:9222")` => kind `'cdp'` (verified: instantiates, `kind=='cdp'`). Accepts `http://host:port` (resolved to the ws URL via `/json/version`, `_ws_url`) or a `ws://` URL. Pass exactly one of `kind` / `local` / `cdp_url`.
+- Other kinds: `Browser()` = **Browser Use Cloud browser (default! needs BU API key)**; `Browser('chromium')` = fresh local temp-profile Chrome; `Browser('chrome')` = attach to your open Chrome via shared daemon; `Browser('chrome', profile='Work')` = copy of a profile.
+- With `cdp_url`, if exactly one non-blank page is open the daemon attaches that page (and closes its own blank tab) - designed so a Playwright-prepared page is what the agent sees (`browser.py::_attach_open_page`). If several pages are open, the agent chooses via `list_tabs()`.
+- `Agent.run()` stops the browser at the end unless `keep_alive=True`; for `cdp_url` the stop shuts down the harness daemon only (`_stop_now` kills the daemon/watchdog, `LocalBrowser.stop()` only runs for Chrome it launched) - it does not kill your Chrome. Use `keep_alive=True` anyway if you reuse it.
+- `allowed_domains=["*.greenhouse.io", ...]`, `prohibited_domains`, `block_ip_addresses` restrict navigation (enforced browser-level via a guard). Replaces per-action `domains`.
+- Headers on the CDP handshake: **not supported** (`REMOVED['headers']`).
+- Chrome 136+ refuses `--remote-debugging-port` on the default profile dir: launch Chrome with a non-default `--user-data-dir`.
+
+### Agent
+```python
+Agent(task: str, llm=None, *, browser: Browser|None=None, tools: Tools|None=None, output_model_schema=None,
+      sensitive_data: dict|None=None, extend_system_message: str|None=None, reasoning: None|'low'|'medium'|'high'=None,
+      mode=None, workspace: str|Path|None=None, web_search=False, max_context_chars=None,
+      highlight_actions=True, judge=True, judge_context=None)
+await agent.run(max_steps: int = 100, timeout: float = 1700) -> AgentHistoryList
+agent.run_sync(max_steps=100, timeout=1700)     # raises if called inside a running event loop
+agent.add_new_task("follow up")                  # next run() continues the conversation
+```
+- `max_steps` goes to `run()`, NOT `Agent()` (passing it to `Agent(...)` raises TypeError). Steps = model requests; the last one is a delivery-only turn.
+- `llm=None` => `ChatBrowserUse('bu-4.0')` (a paid cloud gateway!). Always pass `llm`. `browser=None` => cloud `Browser()`. Always pass both.
+- **`judge=True` default issues an extra LLM request after every run; set `judge=False` to save cost.**
+- LangChain models are rejected (`TypeError`). Accepted: `browser_use.ChatOpenAI/ChatAnthropic/ChatGoogle/ChatBrowserUse`, a pydantic-ai `Model`, or a string like `'openai:gpt-6-luna'`.
+- Result `AgentHistoryList` fields: `status` ('completed'|'timeout'|'max_steps'|'error'), `text`, `output`, `steps`, `duration_s`, `usage` (`{'input','output','cache_read','cache_write','requests'}`), `cost_usd` (None if price unknown), `partial`, `error`, `messages`, `success`, `downloads`, `judgement`. Methods `final_result()` (None unless completed), `structured_output`, `is_done()`, `is_successful()`, `errors()`, `number_of_steps()`.
+- Structured output: `Agent(..., output_model_schema=MyPydanticModel)` then `result.structured_output`.
+
+### OpenAI model
+```python
+from browser_use import ChatOpenAI
+llm = ChatOpenAI("gpt-6-luna", api_key=os.environ["OPENAI_API_KEY"], temperature=None, reasoning_effort=None, base_url=None)
+# or llm="openai:gpt-6-luna" (reads OPENAI_API_KEY)
+```
+`ChatOpenAI(model, *, api_key, base_url, temperature, reasoning_effort, **kwargs)`; `api_key` may be `SecretStr`. Model choice for a coding/vision agent: a mini/nano model may be weak at long agentic loops - **UNVERIFIED** quality; cost per run unknown.
+
+### Files to upload
+No `available_file_paths`. Put the file in the agent workspace and reference its absolute path in the task. The model uses the REPL helper `upload_file(selector, path)` (CDP). There is **no file allowlist** - the agent runs Python as your user (the docs say: use a container/VM for untrusted tasks).
+```python
+Agent("... upload /abs/ws/resume.pdf to the resume file input ...", llm=llm, browser=browser, workspace="/abs/ws")
+```
+Downloads land in `<workspace>/downloads` (`result.downloads`).
+
+### Custom tools (replaces Controller/registry actions)
+```python
+tools = Tools()
+@tools.action("Ask the human a yes/no question and return the answer")   # parentheses REQUIRED
+def ask_human(question: str) -> str: ...                                  # plain sync/async fn; typed args become the schema
+Agent(..., tools=tools)
+```
+Actions cannot receive `browser_session/page/context/...` (raises). They only get what the model passes; names `python, finish, finish_from_repl` reserved; `@tools.action(domains=...)`, `param_model` quirks removed. Returned `ActionResult(extracted_content=..., error=...)` still works; `is_done/success/images/attachments` fields are rejected.
+
+### Page / JS / screenshot
+Only inside the model's REPL (helpers, synchronous): `new_tab(url)`, `goto_url`, `wait_for_load`, `page_info()`, `list_tabs()`, `switch_tab`, `js(expression)`, `cdp('Domain.method', **params)`, `click_at_xy`, `type_text`, `press_key`, `scroll`, `screenshot()`, `wait_for_element`, `upload_file`, `http_get`, `checkpoint(...)`, `finish(result=...)`. There is no `agent.browser.get_current_page()`; from your own code, get the page/screenshot via **Playwright attached separately** (below) or `browser.screenshot`-like private helpers (**UNVERIFIED/private**).
+
+### Stopping before final submit
+There is **no pre-action hook, step callback, or should_stop callback** (all in `REMOVED`). Options, strongest first:
+1. **Hard guard outside the agent**: attach Playwright to the same Chrome and `context.route("**/*", ...)` / `add_init_script` to block/`preventDefault` the final submit (e.g. abort the POST to the application endpoint, intercept `submit` events and button clicks). Works because CDP allows several clients. Interplay with browser-harness is **UNVERIFIED** (not run - needs a real Chrome).
+2. Task text + `extend_system_message` ("never click Submit/Apply; stop at the review page and call finish").  Cooperative only.
+3. `await agent.run(max_steps=N, timeout=S)` bounds work; hard cancel: `t = asyncio.create_task(agent.run()); t.cancel()` (raises `CancelledError`, per `_CANCEL` note in `agent/service.py`).
+4. Custom tool as a gate (`request_final_submit_approval`) the prompt says must be called first; cooperative only.
+5. `Browser(allowed_domains=[...])` limits where it can navigate.
+
+### Playwright + browser-use on the same Chrome
+browser-use does not use Playwright; both are just CDP clients of one Chrome (`--remote-debugging-port=9222`). Start Playwright first (`chromium.connect_over_cdp("http://127.0.0.1:9222")`), add init scripts on the existing context, keep the Playwright connection open while the agent runs (init scripts/routes disappear when it disconnects), then run the agent with `Browser(cdp_url=..., keep_alive=True)`. **UNVERIFIED end to end.**
+
+```python
+import asyncio, os
+from browser_use import Agent, Browser, ChatOpenAI, Tools
+async def main():
+    browser = Browser(cdp_url="http://127.0.0.1:9222", keep_alive=True, allowed_domains=["*.example.com"])
+    agent = Agent("Open the page, fill the form, DO NOT submit; finish when at the review step.",
+                  llm=ChatOpenAI("gpt-6-luna"), browser=browser, workspace="/abs/ws", judge=False)
+    res = await agent.run(max_steps=40, timeout=600)
+    print(res.status, res.final_result(), res.usage, res.cost_usd)
+    await browser.stop()
+asyncio.run(main())
+```
+Gotchas: telemetry (`ANONYMIZED_TELEMETRY=false` to disable); `BROWSER_USE_HEADLESS`/`BROWSER_USE_ALLOWED_DOMAINS` env vars are not read / raise; `load_env()` reads `.env` on import; two Agents cannot share one Browser concurrently.
+
+---------------------------------------------------------------------------
+
+## 3. crawl4ai 0.9.6
+Requires-Python >=3.10; deps include playwright>=1.64.1, playwright-stealth, pillow, pydantic, litellm fork (`unclecode-litellm`). Sources: `crawl4ai/__init__.py`, `crawl4ai/async_configs.py`, `crawl4ai/models.py`.
+Setup: `crawl4ai-setup` (installs Playwright Chromium; **it ignores `--help` and starts the download immediately**), `crawl4ai-doctor` to check; also `crawl4ai-download-models`. Note: the Playwright browser build must match the installed playwright version (1.66.1 => chromium build 1260), so `playwright install chromium` is also needed if you use plain Playwright.
+
+```python
+from crawl4ai import (AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, CacheMode,
+                      DefaultMarkdownGenerator, PruningContentFilter)
+AsyncWebCrawler.arun(url: str, config: CrawlerRunConfig = None, **kwargs) -> CrawlResultContainer   # list-like; attrs delegate to first item
+BrowserConfig(browser_type='chromium', headless=True, cdp_url=None, user_agent=..., viewport_width=1080, viewport_height=600,
+              proxy_config=None, text_mode=False, init_scripts=None, verbose=True, enable_stealth=False, ...)
+CrawlerRunConfig(word_count_threshold=1, markdown_generator=DefaultMarkdownGenerator(), cache_mode=CacheMode.BYPASS,  # default is BYPASS
+                 wait_until=..., page_timeout=..., wait_for=None, js_code=None, delay_before_return_html=..., scan_full_page=False,
+                 remove_overlay_elements=False, screenshot=False, excluded_tags=None, css_selector=None, check_robots_txt=False,
+                 exclude_external_links=False, stream=False, verbose=True, ...)
+CacheMode: ENABLED, DISABLED, READ_ONLY, WRITE_ONLY, BYPASS
+PruningContentFilter(user_query=None, min_word_threshold=None, threshold_type='fixed', threshold=0.48)
+DefaultMarkdownGenerator(content_filter=None, options=None, content_source='cleaned_html')
+```
+`CrawlResult` fields: `url, html, fit_html, success, cleaned_html, media, links, downloaded_files, js_execution_result, screenshot, pdf, mhtml, extracted_content, metadata, error_message, session_id, response_headers, status_code, ssl_certificate, redirected_url, redirected_status_code, network_requests, console_messages, tables, ...`.
+`result.markdown` is a str-compatible `StringCompatibleMarkdown` wrapping `MarkdownGenerationResult(raw_markdown, markdown_with_citations, references_markdown, fit_markdown, fit_html)`. `str(result.markdown)` == raw markdown; `fit_markdown` is only populated when the generator has a `content_filter`.
+
+```python
+async def fetch(url: str) -> str:
+    bc = BrowserConfig(headless=True, verbose=False)
+    rc = CrawlerRunConfig(cache_mode=CacheMode.BYPASS, page_timeout=30000, verbose=False,
+        markdown_generator=DefaultMarkdownGenerator(content_filter=PruningContentFilter(threshold=0.48, threshold_type="fixed")))
+    async with AsyncWebCrawler(config=bc) as crawler:
+        res = await crawler.arun(url=url, config=rc)
+        if not res.success: raise RuntimeError(res.error_message)
+        return res.markdown.fit_markdown or res.markdown.raw_markdown
+```
+Gotchas: `arun` does not raise on HTTP/navigation failure - check `res.success`/`res.status_code`; async only; sets default UA to a Linux Chrome string; prints noisy logs unless `verbose=False`. Not executed (browser build 1260 not installed here) - **UNVERIFIED at runtime**, signatures verified.
+
+---------------------------------------------------------------------------
+
+## 4. weasyprint 70.0
+Requires-Python >=3.10. Pure-Python wheel; needs native Pango (+ GObject, Cairo not needed since v53). Sources: `weasyprint/__init__.py`, `weasyprint/document.py`, `weasyprint/text/ffi.py`, `weasyprint/text/fonts.py`.
+- **Import-time failure**: `import weasyprint` raises **`OSError: cannot load library 'libgobject-2.0-0' ...`** (cffi `dlopen`) after printing a "WeasyPrint could not import some external libraries" banner. Reproduced here (pango not installed). Catch `OSError` around the import to produce a friendly message. (`ImportError` is NOT what is raised.)
+- macOS: `brew install pango` (pulls glib, harfbuzz, fontconfig); on Apple Silicon may need `DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib` if python can't find it (the loader tries bare names like `libgobject-2.0-0`/`libgobject-2.0.dylib`). Ubuntu/Debian: `sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0` (official doc list; `libpangocairo` not needed); add `fonts-dejavu-core` / `fonts-liberation` for glyph coverage. Not runtime-tested here (pango absent) - **UNVERIFIED** package names beyond import error text.
+```python
+HTML(guess=None, filename=None, url=None, file_obj=None, string=None, encoding=None, base_url=None, url_fetcher=None, media_type='print')
+HTML.render(font_config=None, counter_style=None, color_profiles=None, **options) -> Document
+HTML.write_pdf(target=None, zoom=1, finisher=None, font_config=None, counter_style=None, color_profiles=None, **options) -> bytes | None
+Document.write_pdf(target=None, zoom=1, finisher=None, **options)
+from weasyprint import HTML, CSS
+from weasyprint.text.fonts import FontConfiguration       # NOT exported at top level in the stable API
+```
+Page count / geometry: `doc = HTML(string=html, base_url=str(dir)).render(font_config=fc)`; `len(doc.pages)`; `page.width`/`page.height` (CSS px, margin box; Letter = 816x1056). Box tree is only in the private `page._page_box` (`document.py` Page.__init__): children have `position_y`, `height`, `margin_height()`, `element_tag`; walk `.children` recursively to find the bottom-most content y (**private API, UNVERIFIED at runtime**). Safer for "does it fit on 1 page": `len(doc.pages) == 1`, or check page count after render.
+```python
+fc = FontConfiguration()
+css = CSS(string="@font-face{font-family:Inter;src:url(fonts/Inter.ttf)} @page{size:Letter;margin:0.5in}", font_config=fc)
+pdf: bytes = HTML(string=html, base_url="templates/").write_pdf(stylesheets=[css], font_config=fc)
+```
+Gotchas: `base_url` required to resolve relative CSS/fonts/images; `url_fetcher` is now a `URLFetcher` object (class in 70.x); `@page` sizes must be in CSS, there is no `format=` argument; PDF/A/UA via `pdf_variant=` option.
+
+---------------------------------------------------------------------------
+
+## 5. playwright (python) 1.66.1
+`from playwright.sync_api import sync_playwright` (sync) / `from playwright.async_api import async_playwright` (async). Do not use sync API inside a running asyncio loop (raises "Sync API inside the asyncio loop") - use async in anything under `asyncio.run` (browser-use, crawl4ai). Browsers: `playwright install chromium` (1.66.1 needs build 1260 - an old cache of 1228 does not work); or `launch(channel="chrome")` to use installed Chrome (verified works). Source: `playwright/sync_api/_generated.py`.
+```python
+Page.set_content(html, *, timeout=None, wait_until: 'commit'|'domcontentloaded'|'load'|'networkidle'=None)
+Page.pdf(*, format=None, width=None, height=None, margin: {'top','right','bottom','left'}=None, print_background=None, landscape=None,
+         prefer_css_page_size=None, scale=None, page_ranges=None, display_header_footer=None, header_template=None, footer_template=None,
+         outline=None, tagged=None, path=None) -> bytes        # Chromium only; headless only
+BrowserType.connect_over_cdp(endpoint_url, *, headers=None, slow_mo=None, timeout=None, is_local=None, no_defaults=None, artifacts_dir=None) -> Browser
+BrowserContext.add_init_script(script: str | None = None, *, path=None)   # also Page.add_init_script
+Page.set_input_files(selector, files, *, strict=None, timeout=None)       # also Locator.set_input_files(files)
+Page.get_by_label(text, *, exact=None) -> Locator
+Page.screenshot(*, full_page=None, path=None, type='png'|'jpeg'|'webp', quality=None, clip=None, mask=None, animations=None, scale=None, timeout=None) -> bytes
+```
+Verified end-to-end here: `launch(channel="chrome")` + `set_content` + `pdf(format="Letter", print_background=True, margin={"top":"0.5in",...})` returned a 1-page 612x792 PDF.
+```python
+with sync_playwright() as p:
+    b = p.chromium.connect_over_cdp("http://127.0.0.1:9222")      # attaches to existing Chrome
+    ctx = b.contexts[0]                                           # default context holds the user's pages
+    ctx.add_init_script("window.__landed = true;")                 # applies to NEW documents/navigations, not already-loaded pages
+    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    page.get_by_label("Resume").set_input_files("/abs/resume.pdf")
+    png = page.screenshot(full_page=True)
+    # do NOT b.close() on a CDP-attached browser unless you want to close the user's Chrome; just exit the context manager
+```
+Gotchas: `Page.pdf` needs print media; `prefer_css_page_size=True` honors `@page`; init scripts live only as long as the connection.
+
+---------------------------------------------------------------------------
+
+## 6. pypdf 7.4.1
+```python
+from pypdf import PdfReader
+r = PdfReader("a.pdf"); n = len(r.pages); pg = r.pages[0]
+pg.mediabox          # RectangleObject([0,0,612,792]); .width/.height floats (verified)
+pg.extract_text(*args, orientations=(0,90,180,270), space_width=None, visitor_operand_before=None, visitor_operand_after=None,
+                visitor_text=None, extraction_mode='plain'|'layout', **kwargs) -> str
+visitor_text(text, cm, tm, font_dict, font_size)     # called per text op; cm = CTM list[6], tm = text matrix list[6]
+```
+y-coordinates: for a PDF made by Chromium/Playwright the CTM flips y, so tm[5] alone is wrong. Verified: for "Hello Résumé" `cm=[0.75,0,0,-0.75,36,756]`, `tm=[1,0,0,-1,8,37]` => true y = `cm[3]*tm[5] + cm[1]*tm[4] + cm[5]` = 728.25 (origin bottom-left). Generic: `y = tm[4]*cm[1] + tm[5]*cm[3] + cm[5]`, `x = tm[4]*cm[0] + tm[5]*cm[2] + cm[4]`.
+```python
+ys=[]
+def v(text, cm, tm, fd, fs):
+    if text.strip(): ys.append((text.strip(), tm[4]*cm[0]+tm[5]*cm[2]+cm[4], tm[4]*cm[1]+tm[5]*cm[3]+cm[5], fs))
+pg.extract_text(visitor_text=v)
+```
+Source: `pypdf/_page.py`. (WeasyPrint output has a different CTM - compute with the same formula, never assume.)
+
+## 7. pypdfium2 5.15.2
+```python
+import pypdfium2 as pdfium
+pdf = pdfium.PdfDocument("a.pdf"); len(pdf); page = pdf[0]; page.get_size()  # (612.0, 792.0) points
+bitmap = page.render(scale=2)          # -> PdfBitmap (scale 1 = 72 dpi)
+bitmap.to_pil().save("p0.png")         # to_pil() REQUIRES Pillow; also bitmap.to_numpy() (needs numpy)
+```
+Verified: 1224x1584 image at scale=2. Pillow is a runtime dependency only for `to_pil()` (already installed via weasyprint/crawl4ai/browser-use). Requires-Python >=3.6, ships binaries (no system libs). Close with `pdf.close()` or context manager if handling many files.
+
+---------------------------------------------------------------------------
+
+## 8. openai 3.74.1  (**v3 - different HTTP stack and model lineup**)
+Requires-Python >=3.10. Deps: `anyio`, **`httpx2>=2.12`** (not httpx!), jiter, pydantic, sniffio, typing-extensions. `http_client=` must be an **`httpx2.Client`**; passing an `httpx.Client` will not be accepted (`openai/_httpx2.py::is_httpx2_sync_client`). Sources: `openai/_client.py`, `openai/resources/responses/`, `openai/types/responses/response_usage.py`, `openai/types/shared/chat_model.py`.
+
+```python
+from openai import OpenAI, AsyncOpenAI
+client = OpenAI(api_key=None|str|Callable, organization=None, project=None, base_url=None, timeout=NOT_GIVEN, max_retries=2,
+                default_headers=None, http_client: httpx2.Client|None=None, on_retry=None, on_call_finished=None, ...)
+```
+Defaults: `max_retries=2`, timeout `Timeout(connect=5.0, read=600, write=600, pool=600)`. Per-call: `client.with_options(timeout=30, max_retries=1).responses.create(...)` (verified), or `timeout=` kwarg on a call.
+
+(a) Structured output - Responses API is the primary (README uses `client.responses.create(model="gpt-6.2-sol", ...)`):
+```python
+from pydantic import BaseModel
+class Fit(BaseModel):
+    score: int
+    reasons: list[str]
+resp = client.responses.parse(model="gpt-6-luna", instructions="...", input="...", text_format=Fit, max_output_tokens=800)
+fit: Fit | None = resp.output_parsed        # ParsedResponse.output_parsed (parsed_response.py); resp.output_text = raw text
+```
+`responses.parse(*, text_format: type, input, instructions, model, max_output_tokens, temperature?, reasoning?, tools, ...)` (also accepts `parse_as`). Chat Completions is still present: `client.chat.completions.parse(model=..., messages=[...], response_format=Fit)` -> `completion.choices[0].message.parsed`; `completions.create(response_format={"type":"json_schema",...})` also works. **Reasoning-model param restrictions (e.g. `temperature` unsupported on gpt-6/gpt-5 family) are UNVERIFIED** - omit `temperature` unless needed.
+
+(b) Usage:
+- Responses: `resp.usage.input_tokens`, `.output_tokens`, `.total_tokens`, `.input_tokens_details.cached_tokens` (+ `.cache_write_tokens`), `.output_tokens_details.reasoning_tokens`. (`usage` can be None on failed/incomplete responses - guard.)
+- Chat: `completion.usage.prompt_tokens`, `.completion_tokens`, `.total_tokens`, `.prompt_tokens_details.cached_tokens`, `.completion_tokens_details.reasoning_tokens`.
+- Embeddings: `emb.usage.prompt_tokens`, `.total_tokens`.
+
+(c) Embeddings:
+```python
+e = client.embeddings.create(model="text-embedding-3-small", input=["a","b"], dimensions=None, encoding_format="float")
+vecs = [d.embedding for d in e.data]          # list[float], ordered by d.index
+```
+Literals: `text-embedding-ada-002 | text-embedding-3-small | text-embedding-3-large`.
+
+(e) Exceptions (`openai/_exceptions.py`; all importable from `openai`): `OpenAIError` > `APIError` > {`APIConnectionError` > `APITimeoutError`; `APIStatusError` (has `.status_code`, `.response`, `.request_id`) > `BadRequestError`, `AuthenticationError`, `PermissionDeniedError`, `NotFoundError`, `ConflictError`, `UnprocessableEntityError`, `RateLimitError`, `InternalServerError`}; also `LengthFinishReasonError`, `ContentFilterFinishReasonError` (raised by parse helpers), `APIResponseValidationError`. SDK already retries 408/409/429/5xx/connection errors `max_retries` times with backoff; wrap with tenacity only for extra policy, and do not retry `AuthenticationError`/`BadRequestError`.
+
+Model literals in `ChatModel` (3.74.1): `gpt-6-astra, gpt-6.2-astra, gpt-6.3-astra, gpt-6.1-sol, gpt-6.2-sol, gpt-6-sol, gpt-6.1-terra, gpt-6-luna, gpt-5.6-sol/terra/luna, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.4-nano, gpt-5.2, gpt-5.1, gpt-5, gpt-5-mini, gpt-5-nano, gpt-4.1, gpt-4.1-mini, gpt-4.1-nano, gpt-4o, gpt-4o-mini, o3, o4-mini, ...` (the `model` param is `str | ChatModel`, so any string is accepted). The tier names are astra (top) > sol > terra? > luna (small).
+
+Pricing, standard tier short-context (<=272K input), per 1M tokens - **verified on https://developers.openai.com/api/docs/pricing (fetched 2026-12-19)**:
+| model | input | cached input | output |
+|---|---|---|---|
+| gpt-6-luna | $0.10 | $0.01 | $0.50 |
+| gpt-6-sol | $2.00 | $0.20 | $10.00 |
+| gpt-6-astra | $10.00 | $1.00 | $50.00 |
+| gpt-5.4-mini | $0.75 | $0.075 | $4.50 |
+| gpt-5.4-nano | $0.20 | $0.02 | $1.25 |
+| text-embedding-3-small | $0.02 | - | - |
+| text-embedding-3-large | $0.13 | - | - |
+Long-context (>272K) doubles luna input to $0.20 / output $0.75. Batch is ~50% off (third-party sources; **unverified** on openai.com). gpt-5.6-luna ($0.20/$1.20) is third-party-reported only.
+Recommendation: `OPENAI_MODEL_CHEAP=gpt-6-luna`, `OPENAI_MODEL_MAIN=gpt-6-sol` (judgement-heavy tailoring), embeddings `text-embedding-3-small`. Whether luna is good enough for tailoring quality is **UNVERIFIED**.
+
+```python
+from openai import OpenAI, RateLimitError, APIStatusError
+client = OpenAI(timeout=60, max_retries=3)
+resp = client.responses.parse(model="gpt-6-luna", input="...", text_format=Fit)
+print(resp.usage.input_tokens, resp.usage.output_tokens)
+```
+
+---------------------------------------------------------------------------
+
+## 9. google-api-python-client 2.204.1 + google-auth-oauthlib 1.6.0
+```python
+from google_auth_oauthlib.flow import InstalledAppFlow          # google_auth_oauthlib/flow.py
+from google.oauth2.credentials import Credentials
+from google.auth.transport.requests import Request
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError                     # HttpError > Error > Exception; .resp.status, .error_details
+
+InstalledAppFlow.from_client_secrets_file(client_secrets_file, scopes, **kwargs)
+flow.run_local_server(host='localhost', bind_addr=None, port=8080, authorization_prompt_message=..., success_message=..., open_browser=True,
+                      redirect_uri_trailing_slash=True, timeout_seconds=None, token_audience=None, browser=None, **kwargs) -> Credentials
+Credentials.from_authorized_user_file(filename, scopes=None)     # attrs: valid, expired, refresh_token; methods: refresh(Request()), to_json()
+build(serviceName, version, http=None, ..., credentials=None, cache_discovery=True, num_retries=1, static_discovery=None, ...)
+```
+Note `run_local_server` default is **port=8080**; pass `port=0` for a random free port. Use "Desktop app" OAuth client type. To get a refresh token pass `access_type="offline", prompt="consent"` in `run_local_server(**kwargs)` (forwarded to `authorization_url`; verify first run yields `refresh_token`).
+```python
+SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+creds = None
+if TOKEN.exists(): creds = Credentials.from_authorized_user_file(str(TOKEN), SCOPES)
+if not creds or not creds.valid:
+    if creds and creds.expired and creds.refresh_token: creds.refresh(Request())
+    else: creds = InstalledAppFlow.from_client_secrets_file(str(CLIENT), SCOPES).run_local_server(port=0)
+    TOKEN.write_text(creds.to_json()); TOKEN.chmod(0o600)
+svc = build("gmail", "v1", credentials=creds, cache_discovery=False)
+resp = svc.users().messages().list(userId="me", q="newer_than:14d (from:greenhouse OR from:lever.co)", maxResults=100, pageToken=None).execute()
+ids = [m["id"] for m in resp.get("messages", [])]; nxt = resp.get("nextPageToken")
+msg = svc.users().messages().get(userId="me", id=ids[0], format="metadata", metadataHeaders=["From","Subject","Date"]).execute()
+```
+Verified against the bundled discovery doc: `messages.list` params = `userId, q, maxResults, pageToken, labelIds, includeSpamTrash`; response `{messages:[{id,threadId}], nextPageToken, resultSizeEstimate}` (key `messages` is absent when empty). `messages.get` params = `userId, id, format (minimal|full|raw|metadata; default full), metadataHeaders`. Message fields: `id, threadId, labelIds, snippet, internalDate (ms since epoch, as STRING), historyId, sizeEstimate, payload{partId, mimeType, filename, headers[{name,value}], body, parts[]}`. With `format="metadata"` you get `payload.headers` filtered to `metadataHeaders`, `snippet`, `internalDate`, no body. There is no `messages.batchGet` (use `svc.new_batch_http_request()` for batching; `num_retries` in `.execute(num_retries=3)`).
+Gmail search syntax: `newer_than:14d` (d/m/y), `after:2026/12/01`, `from:foo@example.com`, `subject:"application received"`, OR must be uppercase and grouped with parentheses `(from:a OR from:b)`, implicit AND by space, `-` negates, `{a b}` is OR-shorthand. Scope `gmail.readonly` is sufficient and needed (the restricted `gmail.metadata` scope does NOT support `q`). Refresh tokens of apps in "Testing" status expire after 7 days. `.execute()` raises `HttpError` (429/403 rateLimitExceeded -> back off).
+
+---------------------------------------------------------------------------
+
+## 10. tavily-python 0.8.5 and exa-py 2.31.0
+### Tavily (`tavily/tavily.py`, `tavily/errors.py`)
+```python
+from tavily import TavilyClient, AsyncTavilyClient
+c = TavilyClient(api_key="tvly-...")        # api_key=None + env TAVILY_API_KEY; keyless mode exists (search/extract only, rate-limited) -> raises MissingAPIKeyError for other calls
+r = c.search(query, search_depth=None('basic'|'advanced'|'fast'|'ultra-fast'), topic=None('general'|'news'|'finance'), time_range=None('day'|'week'|'month'|'year'),
+             start_date=None, end_date=None, days=None, max_age_hours=None, max_results=None, include_domains=None, exclude_domains=None,
+             include_answer=None, include_raw_content=None(False|'markdown'|'text'), include_images=None, timeout=60, country=None,
+             auto_parameters=None, include_favicon=None, include_usage=None, ..., **kwargs)
+```
+Returns a plain `dict` (docs: https://docs.tavily.com/documentation/api-reference/endpoint/search): top `query, answer, images, results, response_time, usage?, request_id?`; each result `title, url, content (snippet), score (float), raw_content (only with include_raw_content), favicon, id, published_date`. **`published_date` only appears if `include_published_date=True` (pass via kwargs) or `topic="news"`;** may be null; format like `"Tue, 11 Mar 2025 17:00:00 GMT"`. Errors: `tavily.errors.{UsageLimitExceededError, BadRequestError, ForbiddenError, InvalidAPIKeyError, TimeoutError, MissingAPIKeyError}` (note: `TimeoutError` shadows the builtin if star-imported). Also `.extract(urls)`, `.crawl`, `.map`, `.research` (key required).
+### Exa (`exa_py/api.py`)
+```python
+from exa_py import Exa
+ex = Exa(api_key=None|str|Callable, base_url=None, user_agent=None, timeout=600.0)    # env EXA_API_KEY if None
+resp = ex.search(query, *, contents=None|{"text":True|{...},"highlights":True,"summary":True}|False, num_results=None, include_domains=None, exclude_domains=None,
+                 start_published_date=None, end_published_date=None, start_crawl_date=None, end_crawl_date=None, include_text=None, exclude_text=None,
+                 type=None('auto'|'fast'|'deep-lite'|'deep'|'deep-reasoning'|'neural'|'instant'|'lite'), category=None('company'|'news'|'publication'|'personal site'|'financial report'|'people'),
+                 user_location=None, moderation=None, timeout=None, ...) -> SearchResponse[Result]
+ex.get_contents(urls, **kwargs); ex.search_and_contents(...)  # legacy wrapper kept
+```
+**`search()` now fetches contents itself** (v2 API: `contents=`); omitting it still returns `text` up to 10,000 chars by default; use `contents=False` for url/title only or `{"highlights": True}` for cheap snippets. `SearchResponse`: `results, resolved_search_type, auto_date, context, cost_dollars, search_time, request_id, warnings, ...`. `Result`: `url, id, title, score, published_date, author, image, favicon, text, summary, highlights, highlight_scores (legacy), subpages, extras, entities, crawl_date`. Dates `start_published_date="2026-12-01T00:00:00.000Z"` (ISO). Error classes in `exa_py/errors.py` (`ExaTimeoutError`; HTTP failures surface as `exa_py` HTTP errors / `requests` errors) - exact hierarchy **UNVERIFIED**. Search results are not run (no key).
+
+---------------------------------------------------------------------------
+
+## 11. pydantic-settings 2.16.4
+Requires-Python >=3.11. Verified by running:
+```python
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", env_prefix="LANDED_", extra="ignore")
+    openai_api_key: SecretStr                       # env LANDED_OPENAI_API_KEY (case-insensitive)
+    openai_model_cheap: str = "gpt-6-luna"
+    tavily_api_key: SecretStr | None = None
+s = Settings(); s.openai_api_key.get_secret_value()   # repr/str -> '**********'
+```
+Gotchas: with `env_prefix`, env vars need the prefix (use `Field(validation_alias="OPENAI_API_KEY")` / `AliasChoices` to read an un-prefixed name; without prefix, field `openai_api_key` reads `OPENAI_API_KEY`). `extra="ignore"` is needed because `.env` often contains unrelated keys (default `extra="forbid"` for dotenv files raises). Priority: init kwargs > env > .env > secrets dir > defaults. `env_file` path is relative to the CWD, not the module - pass an absolute path.
+
+## 12. typer 0.29.5 (+ rich 15.0.0)
+Requires-Python >=3.11. **Typer no longer depends on Click** (deps: pydantic>=2.5.3, shellingham, rich>=13.8, annotated-doc); it ships its own core. Validation messages now come from pydantic (e.g. "Input should be greater than or equal to 1"). `typer.Typer(rich_markup_mode=...)` default is **"rich"**; `pretty_exceptions_enable=True`, `add_completion=True` by default. `typer.testing.CliRunner(charset='utf-8', env=None)` - **no `mix_stderr`/`mix_stderr`-style args**. Verified by running:
+```python
+from typing import Annotated
+import typer
+from typer.testing import CliRunner
+app = typer.Typer(no_args_is_help=True)
+jobs = typer.Typer(help="Job commands")
+app.add_typer(jobs, name="jobs")
+@app.callback()
+def main(ctx: typer.Context,
+         json_out: Annotated[bool, typer.Option("--json", help="Machine-readable output")] = False,
+         verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False):
+    ctx.obj = {"json": json_out, "verbose": verbose}
+@jobs.command("list")
+def list_(ctx: typer.Context, limit: Annotated[int, typer.Option(min=1)] = 10):
+    typer.echo(f"{ctx.obj} {limit}")
+r = CliRunner().invoke(app, ["--json", "-v", "jobs", "list", "--limit", "3"])   # exit 0 -> {'json': True, 'verbose': True} 3
+```
+Global options go BEFORE the subcommand. Invalid value -> exit code 2 with a rich error box on stderr/stdout (`r.output`). Rich output wraps at terminal width; in tests set `env={"COLUMNS":"200","NO_COLOR":"1"}` (or `TERM=dumb`) to keep assertions stable. For JSON mode print with `typer.echo(json.dumps(...))` rather than rich (markup would mangle brackets).
+
+## 13. python-frontmatter 1.3.0
+```python
+import frontmatter
+frontmatter.loads(text, encoding="utf-8", handler=None, **defaults) -> Post
+frontmatter.dumps(post, handler=None, **kwargs) -> str      # kwargs are forwarded to handler.export -> yaml.dump
+post = frontmatter.Post("body text", zebra=1, apple="Résumé")   # metadata via kwargs; post.metadata (dict), post.content, post["key"]
+```
+Verified: **default `dumps` SORTS keys alphabetically** (yaml.dump default `sort_keys=True`), but `loads` preserves file order in `post.metadata`. Fix: `frontmatter.dumps(post, sort_keys=False)` - verified order preserved. `allow_unicode=True` and `default_flow_style=False` are already the defaults of `YAMLHandler.export` (`frontmatter/default_handlers.py`, uses `yaml.SafeDumper`), so non-ASCII stays literal. Custom handler works too: subclass `frontmatter.default_handlers.YAMLHandler`, override `export(self, metadata, **kw)`, pass `handler=MyHandler()`. Output format is `---\n<yaml>\n---\n\n<content>` (blank line after the closing fence). `frontmatter.dump(post, fd_or_path)` writes bytes if file opened 'wb'. Metadata values must be YAML-safe (dates become `datetime.date`; SafeDumper rejects arbitrary objects).
+
+## 14. openpyxl 3.1.5
+Verified by building and saving a workbook:
+```python
+from openpyxl import Workbook
+from openpyxl.formatting.rule import CellIsRule, FormulaRule, DataBarRule, ColorScaleRule
+from openpyxl.styles import PatternFill
+from openpyxl.chart import BarChart, Reference
+ws.freeze_panes = "A2";  ws.auto_filter.ref = ws.dimensions
+red = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
+ws.conditional_formatting.add("C2:C6", CellIsRule(operator="greaterThan", formula=["30"], fill=red))
+ws.conditional_formatting.add("A2:D6", FormulaRule(formula=['$B2="applied"'], fill=red))       # formula relative to top-left cell
+ws.conditional_formatting.add("C2:C6", DataBarRule(start_type="num", start_value=0, end_type="num", end_value=100, color="638EC6"))
+ws["D2"].hyperlink = "https://example.com"; ws["D2"].value = "open"; ws["D2"].style = "Hyperlink"   # or value '=HYPERLINK("url","text")'
+ch = BarChart(); ch.type = "col"; ch.add_data(Reference(ws, min_col=3, min_row=1, max_row=6), titles_from_data=True)
+ch.set_categories(Reference(ws, min_col=1, min_row=2, max_row=6)); ws.add_chart(ch, "F2")
+```
+Chart classes available in `openpyxl.chart`: Area, Bar (col/bar, stacked via `grouping="stacked"; overlap=100`), Bubble, Doughnut, Line, Pie, ProjectedPie, Radar, Scatter, Stock, Surface (+3D). **No FunnelChart** (not supported; emulate a funnel with a horizontal stacked BarChart). openpyxl never evaluates formulas (cached values empty until opened in Excel/LibreOffice). Rewriting an existing workbook with `load_workbook` drops charts/images it can't round-trip.
+
+## 15. pre-commit 4.7.0 + gitleaks v8.30.1
+Latest gitleaks release: **v8.30.1** (2026-03-21; verified via GitHub API). Hook definition (from the repo's `.pre-commit-hooks.yaml`): id `gitleaks`, `entry: gitleaks git --pre-commit --redact --staged --verbose`, `language: golang`, `pass_filenames: false`; alternatives `gitleaks-docker` (language docker_image) and `gitleaks-system` (needs a `gitleaks` binary on PATH).
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks           # or gitleaks-system if the binary is installed (faster, no Go build)
+```
+Note the repo is now `github.com/gitleaks/gitleaks` (older docs say `zricethezav/gitleaks`; go.mod module is still `github.com/zricethezav/gitleaks/v8`, go 1.24.11).
+Go bootstrap: **yes** - `pre_commit/languages/golang.py::get_default_version()` returns `'system'` only if `go` is on PATH, otherwise the default, which downloads a Go toolchain from `https://go.dev/dl/?mode=json` into pre-commit's cache and `go install`s from the repo (first run is slow and needs network; offline CI should use `gitleaks-system`).
+CLI (v8.x): **`gitleaks detect` / `gitleaks protect` are deprecated (still present as hidden aliases)**; use `gitleaks git [path]` (history; `--log-opts="--all"`, `--staged`, `--pre-commit`), `gitleaks dir <path>` (alias `files`/`directory`), `gitleaks stdin`. Flags: `--redact`, `-v`, `--report-path f.json`, `--report-format json|csv|sarif|junit`, `--baseline-path`, `-c config.toml`, `--exit-code` (default 1 on leaks). README (master) documents `gitleaks git -v`; deprecation of `detect` per README of recent v8 - **partially UNVERIFIED** (checked that README examples use `git`/`dir`).
+Release assets (v8.30.1): `gitleaks_8.30.1_linux_x64.tar.gz`, `gitleaks_8.30.1_darwin_arm64.tar.gz`, also `darwin_x64`, `linux_arm64`, `windows_x64.zip`, `gitleaks_8.30.1_checksums.txt`. Note `x64` (not amd64) and the version in the filename has no `v`.
+```bash
+curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz | tar -xz gitleaks
+./gitleaks git --redact -v --log-opts="--all"
+```
+
+## 16. tenacity 9.2.1
+```python
+from tenacity import (retry, stop_after_attempt, wait_exponential, retry_if_exception_type, before_sleep_log, RetryError)
+@retry(stop=stop_after_attempt(4), wait=wait_exponential(multiplier=1, min=1, max=30),     # wait_exponential(multiplier=1, max=big, exp_base=2, min=0)
+       retry=retry_if_exception_type((openai.RateLimitError, openai.APIConnectionError)),
+       reraise=True, before_sleep=before_sleep_log(logger, logging.WARNING))
+def call(...): ...
+```
+`reraise=True` re-raises the last original exception instead of `RetryError`. Works on async functions unchanged. Also `wait_random_exponential` for jitter, `retry_if_not_exception_type`, `retry_if_result`, `stop_after_delay`, `Retrying(...)` context-style. 9.2.1 installed and imported fine; behavior unchanged vs 8.x for these names.
+
+---------------------------------------------------------------------------
+
+## Unverified / not run
+- No live calls to jobboards, OpenAI, Gmail, Tavily, Exa, Browser Use cloud.
+- WeasyPrint render/page-box walking (pango not installed on this Mac; only the import-time OSError reproduced).
+- crawl4ai `arun` end to end (Chromium build 1260 not installed here).
+- browser-use `Browser(cdp_url)` against a real Chrome, Playwright + browser-use sharing one Chrome, init-script persistence, submit-blocking.
+- Exa error hierarchy; OpenAI parameter restrictions per gpt-6 model; gitleaks `detect` deprecation wording.

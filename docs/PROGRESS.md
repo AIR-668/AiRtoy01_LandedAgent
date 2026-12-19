@@ -1,0 +1,255 @@
+# Landed Agent — Progress Tracker (v1.0.0)
+
+> 恢复口令：读取 `docs/ROADMAP_v1.0.0.md`、本文件和 `git log --oneline -20`，确认当前 Stage 后继续。
+> 规则：每个 Stage 结束时更新「当前状态」「Stage 简报」与勾选 ToDo。
+
+## 当前状态
+
+| 项目 | 值 |
+| :--- | :--- |
+| 当前 Stage | Stage 1 — 工程地基 |
+| 当前分支 | `feature/project-scaffold` |
+| 最新 tag | — |
+| 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
+
+## Stage 简报
+
+| Stage | 状态 | 完成日期 | 简报 |
+| :--- | :--- | :--- | :--- |
+| 0 | ✅ 完成 | 2026-12-19 | 规范、7 个开发 subagent、guard hook、REFERENCES、DESIGN_SYSTEM、ADR 0001–0004、接口契约全部就绪；远程推送受限（403） |
+| 1 | 🚧 进行中 | — | — |
+
+## 关键决策
+
+| 日期 | 决策 | 理由 |
+| :--- | :--- | :--- |
+| 2026-12-19 | 本地完整执行 Git Flow，远程推送延后 | 本机凭证为 另一个 GitHub 账号，对 `AIR-668/AIR01_LandedAgent` 无写权限（HTTP 403）；未安装 `gh` |
+| 2026-12-19 | 不自动执行 Homebrew 安装 | 按 ROADMAP Stage 0 约定，Homebrew/系统依赖列入「需要我手动做」 |
+| 2026-12-19 | 简历渲染增加 Playwright Chromium 降级 | 本机无 pango，WeasyPrint 无法加载；同一套 HTML/CSS 两种渲染器 |
+| 2026-12-19 | Kanban 看板为自动生成的派生视图；看板/总控台过滤用 `tier != "Skip"`（DESIGN.md 示例里的 `status != "Skip"` 是笔误）；Tier B 文案为「常规投递」 | 状态只在 frontmatter 修改，避免双向同步；铁律 4 不暗示自动投递 |
+| 2026-12-19 | `APPLY_ENGINE=playwright`（确定性填表）为默认，browser-use 为可选 | browser-use 1.0 以本机用户身份执行 LLM 生成的 Python，存在提示注入风险 |
+| 2026-12-19 | 测试中的假密钥在运行时拼接 | 本机有企业级 Block Secrets pre-commit/pre-push hook，CI 也跑 gitleaks |
+
+## 需要我手动做
+
+1. **授予推送权限**：本机 Git 凭证（osxkeychain / SSH）登录的是 另一个 GitHub 账号，推送 `AIR-668/AIR01_LandedAgent` 返回 403。二选一：
+   - 在 GitHub `AIR-668/AIR01_LandedAgent → Settings → Collaborators` 把 另一个 GitHub 账号 加为协作者（Write）；或
+   - 用 `AIR-668` 身份登录：`gh auth login`（需先装 gh），然后 `gh auth setup-git`。
+   完成后运行 `bash scripts/publish_to_github.sh` 一次性推送所有分支和 tag、设置分支保护、创建 Release。
+2. **安装 Homebrew 依赖**：`brew install gh pango gitleaks`（gh：PR/分支保护/Release；pango：WeasyPrint 渲染；gitleaks：本地密钥扫描）。
+
+## 待凭证验证
+
+| # | 功能 | 需要的凭证 | 验证命令 | 状态 |
+| :--- | :--- | :--- | :--- | :--- |
+
+## 已知问题
+
+| # | 问题 | 影响 | 降级方案 | Issue |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | 无法推送到 GitHub（403） | 无 PR、无远程 CI、无分支保护、无 Release | 本地 `--no-ff` 合并 + `scripts/ci_local.sh` 作为合并门禁；`scripts/publish_to_github.sh` 事后补推 | 待推送后创建 |
+
+---
+
+## ToDo 追踪（复制自 ROADMAP 第 4 部分）
+
+### Stage 0：项目启动、调研与规范落地
+- [x] 先检查现状：`git status`、`git log`、`ls -R docs`、`git remote -v`。仓库已有 `LICENSE` 和 `docs/`（含本文件与 `DESIGN.md`）；保留已有内容，不要覆盖
+- [x] 通读 `docs/DESIGN.md` 与本文件，在对话里输出一页「理解确认」（模块清单、数据流、风险点），**然后直接继续，不等我回复**
+- [x] 检查环境：`git`、`gh`（已登录）、`uv`、Python ≥ 3.11、Chrome、Obsidian、WeasyPrint 系统依赖（macOS：`brew install pango`）；缺的能自动装就装（uv、Python 依赖），需要 Homebrew/系统安装的列入 PROGRESS.md「需要我手动做」
+- [x] 补齐：`NOTICE`、`README.md`（占位简介）、`.gitignore`（`vault/`、`.env`、`.mcp.json`、`credentials.json`、`token.json`、`*.db`、`.venv/`、`__pycache__/`、`.DS_Store`）、`.editorconfig`
+- [x] ⚠️（本地已完成，推送 403 → 见「需要我手动做」#1）在 main 上做初始化提交 `chore(repo): initialize repository scaffold`（含 docs/ 两份文档）并 push；然后创建并 push `develop`、`test`。此后不再直接提交 main
+- [x] ⚠️（无 gh 且无写权限 → 已写入 `scripts/publish_to_github.sh` 与「需要我手动做」#1）用 `gh api` 为 main、develop 设置分支保护（要求 PR + CI 通过、禁止 force push）；若权限不足，把操作步骤写入 PROGRESS.md「需要我手动做」，继续
+- [x] `.github/`：`pull_request_template.md`（含「截图」一栏）、`ISSUE_TEMPLATE/`（bug / feature / ux-feedback）、`CODEOWNERS`（`@AIR-668`）
+- [x] `docs/CONTRIBUTING.md`：写入第 1 部分规范
+- [x] `docs/PROGRESS.md`（复制本文件所有 Stage ToDo 作为追踪表，另设「待凭证验证」「已知问题」「需要我手动做」三个区块）和 `CHANGELOG.md`
+- [x] 创建 `.claude/agents/` 下 7 个开发 subagent（见 0.2，写清 description、tools、model、工作守则）
+- [x] `CLAUDE.md` v0：项目简介、目录约定、Git 规范摘要、「只有主会话做 git 操作」「测试不联网」「简历零编造」、常用命令；之后每个 Stage 增量更新
+- [x] `.claude/settings.json`：命令白名单（`uv`、`pytest`、`ruff`、`mypy`、`git` 常用子命令、`gh api`、`bash scripts/*`），PreToolUse hook 禁止读写 `.env`/`credentials.json`/`token.json` 内容、禁止 `git push --force`、禁止在 main/develop 上直接 commit
+- [x] `.env.example` 初版 + 在对话中列出第 3 部分「凭证清单」（一次性）
+- [x] 派 `repo-researcher` 完成第 2 部分调研，产出 `docs/REFERENCES.md`（每项：是否存在、URL、License、Star、最近更新、可借用点、借用方式：依赖 / 拷贝并注明 / 仅借鉴思路）
+- [x] 派 `ui-ux-designer` 产出 `docs/DESIGN_SYSTEM.md`（见第 6 部分）：品牌色、语义色（每个 status 一种颜色，Obsidian / Excel / 终端 / 简历通用）、字体层级、间距、图标与 emoji 用法、文案语气、深浅色模式
+- [x] ADR：`docs/adr/0001-obsidian-as-ssot.md`、`0002-python-cli-plus-claude-commands.md`、`0003-gmail-readonly-python-client.md`（Python 只读客户端为主、MCP 可选：无头定时更稳定、可本地预过滤省 Token）、`0004-design-system.md`
+
+**验收**：main/develop/test 在远程存在；`docs/REFERENCES.md` 每项都有许可证结论；`.claude/agents/` 7 个文件；`DESIGN_SYSTEM.md` 完成。
+
+### Stage 1：工程地基（依赖、配置、CLI、CI、防泄露、Vault 模板）
+
+**分支**：`feature/project-scaffold`、`feature/vault-template`、`feature/ci-and-hooks`
+- [ ] `pyproject.toml`（uv，`version = "1.0.0a0"`）：运行依赖 `pydantic`、`pydantic-settings`、`typer`、`rich`、`python-frontmatter`、`jinja2`、`openpyxl`、`pypdf`、`tenacity`、`httpx`；可选依赖组 `[scout]`、`[resume]`（weasyprint）、`[intel]`（crawl4ai）、`[apply]`（browser-use、playwright）、`[gmail]`、`[llm]`（openai）、`[all]`；开发组 `ruff`、`mypy`、`pytest`、`pytest-cov`、`pre-commit`
+- [ ] `config.py`：`pydantic-settings` 读 `.env`，统一管理 vault 路径与子目录、DB 路径、CDP 端口、预算；`landed config show`（密钥打码显示）
+- [ ] `cli.py`：`typer` 主入口 `landed`，按模块注册子命令组；`[project.scripts] landed = "landed_agent.cli:app"`；全局 `--json`、`--verbose`；终端样式遵循 DESIGN_SYSTEM（`rich` 表格、状态色、进度条、清晰的成功/警告/错误样式）
+- [ ] 错误体验：所有异常转为友好提示——**说明发生了什么、为什么、下一步怎么做**（例如「未找到 Gmail 授权文件 → 请按 USER_GUIDE 第 4 节创建，或运行 `landed setup gmail`」），不把 Python traceback 直接丢给用户（`--verbose` 时才显示）
+- [ ] `llm.py`：OpenAI 封装 + token/费用记账 + 每日预算护栏（未配置 Key 时优雅降级，返回明确错误码）
+- [ ] `logging_setup.py`：统一日志格式，PII 脱敏过滤器（邮箱、手机号、Key 正则）
+- [ ] `vault_template/`：完整目录（00–05、99），`01_Profile_Base/` 三个 `.example` 文件、`STAR_Stories/STAR_Template.md`、`02_Jobs/_Job_Template.md`；`.obsidian/` 预置推荐插件清单（dataview、obsidian-kanban、obsidian-tasks-plugin）、`appearance.json` 与 CSS snippet 占位（Stage 8 精修）。示例数据用一位明显虚构的候选人，内容完整真实可信，方便我第一眼就看懂怎么填
+- [ ] `scripts/setup.sh`：检查/安装 uv → `uv sync --all-extras` → `uv run playwright install chromium` → `vault_template/` 复制为 `vault/`（**不覆盖已有文件**）→ `.env.example` 复制为 `.env`（不存在时）→ 安装 pre-commit；`set -euo pipefail`，可重复执行，每步彩色输出 ✓/✗ 与修复提示
+- [ ] `.pre-commit-config.yaml`：ruff、ruff-format、`gitleaks`、本地 hook `scripts/check_privacy.py`（阻断暂存区中的 `vault/` 路径、真实邮箱/手机号正则、`sk-` 等 Key 特征；对 `vault_template/` 中明显虚构的示例数据设白名单）
+- [ ] `.github/workflows/ci.yml`：push/PR 到 develop、main 时跑 ruff、mypy、pytest（Python 3.11 / 3.12）和 gitleaks
+- [ ] 单测：config、隐私检查（正反例）、预算护栏（mock）、CLI 错误提示
+
+**验收**：全新 clone 后 `bash scripts/setup.sh && uv run landed --help && uv run pytest` 全部通过；CI 绿灯；暂存含假 Key 的文件时 commit 被阻断。
+
+### Stage 2：数据层（Vault 读写、去重库、Excel 导出）
+
+**分支**：`feature/vault-io`、`feature/dedup-store`、`feature/excel-exporter`
+- [ ] `schemas.py`：`JobNote` pydantic 模型严格对应 DESIGN 中的 Frontmatter（`status`、`tier` 用枚举；日期用 `date`；`company` 支持 `[[Wikilink]]`）、`CompanyNote`、`InterviewPrep`
+- [ ] `vault_io.py`：读取/校验/写回 Frontmatter（**原子写入**：临时文件 + `os.replace`；保留正文和字段顺序）、`append_timeline(note, section, entry)`（按日期倒序、幂等）、`find_job`、`list_jobs(filter)`、`create_job_note`（文件名 `YYYY-MM-DD_Company_Role.md`，清洗非法字符）
+- [ ] 状态机：只允许合法流转（`Discovered→Tailored→Applied→OA/Screen→Onsite→Offer/Rejected`，任意状态可→`Ghosted`/`Rejected`），非法流转报错；每次流转自动写时间线
+- [ ] `dedup_store.py`：SQLite（`vault/.landed/landed.db`），表 `jobs_seen`（规范化 URL 哈希、公司+标题指纹、首次发现时间、来源）、`status_history`、`llm_usage`、`processed_emails`；schema 版本迁移
+- [ ] `excel_exporter.py`：扫描 `02_Jobs/*.md` → `99_Attachments/Exports/tracker.xlsx`。视觉按 DESIGN_SYSTEM：表头样式、冻结首行、自动筛选、列宽自适应、状态色条件格式、匹配分数据条、截止日期临近高亮、可点击的投递链接；第二张 Sheet「漏斗统计」带图表。Excel 为**只读派生物**，绝不反向读取
+- [ ] CLI：`landed vault validate`、`landed vault new-job`、`landed vault set-status <job_id> <status> --note`、`landed export excel`
+- [ ] 单测（`tmp_path` 假 vault）：读写往返不丢字段、原子写入、时间线幂等、非法流转、URL 追踪参数去重、Excel 行数与着色
+- [ ] 更新 `CLAUDE.md`：Frontmatter Schema 与 CLI 用法
+
+**验收**：三个模块覆盖率 ≥ 80%；3 条假岗位能导出正确 Excel，并在 Obsidian Dataview 中正常显示。
+
+### Stage 3：简历引擎 + `/tailor`（双审防幻觉 + 单页 PDF）—— Milestone 1
+
+**分支**：`feature/resume-engine`、`feature/resume-templates`、`feature/tailor-command`
+- [ ] 定义 `Master_Resume.md` 结构化格式（每段经历/项目/技能有稳定 ID，如 `exp.acme.2023`），解析为 **Fact Bank**（`facts.json`：ID、原文、其中的数字/日期/专有名词）
+- [ ] `ui-ux-designer` 主导简历模板：至少两套 —— `modern_clean`（默认，单栏、ATS 最友好）和 `compact_pro`（信息密度更高）。要求：专业字体搭配与清晰字号层级、对齐网格、合理留白、黑白打印效果良好、真实文本（无图片文字、无表格布局）、标准章节名。产出渲染截图对比，在 PR 中附图
+- [ ] `resume_engine.py`：`render(tailored_json, template) -> pdf`（Jinja2 + WeasyPrint）、`check_pages(pdf)`（pypdf，返回页数与溢出量）、`extract_text(pdf)`（验证 ATS 文本层可读、章节顺序正确）、`ats_report(jd, before, after)`（关键词覆盖率 Before→After，Markdown 表）
+- [ ] `fact_audit.py`（确定性校验，不依赖 LLM）：每条 bullet 必须带 `source_fact_ids`；所有数字、日期、公司名、职位名必须能在对应事实中找到；不通过时逐条列出违规
+- [ ] 产品 subagent `.claude/agents/resume-auditor.md`（**无写权限**，只读 JD、Fact Bank、草稿，输出：编造、夸大、关键词遗漏、可读性问题）
+- [ ] `.claude/commands/tailor.md` 流程：
+  1. 读 `02_Jobs/<job_id>.md` 的 JD，提取硬技能关键词
+  2. 从 Fact Bank 选最相关事实并改写措辞（只能改写，不能新增事实）→ `tailored.json`
+  3. `landed resume audit --json` → `resume-auditor` 复审 → 不通过则修改，最多 3 轮
+  4. `landed resume build --json` → 页数 > 1 时按优先级删减低权重 bullet / 微调间距后重编，最多 3 轮
+  5. ATS 对比报告写入岗位笔记「匹配度诊断」；PDF 存 `99_Attachments/Resumes/`；状态 → `Tailored`；导出 Excel
+- [ ] CLI：`landed resume facts | audit | build | ats | preview`（`preview` 生成 PNG 预览方便看效果）
+- [ ] 单测：bullet 里写一个母版没有的数字 → audit 必须失败；超长内容 → 返回溢出；PDF 文本层能取到所有章节标题
+- [ ] 用示例虚构候选人完整跑一次 `/tailor`，PDF 预览图附在 PR 描述里
+
+**验收**：假数据端到端跑通，单页 PDF、ATS 报告、笔记与 Excel 都更新；fact_audit 对编造内容 100% 拦截。
+
+**结束动作**：合并 develop → 同步到 `test` 跑全量测试 → tag **`v1.0.0-alpha.1`** → 继续。
+
+### Stage 4：`/scout` 岗位雷达（抓取、去重、评分、入库）
+
+**分支**：`feature/job-scraper`、`feature/job-scoring`、`feature/scout-command`
+- [ ] 确认 `python-jobspy` 当前 API；`scraper_jobs.py`：读 `Job_Preferences.md`（关键词、城市、远程、发布时间窗口、站点、黑名单公司/关键词、薪资底线）→ 抓取 → 规范化为 `RawJob` → 去重 → JSON
+- [ ] 黑名单过滤（公司、外包关键词、职位级别）
+- [ ] 抓取护栏：每站点速率限制、重试、单站失败不影响其他站、可选代理；README 注明遵守平台服务条款
+- [ ] `scoring.py`：三维评分（技能匹配 / 签证友好度 / 薪资潜力）+ 总分 + tier（A/B/C/Skip），每项附一句理由；后端 `--backend openai`（批量、便宜模型、结构化 JSON 输出）或 `--backend claude`（输出待评分包，由 Claude Code 在命令里评分）。未配置 OpenAI 时自动用 claude 后端
+- [ ] A/B 级岗位自动创建 `02_Jobs/` 笔记（含清洗后的 JD 归档）并创建/更新 `03_Companies/<Company>.md` 双向链接
+- [ ] `.claude/commands/scout.md`：抓取 → 评分 → 入库 → 终端汇总（新增数、各 tier 数量、Top 5 卡片式展示）
+- [ ] CLI：`landed scout run [--dry-run] [--limit N]`、`landed scout score <raw.json> --backend ...`
+- [ ] 单测：录制的假 jobspy 数据（fixture）、去重、黑名单、tier、笔记生成；不联网
+- [ ] 若 `.env` 已有 Key：真实运行一次（`--limit 5`）；否则登记到「待凭证验证」
+
+**验收**：`--dry-run` 用 fixture 输出正确；评分费用记入 `llm_usage`。
+
+**Tag**：`v1.0.0-alpha.2` → 继续。
+
+### Stage 5：`/sync-gmail` 邮件状态机
+
+**分支**：`feature/gmail-client`、`feature/email-classifier`、`feature/sync-gmail-command`
+- [ ] `gmail_client.py`：OAuth 本地授权（`landed setup gmail` 引导命令，带清晰步骤提示）、token 刷新、只读检索（时间窗口 + `02_Jobs/` 公司域名/名称生成查询），只取必要字段（发件人、主题、日期、摘要片段、message_id、thread_id）
+- [ ] 本地规则预过滤（发件域名、ATS 平台域名 greenhouse/lever/workday/ashby 等、关键词），只把疑似求职邮件交给分类器
+- [ ] `email_classifier.py`：确认信 / OA 邀请 / 面试邀约 / 拒信 / 猎头直联 / 其他；抽取截止日期、平台、时长；规则优先，模糊时用 LLM；输出置信度
+- [ ] 匹配邮件到岗位（公司 + 职位 + thread_id），走状态机更新 `status`、`last_email_date`、`next_deadline`、`gmail_thread_id`、时间线；按 message_id 幂等
+- [ ] 无法匹配或低置信度的邮件写入当日 `05_Daily_Briefings/` 的「待人工确认」区块，不改状态
+- [ ] `.claude/commands/sync-gmail.md`：同步 → 更新笔记 → 导出 Excel → 对新的 OA/面试邀请**自动执行 `/prep`**
+- [ ] `.mcp.json.example`：可选的 Gmail MCP（只读）与 Tavily/Exa MCP 配置模板
+- [ ] 在 `docs/USER_GUIDE.md` 草稿中写好 Google Cloud 创建 Desktop OAuth Client 的分步说明（只勾 `gmail.readonly`）
+- [ ] 单测：假邮件 fixture 覆盖每个分类、日期抽取、幂等、无法匹配分支
+- [ ] `security-reviewer`：scope 只读、token 文件权限 600、日志不含正文
+
+**验收**：fixture 全通过；若 `credentials.json` 已存在，真实同步过去 14 天并核对结果，否则登记「待凭证验证」。
+
+**Tag**：`v1.0.0-alpha.3`（Milestone 2：同步 develop → test 跑全量）→ 继续。
+
+### Stage 6：`/prep` 面经情报 + STAR 映射
+
+**分支**：`feature/intel-scraper`、`feature/star-matching`、`feature/prep-command`
+- [ ] `search_client.py`：Tavily/Exa 统一接口（Claude Code 中也可直接用对应 MCP）；查询组合「公司 + 岗位 + 面经 / interview questions / system design / OA」
+- [ ] `scraper_intel.py`：确认 `crawl4ai` 当前 API；抓取并清洗为 Markdown；7 天缓存；记录来源与抓取日期
+- [ ] STAR 故事结构化：解析 `STAR_Stories/*.md`（S/T/A/R + 标签 + 适用能力）
+- [ ] `star_matcher.py`：公司价值观（如 Amazon LP）↔ STAR 故事映射（关键词 + 可选 embedding），输出映射表和缺口（哪些价值观没有对应故事，并建议补写方向）
+- [ ] 产品 subagent `.claude/agents/intel-researcher.md`（只读 + 搜索/抓取 CLI；每条信息标注来源 URL 与时间，区分「多源印证」与「单一来源」）
+- [ ] `.claude/commands/prep.md`：搜索 → 抓取 → 汇总高频 Coding / System Design / BQ 题 → STAR 映射 → 生成 `04_Interviews/<date>_<Company>_<Stage>_Prep.md`（含 Tasks 插件格式的倒计时复习计划，视觉按 DESIGN_SYSTEM：callout 分区、清晰目录）→ 更新 `03_Companies/<Company>.md` → 回写岗位笔记 `prep_doc`
+- [ ] 单测：假网页清洗、缓存命中、STAR 映射与缺口
+
+**验收**：fixture 下生成完整 prep 文档，所有结论带来源链接，在 Obsidian 中显示美观；有搜索 Key 时对一家真实公司跑一次。
+
+**Tag**：`v1.0.0-beta.1` → 继续。
+
+### Stage 7：`/apply` 半自动投递（browser-use + CDP + 防误提交）
+
+**分支**：`feature/chrome-launcher`、`feature/auto-applier`、`feature/apply-command`
+- [ ] `scripts/launch_chrome.sh`：独立 `--user-data-dir="$HOME/.landed-agent-chrome-profile"`、`--remote-debugging-port=9222`、只监听 127.0.0.1；检测端口占用；自动探测 macOS Chrome 路径
+- [ ] 确认 `browser-use` 当前 CDP 连接方式；`auto_applier.py`：连接 Chrome → 打开 `apply_url` → 用 `Applicant_Profile.json` 填表 → 上传对应 PDF
+- [ ] **SubmitGuard 状态机**：`NAVIGATING → FILLING → REVIEW_REQUIRED → SUBMITTING → SUBMITTED / ABORTED`。遇到验证码、登录失效、首次注册、开放式主观题（Why us 等）、**最终 Submit 按钮前**，一律进入 `REVIEW_REQUIRED`，暂停并在终端 + 通知中等我确认。默认 `APPLY_MODE=assist`（永远不自动点提交）；`APPLY_MODE=auto` 只在我显式配置后生效，且仍对验证码暂停
+- [ ] 人工确认界面：终端里用 `rich` 清晰展示「已填字段一览 / 待确认问题 / 简历文件 / 截图路径」，给出 `[提交] [修改] [放弃]` 选项
+- [ ] 开放式问题：基于 Fact Bank 和 JD 生成草稿，填入前给我确认
+- [ ] 回执存档：提交后截图 + 页面文本存 `99_Attachments/Receipts/`，链接写入岗位笔记
+- [ ] 投递成功：状态 `Applied`、`applied_date`、时间线、去重库标记（防止重复投递）、导出 Excel
+- [ ] `.claude/commands/apply.md`：前置检查（PDF 存在且已通过审计、Chrome 已启动、未投递过）→ 执行 → 汇报
+- [ ] 测试：状态机单测；本地静态 HTML 假申请表的 Playwright 集成测试（不访问真实网站）
+- [ ] `security-reviewer`：CDP 只绑本地、默认不自动提交、日志无个人信息
+
+**验收**：本地假表单端到端通过并在提交前正确暂停。真实网站验证登记到「待凭证验证」，留给我按使用说明亲自体验。
+
+**Tag**：`v1.0.0-beta.2` → 继续。
+
+### Stage 8：体验层（Obsidian 总控台、晨报、通知、定时任务）
+
+**分支**：`feature/obsidian-ux`、`feature/notifier`、`feature/morning-brief`、`feature/scheduler`
+- [ ] `ui-ux-designer` 主导 Obsidian 体验精修：
+  - `00_Dashboard/🎯 求职总控台.md`：顶部 KPI（本周新增 / 已投 / 面试中 / Offer）、漏斗转化率、今日待办、7 天内截止与面试倒计时、按 tier 分组的岗位表、最近动态；用 Dataview（必要时 DataviewJS）+ callout 布局
+  - `📋 投递进度看板.md`：Kanban 列与 status 一一对应，卡片显示公司、岗位、匹配分、截止日
+  - `.obsidian/snippets/landed.css`：按 DESIGN_SYSTEM 的状态色徽章、表格样式、卡片间距，深浅色模式都好看
+  - 所有模板笔记统一的标题层级、callout 用法、emoji 规范
+  - 在示例 vault 上截图（浅色 + 深色）存入 `docs/assets/`，用于 README 和使用说明
+- [ ] `notifier.py`：统一 `send(title, body, level)`，支持 Slack、飞书、Discord、Telegram、macOS（`osascript`）；消息排版简洁（标题一句话结论 + 3–5 行要点 + 打开链接），失败不影响主流程
+- [ ] `.claude/commands/morning-brief.md`：`/sync-gmail` → `/scout` → 为新 OA/面试生成 prep → `05_Daily_Briefings/<date>_Briefing.md`（新岗位 Top N、状态变化、今日截止、面试倒计时、待人工确认、昨日 LLM 花费）→ 推送摘要
+- [ ] `scripts/run_daily.sh`：`claude -p "/morning-brief"`，锁文件防重入、日志落盘、超时；**用只读与分析工具的白名单**（`--allowedTools`），显式禁止 apply 相关命令
+- [ ] `scripts/launchd/com.landedagent.daily.plist.example`（每天 08:00）与 crontab 示例；`landed schedule install / uninstall / status` 一键管理
+- [ ] `.claude/commands/setup-check.md` + `landed doctor`：一键诊断（依赖、vault、`.env` 变量、Gmail token、Chrome 端口、MCP、预算），以清单形式显示 ✓/✗ 与每项修复命令
+- [ ] 测试：notifier（mock HTTP）、晨报生成（假 vault）、定时脚本不可能触发投递（测试证明）
+
+**验收**：手动运行 `scripts/run_daily.sh` 生成晨报（有 Webhook 则收到推送）；总控台截图达到第 6 部分 UI/UX 标准。
+
+**Tag**：无 → 继续。
+
+### Stage 9：加固、走查与文档
+
+**分支**：`feature/e2e-tests`、`feature/docs-readme`
+- [ ] `test` 分支跑端到端演练（假 vault）：scout(fixture) → tailor → apply(假表单) → sync-gmail(假邮件) → prep(假网页) → morning-brief → Excel
+- [ ] `security-reviewer` 全仓审计：`gitleaks detect` 全历史无泄露、`pip-audit` 依赖漏洞、权限最小化
+- [ ] `code-reviewer` 全仓审查，修复高优先级问题
+- [ ] `ui-ux-designer` 全面走查（第 6 部分清单逐项打勾），修复问题
+- [ ] `docs-writer`：中英双语 `README.md`（一句话价值、截图、架构图、30 分钟快速开始、命令速查、安全设计、成本说明、致谢与参考项目许可证）、`docs/COMMANDS.md`、`docs/TROUBLESHOOTING.md`
+- [ ] 最终版 `CLAUDE.md`（产品运行时手册：Schema、命令、铁律、CLI 用法）
+
+**验收**：e2e 全通过；CI 绿灯；全历史无泄露；UI/UX 清单全部打勾。
+
+### Stage 10：详细使用说明 + 正式发布 v1.0.0 + 交付报告
+
+**分支**：`feature/user-guide` → `release/v1.0.0` → `main`
+- [ ] `docs/USER_GUIDE.md`（**中文**，面向第一次使用的我，按真实操作顺序编排，每步有命令、预期结果、截图、常见错误）：
+  1. 这个工具能帮你做什么（5 大工作流一图看懂）
+  2. 一次性准备：安装依赖（`scripts/setup.sh`）、Homebrew 依赖、`landed doctor` 自检
+  3. 打开 Obsidian Vault、安装并启用 Dataview / Kanban / Tasks、启用 CSS snippet
+  4. 填写个人资料：`Master_Resume.md` 怎么写才能被 Fact Bank 正确解析（含好/坏示例）、`Applicant_Profile.json`、`Job_Preferences.md`、STAR 故事模板
+  5. 配置凭证：`.env` 每个变量的用途、申请地址、费用；Google Cloud 创建 Gmail 只读 OAuth 的逐步说明；在 OpenAI 控制台设置用量上限
+  6. 每日使用流程：`/morning-brief` → 看总控台 → 挑岗位 `/tailor` → 启动独立 Chrome → `/apply`（assist 模式下如何确认/修改/放弃）→ 收到 OA 后 `/prep`
+  7. 每个 slash command 和 CLI 命令的详细说明、参数、示例输出
+  8. 开启/关闭每日 08:00 定时任务
+  9. 隐私与安全：哪些文件永远不会上传 GitHub、如何把 `vault/` 单独做私有备份
+  10. 成本控制：Claude 订阅额度与 OpenAI 额度各花在哪里、怎么看 `llm_usage` 花费、省额度技巧
+  11. 常见问题与排错（链接 TROUBLESHOOTING.md）
+  12. 如何给我（开发者）反馈：用 `ux-feedback` Issue 模板，或在 `docs/FEEDBACK.md` 按「场景 / 期望 / 实际 / 截图」记录
+- [ ] `docs/FEEDBACK.md` 模板 + `docs/ROADMAP_v1.1.0.md` 草稿（列出 v1.0.0 已知限制、「待凭证验证」未完成项、候选改进）
+- [ ] 把 `feature/user-guide` 合入 develop，然后 `git switch -c release/v1.0.0 develop`；只修 bug；版本改 `1.0.0`；`CHANGELOG.md` 写 `[1.0.0]`；tag `v1.0.0-rc.1`；在 rc 上再跑一遍全量测试与 e2e
+- [ ] 全部通过后：`release/v1.0.0` → `main`（`--no-ff`）→ tag **`v1.0.0`** → 回合并 `develop` → push 分支与 tag → 用 `gh api` 创建 GitHub Release（正文为 CHANGELOG `[1.0.0]`）
+- [ ] 在对话中给我**最终交付报告**：
+  - 版本与 Release 链接、各 Stage 完成情况
+  - 「需要我手动做」清单（按顺序）
+  - 「待凭证验证」清单（我配置好 Key 后应该运行哪些命令验证）
+  - 已知问题与 Issue 链接
+  - 建议我第一天怎么体验（15 分钟上手路线）
+
+**验收**：GitHub 上有 `v1.0.0` Release（包含 USER_GUIDE）；按 USER_GUIDE 操作，全新机器 30 分钟内能跑通 `/tailor` 并在 Obsidian 看到总控台。

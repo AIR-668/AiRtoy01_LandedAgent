@@ -1,0 +1,38 @@
+name: 🐞 Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ Do **not** paste résumé content, email bodies, phone numbers or API keys. Redact first.
+  - type: input
+    id: command
+    attributes:
+      label: Command or slash command
+      placeholder: "landed resume build --job northwind-swe-20261218"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Paste the terminal output (re-run with `--verbose` if needed).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`landed doctor --json` output"
+      render: json
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "landed --version"
