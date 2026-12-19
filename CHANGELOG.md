@@ -55,6 +55,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   user's notes, ticks and own sections and backs up an edited doc; `landed intel search | fetch`,
   `landed prep star | build | run`, `/prep` and the read-only `intel-researcher`; example
   Tailspin Payments company note and prep doc.
+- Assisted applications (`/apply`, assist mode): applicant profile, the isolated job-search Chrome
+  on 127.0.0.1 (`landed chrome status | launch`, `scripts/launch_chrome.sh` refuses everyday
+  browser profiles), preflight checks (tailored résumé that passes the fact audit, profile,
+  Chrome, earlier attempts), a deterministic Playwright form filler that leaves ambiguous or
+  personal questions to the human, a full review packet, and `landed apply preflight | start |
+  abort | submit | resolve`.
 
 ### Security
 - Guard hook blocks remote branch deletion, mirror/prune pushes, mutating GitHub API calls,
@@ -87,6 +93,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Guard hook: file tools never write the application state, the intel cache or the databases;
   secret files are refused in any letter case; every path key of a tool call is checked;
   `apply resolve` always asks, with its own wording.
+- Applying: the final Submit needs a fresh review, a single-use nonce that expires after 30 minutes
+  and the user's permission prompt; CAPTCHA, login, open questions and unknown required fields
+  always pause; headless runs and the example profile can never submit; an interrupted or
+  unconfirmed submit stays `SUBMITTED_UNCONFIRMED` until the user says what happened
+  (`apply resolve`), and a damaged session file fails closed the same way; signals are held
+  while the submit is recorded; browser-use is disabled in v1.0; `APPLY_MODE` is read only from
+  the env file; `resume` / `scout score --out` and file tools cannot write into the application
+  state, the submit receipts or the intel cache, and only a receipt `/apply` wrote counts as proof.
 
 ### Fixed
 - Headless allow-list used `Write(path)`, which Claude Code never matches; now `Edit(path)`.

@@ -531,6 +531,10 @@ def test_apply_resolve_asks_with_its_own_wording(
         "vault/.landed/Apply/acme-x-20261219/session.json",  # case-insensitive file system
         "vault/.landed/prep/../apply/x/session.json",
         "vault/.landed/apply",
+        "vault/99_Attachments/Receipts/acme-x-20261219/receipt.png",
+        "vault/99_Attachments/Receipts/acme-x-20261219/receipt.txt",
+        "vault/99_attachments/RECEIPTS/acme-x-20261219/receipt.png",
+        "vault/99_Attachments/Resumes/../Receipts/x/receipt.png",
     ],
 )
 def test_file_tools_never_write_the_application_state(repo: Path, tool: str, target: str) -> None:
@@ -538,6 +542,15 @@ def test_file_tools_never_write_the_application_state(repo: Path, tool: str, tar
     result = run_guard(tool, {key: str(repo / target)}, cwd=repo)
     assert result.returncode == 2, (tool, target)
     assert "apply resolve" in result.stderr
+
+
+def test_reading_a_receipt_and_writing_beside_it_is_fine(repo: Path) -> None:
+    receipt = repo / "vault/99_Attachments/Receipts/acme-x-20261219/receipt.png"
+    assert run_guard("Read", {"file_path": str(receipt)}, cwd=repo).returncode == 0
+    resume = repo / "vault/99_Attachments/Resumes/acme-x-20261219.pdf"
+    assert run_guard("Write", {"file_path": str(resume)}, cwd=repo).returncode == 0
+    look_alike = repo / "vault/99_Attachments/Receipts_old/x.png"
+    assert run_guard("Write", {"file_path": str(look_alike)}, cwd=repo).returncode == 0
 
 
 @pytest.mark.parametrize(

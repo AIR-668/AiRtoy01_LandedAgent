@@ -196,10 +196,14 @@ def is_master_resume(path: str) -> bool:
     return os.path.basename(path.replace("\\", "/")).lower() == MASTER_RESUME
 
 
-APPLY_STATE_RE = re.compile(r"(?:^|/)\.landed/apply(?:/|$)", re.IGNORECASE)
+# The submit receipts count as proof that an application went out, so they are guarded too.
+APPLY_STATE_RE = re.compile(
+    r"(?:^|/)\.landed/apply(?:/|$)|(?:^|/)99_Attachments/Receipts(?:/|$)", re.IGNORECASE
+)
 APPLY_STATE_MESSAGE = (
-    "vault/.landed/apply/ holds the application sessions and submit nonces (iron rule 4): only "
-    "the landed CLI writes there. Use `landed apply abort` / `apply resolve` instead."
+    "vault/.landed/apply/ (application sessions, submit nonces) and vault/99_Attachments/Receipts/ "
+    "(submit receipts) are written only by the landed CLI (iron rule 4). Use `landed apply abort` "
+    "/ `apply resolve` instead."
 )
 
 

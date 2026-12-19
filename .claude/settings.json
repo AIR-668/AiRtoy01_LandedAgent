@@ -53,8 +53,7 @@
       "Bash(gh issue:*)",
       "Bash(bash scripts/ci_local.sh:*)",
       "Bash(bash scripts/ci_worktree.sh:*)",
-      "Bash(bash scripts/setup.sh:*)",
-      "Bash(bash scripts/launch_chrome.sh:*)"
+      "Bash(bash scripts/setup.sh:*)"
     ],
     "ask": [
       "Bash(uv run landed --json apply submit:*)",

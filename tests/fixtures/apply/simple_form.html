@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Quick apply (fictional)</title></head>
+<body>
+<!-- Fictional one-page form: every field can be answered from the applicant profile. -->
+<h1>Quick apply: Platform Engineer at Contoso Robotics (fictional)</h1>
+<form id="quick" action="https://apply.example.test/submit" method="post" enctype="multipart/form-data">
+  <div><label for="fn">First Name *</label><input id="fn" name="first_name" required></div>
+  <div><label for="ln">Last Name *</label><input id="ln" name="last_name" required></div>
+  <div><label for="em">Email *</label><input id="em" type="email" name="email" required></div>
+  <div><label for="cv">Resume *</label><input id="cv" type="file" name="resume" required></div>
+  <button type="submit" id="send">Submit application</button>
+</form>
+</body>
+</html>

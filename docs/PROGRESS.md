@@ -7,9 +7,9 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 7 / 8 并行（审查修复中）；Stage 6 已合入 develop |
-| 当前分支 | `develop`；待建 `feature/apply-command`、`feature/ops-layer`、`feature/morning-brief` |
-| 最新 tag | `v1.0.0-beta.1`（本地，Stage 6） |
+| 当前 Stage | Stage 8（8A、8B 已通过审查，待合并）；Stage 6、7 已合入 develop |
+| 当前分支 | `develop`；`feature/ops-layer`、`feature/morning-brief` 待合并 |
+| 最新 tag | `v1.0.0-beta.2`（本地，Stage 7） |
 | 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
 
 ## Stage 简报
@@ -23,6 +23,7 @@
 | 4 | ✅ 完成 | 2026-12-19 | `Job_Preferences.md` 校验、jobspy 抓取（每站限速/重试/熔断、单站失败不影响其他站）、黑名单/职级/薪资过滤、去重、三维评分 + tier（OpenAI 批量或 Claude 评分包）、签证硬性否决、A/B 自动建笔记 + 公司笔记；JD 归档防 DataviewJS/Templater 注入；**真实运行**：LinkedIn 5 个岗位、OpenAI 评分 $0.0018、2 篇 B 级笔记 |
 | 5 | ✅ 完成 | 2026-12-19 | 只读 Gmail（仅 `gmail.readonly`，只调 messages.list/get，token 600）、本地规则 + 分类器（模型判断不能单独改状态）、强证据匹配（线程 / 公司域名 / 招聘系统 + 公司全称 + 岗位）才改状态，其余进晨报「待人工确认」并在之后重新核对；防 Dataview 注入；`landed setup gmail` 引导授权；安全审查发现的「只凭公司名就改错岗位」已修复。真实同步待 `credentials.json` |
 | 6 | ✅ 完成 | 2026-12-19 | 面经情报：Tavily / Exa 统一检索（结果的 SHA-256 记在 SQLite，只有 CLI 自己写的结果才能拿去抓取）、crawl4ai 抓取（遵守 robots.txt、7 天缓存、清洗网页并标记可疑指令）、STAR 只从你 vault 里的故事挑选并列出缺口、备战手册（时间与倒计时、今天要做、优先准备、带来源和强 / 中 / 弱标注的情报、Tasks 复习计划，重建时保留你的笔记和勾选）；`landed intel …` / `landed prep …`、`/prep` + 只读 `intel-researcher`；安全审查 6 轮的问题全部修复（含用大小写不同的 vault 路径绕过录制页限制）。真实检索待搜索 Key |
+| 7 | ✅ 完成 | 2026-12-19 | 半自动投递（默认 assist 模式；auto 只能在你自己的 `.env` 里打开，仍会对验证码、登录和开放题暂停）：专用 Chrome 只监听 127.0.0.1、拒绝日常浏览器配置；投递前检查（简历已过审计、个人资料、Chrome、是否投过）；Playwright 确定性填表，个人或含糊的问题一律留给你；完整核对清单和截图路径；最终提交要你在对话里说「提交」并在权限弹窗里批准，口令一次性、30 分钟过期；提交被打断或没确认时保持「提交未确认」，直到你用 `apply resolve` 说明结果，状态文件损坏也按这个处理；browser-use 在 v1.0 关闭（它会在你电脑上执行 AI 生成的代码）；代码 / 安全 / UI 审查 4 轮全部修复；本地假表单用无头 Chromium 端到端通过。真实网站待你亲自体验 |
 
 ## 关键决策
 
@@ -240,17 +241,17 @@
 
 ### Stage 7：`/apply` 半自动投递（browser-use + CDP + 防误提交）
 
-**分支**：`feature/chrome-launcher`、`feature/auto-applier`、`feature/apply-command`
-- [ ] `scripts/launch_chrome.sh`：独立 `--user-data-dir="$HOME/.landed-agent-chrome-profile"`、`--remote-debugging-port=9222`、只监听 127.0.0.1；检测端口占用；自动探测 macOS Chrome 路径
-- [ ] 确认 `browser-use` 当前 CDP 连接方式；`auto_applier.py`：连接 Chrome → 打开 `apply_url` → 用 `Applicant_Profile.json` 填表 → 上传对应 PDF
-- [ ] **SubmitGuard 状态机**：`NAVIGATING → FILLING → REVIEW_REQUIRED → SUBMITTING → SUBMITTED / ABORTED`。遇到验证码、登录失效、首次注册、开放式主观题（Why us 等）、**最终 Submit 按钮前**，一律进入 `REVIEW_REQUIRED`，暂停并在终端 + 通知中等我确认。默认 `APPLY_MODE=assist`（永远不自动点提交）；`APPLY_MODE=auto` 只在我显式配置后生效，且仍对验证码暂停
-- [ ] 人工确认界面：终端里用 `rich` 清晰展示「已填字段一览 / 待确认问题 / 简历文件 / 截图路径」，给出 `[提交] [修改] [放弃]` 选项
-- [ ] 开放式问题：基于 Fact Bank 和 JD 生成草稿，填入前给我确认
-- [ ] 回执存档：提交后截图 + 页面文本存 `99_Attachments/Receipts/`，链接写入岗位笔记
-- [ ] 投递成功：状态 `Applied`、`applied_date`、时间线、去重库标记（防止重复投递）、导出 Excel
-- [ ] `.claude/commands/apply.md`：前置检查（PDF 存在且已通过审计、Chrome 已启动、未投递过）→ 执行 → 汇报
-- [ ] 测试：状态机单测；本地静态 HTML 假申请表的 Playwright 集成测试（不访问真实网站）
-- [ ] `security-reviewer`：CDP 只绑本地、默认不自动提交、日志无个人信息
+**分支**：`feature/chrome-launcher`、`feature/auto-applier`、`feature/apply-command`（实际合并为一个分支 `feature/apply-command`：三部分共用 submit_guard 和 CLI）
+- [x] `scripts/launch_chrome.sh`：独立 `--user-data-dir="$HOME/.landed-agent-chrome-profile"`、`--remote-debugging-port=9222`、只监听 127.0.0.1；检测端口占用；自动探测 macOS Chrome 路径
+- [x] 确认 `browser-use` 当前 CDP 连接方式（已核实，但 v1.0 关闭 browser-use，只用 Playwright 通过 CDP 连接，见「关键决策」）；`auto_applier.py`：连接 Chrome → 打开 `apply_url` → 用 `Applicant_Profile.json` 填表 → 上传对应 PDF
+- [x] **SubmitGuard 状态机**：`NAVIGATING → FILLING → REVIEW_REQUIRED → SUBMITTING → SUBMITTED / ABORTED`。遇到验证码、登录失效、首次注册、开放式主观题（Why us 等）、**最终 Submit 按钮前**，一律进入 `REVIEW_REQUIRED`，暂停并在终端 + 通知中等我确认（实际：终端和对话里暂停；/apply 只在你在场时运行，所以不发通知）。默认 `APPLY_MODE=assist`（永远不自动点提交）；`APPLY_MODE=auto` 只在我显式配置后生效，且仍对验证码暂停
+- [x] 人工确认界面：终端里用 `rich` 清晰展示「已填字段一览 / 待确认问题 / 简历文件 / 截图路径」，给出 `[提交] [修改] [放弃]` 选项（实际：你在对话里回复「提交」/ 修改答案后重新 `apply start` / `apply abort`，提交还要过权限弹窗）
+- [x] 开放式问题：基于 Fact Bank 和 JD 生成草稿，填入前给我确认
+- [x] 回执存档：提交后截图 + 页面文本存 `99_Attachments/Receipts/`，链接写入岗位笔记
+- [x] 投递成功：状态 `Applied`、`applied_date`、时间线、去重库标记（防止重复投递）、导出 Excel
+- [x] `.claude/commands/apply.md`：前置检查（PDF 存在且已通过审计、Chrome 已启动、未投递过）→ 执行 → 汇报
+- [x] 测试：状态机单测；本地静态 HTML 假申请表的 Playwright 集成测试（不访问真实网站）
+- [x] `security-reviewer`：CDP 只绑本地、默认不自动提交、日志无个人信息
 
 **验收**：本地假表单端到端通过并在提交前正确暂停。真实网站验证登记到「待凭证验证」，留给我按使用说明亲自体验。
 
