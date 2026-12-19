@@ -153,6 +153,8 @@ HEADLESS_ALLOWED = [
     "uv run landed --json scout run --limit 20",
     'uv run landed --json brief run --skip-gmail --note "a; b | c"',
     "uv run landed --json export excel",
+    "uv run landed --json scout ingest --packet vault/.landed/scout/packet-20261219.json",
+    'uv run landed --json brief run --note "why? [x] {y} ~z"',
 ]
 HEADLESS_BLOCKED = [
     "uv run landed --json apply start tailspin-x",
@@ -176,6 +178,11 @@ HEADLESS_BLOCKED = [
     "git status",
     "gh api repos/o/r",
     "curl https://example.com",
+    # globs, braces and ~ outside quotes are expanded by the shell (.en? -> .env)
+    "uv run landed --json scout ingest --packet .en?",
+    "uv run landed --json scout ingest --packet vault/.landed/scout/*.json",
+    "uv run landed --json scout ingest --packet {.env,x}",
+    "uv run landed --json scout ingest --packet ~/x.json",
 ]
 
 
@@ -235,7 +242,14 @@ def test_headless_fails_closed_on_unparsable_input(repo: Path) -> None:
 def test_headless_writes_stay_inside_vault(repo: Path) -> None:
     inside = repo / "vault" / ".landed" / "packet.json"
     assert run_guard("Write", {"file_path": str(inside)}, cwd=repo, headless=True).returncode == 0
-    for outside in (repo / "scripts" / "x.sh", repo / "vault_evil" / "x", Path("/tmp/x")):
+    for outside in (
+        repo / "scripts" / "x.sh",
+        repo / "vault_evil" / "x",
+        Path("/tmp/x"),
+        repo / "vault" / ".obsidian" / "plugins" / "x" / "main.js",
+        repo / "vault" / "00_Dashboard" / "x.md",
+        repo / "vault" / ".landed_evil" / "x",
+    ):
         result = run_guard("Write", {"file_path": str(outside)}, cwd=repo, headless=True)
         assert result.returncode == 2, outside
     assert (
@@ -246,6 +260,24 @@ def test_headless_writes_stay_inside_vault(repo: Path) -> None:
     assert (
         run_guard("Write", {"file_path": str(repo / "scripts" / "x.sh")}, cwd=repo).returncode == 0
     )
+
+
+def test_headless_reads_stay_inside_vault_and_commands(repo: Path) -> None:
+    for inside in ("vault/02_Jobs/a.md", "vault/.landed/x.json", ".claude/commands/scout.md"):
+        result = run_guard("Read", {"file_path": str(repo / inside)}, cwd=repo, headless=True)
+        assert result.returncode == 0, inside
+    for outside in (".git/config", ".claude/settings.local.json", "logs/daily/x.log", "landed.db"):
+        result = run_guard("Read", {"file_path": str(repo / outside)}, cwd=repo, headless=True)
+        assert result.returncode == 2, outside
+        assert run_guard("Read", {"file_path": str(repo / outside)}, cwd=repo).returncode == 0
+    for tool in ("Grep", "Glob"):
+        assert (
+            run_guard(tool, {"path": str(repo / "vault")}, cwd=repo, headless=True).returncode == 0
+        )
+        assert run_guard(tool, {"pattern": "x"}, cwd=repo, headless=True).returncode == 2
+        assert (
+            run_guard(tool, {"path": str(repo / ".git")}, cwd=repo, headless=True).returncode == 2
+        )
 
 
 MASTER = "vault/01_Profile_Base/Master_Resume.md"
@@ -281,6 +313,11 @@ def test_master_resume_cannot_be_edited_by_file_tools(repo: Path, tool: str) -> 
     ],
 )
 def test_master_resume_cannot_be_written_from_bash(repo: Path, command: str) -> None:
+    assert run_guard("Bash", {"command": command}, cwd=repo).returncode == 2
+
+
+def test_a_hash_inside_a_word_does_not_hide_a_master_write(repo: Path) -> None:
+    command = "echo x#1; cp /tmp/f vault/01_Profile_Base/Master_Resume.md"
     assert run_guard("Bash", {"command": command}, cwd=repo).returncode == 2
 
 
@@ -393,6 +430,19 @@ APPLY_SUBMITS = [
     "uv run landed --json apply sub''mit x",
     "python -c 'import landed_agent.auto_applier as a; a.submit_''application(1)'",
     "uv run landed --json 'apply",
+    # bash and shlex disagree about the quoting: a word still holds `landed` and a separator
+    "uv run landed --json vault show x#1; uv run landed --json $'\\x61pply' submit x",
+    "uv run landed --json vault show $'\\'' ; uv run landed --json $'\\x61pply' submit x ; "
+    "uv run landed --json vault show \\'",
+    "uv run landed --json vault list <<E\n'\nE\n"
+    "uv run landed --json ${Z:-app}ly submit x <<E\n'\nE",
+    'uv run landed --json vault show "$(echo "\'")" ; uv run landed --json ${Z:-app}ly submit x ; '
+    'uv run landed --json vault show "$(echo "\'")"',
+    "uv run landed --json a\\\npply submit x",
+    "uv run landed --json appl[y] submit x",
+    'uv run landed --json $"apply" submit x',
+    "uv run LANDED --json app''ly submit x",
+    "echo x | xargs uv run landed --json $'\\x61pply' submit",
 ]
 NOT_APPLY_SUBMITS = [
     "uv run landed --json apply start acme-x",
@@ -412,6 +462,14 @@ NOT_APPLY_SUBMITS = [
     "uv run landed --json vault list 2>/dev/null",
     'uv run landed --json vault show x > "$S/o.json"',
     "uv run pytest -q -k submit tests/test_cli.py",
+    'uv run landed --json resume build "$D" --job "$J"',
+    '"$R"/.venv/bin/landed --json vault list',
+    'for j in a b; do uv run landed --json vault show "$j"; done',
+    "uv run landed --json vault list 2>&1 | tail -5",
+    # `landed` as a search term is not a call
+    "grep -rn landed src/",
+    "rg -l landed tests/ docs/",
+    "which landed",
 ]
 
 
@@ -485,7 +543,16 @@ def test_project_settings_always_ask_before_apply_submit() -> None:
     assert "Bash(uv run landed --json apply submit:*)" in ask_rules
     assert "Bash(uv run landed apply submit:*)" in ask_rules
     allow_rules = settings["permissions"]["allow"]
-    assert not any("apply" in rule for rule in allow_rules)
+    apply_rules = sorted(rule for rule in allow_rules if "apply" in rule)
+    assert apply_rules == [
+        "Bash(uv run landed --json apply abort:*)",
+        "Bash(uv run landed --json apply preflight:*)",
+        "Bash(uv run landed --json apply start:*)",
+    ]
+    # landed is allowed group by group, so a sub-command the shell builds matches no rule
+    assert "Bash(uv run landed:*)" not in allow_rules
+    assert not any(rule.startswith("Bash(uv run landed --json apply:") for rule in allow_rules)
+    assert "Bash(uv run landed --json intel:*)" not in allow_rules  # free-URL fetch prompts
     # no blanket uv/uvx or scripts/* rule: publish_to_github.sh pushes and must prompt
     assert not {"Bash(uv:*)", "Bash(uvx:*)", "Bash(bash scripts/*)", "Bash(./scripts/*)"} & set(
         allow_rules

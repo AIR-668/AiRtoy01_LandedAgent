@@ -106,7 +106,7 @@ APPLY_SUBMIT_CODE_RE = re.compile(r"\bsubmit_application\b")  # code reaching th
 # `landed` / `landed_agent[.cli]` as a word, also at the end of a path (.venv/bin/landed), but not
 # a directory (src/landed_agent/…, /tmp/landed-wt), and `apply` as a word (not cli_apply.py,
 # apply.md, feature/apply-command).
-LANDED_WORD_RE = re.compile(r"(?<![\w-])landed(?:_agent)?(?![\w/-])")
+LANDED_WORD_RE = re.compile(r"(?<![\w-])landed(?:_agent)?(?![\w/-])", re.IGNORECASE)
 APPLY_WORD_RE = re.compile(r"(?<![\w./-])apply(?![\w./-])")
 SAFE_APPLY_SUBCOMMANDS = {"preflight", "start", "abort"}
 FILE_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -114,12 +114,17 @@ QUOTE_CHARS_RE = re.compile(r"[\"'\\]")  # the shell drops these when it joins a
 LANDED_MODULES = {"landed_agent", "landed_agent.cli", "landed_agent.__main__"}
 # A landed sub-command group the shell cannot change: plain lowercase words (vault, apply, …).
 STATIC_GROUP_RE = re.compile(r"[a-z][a-z-]*")
+# Programs that run another program from their arguments (`uv run landed`, `xargs landed`).
+RUNNERS = WRAPPERS | {"uv", "uvx", "xargs", "timeout", "caffeinate", "find", "watch", "parallel"}
+SEPARATOR_IN_WORD_RE = re.compile(r"[\s;&|()<>]")
 APPLY_SUBMIT_MESSAGE = (
     "This submits a real job application (iron rule 4). Approve only if you, the user, said "
     "「提交」 for exactly this job after reviewing the filled form."
 )
 # Inside double quotes bash still expands $(…), `…` and ${…}; headless commands never need them.
 HEADLESS_RAW_META_RE = re.compile(r"[$`\\\n\r]")
+# Outside quotes the shell expands globs, braces and ~ (`--packet .en?` would become .env).
+HEADLESS_GLOB_RE = re.compile(r"[*?\[\]{}~]")
 
 
 def is_secret_path(path: str) -> bool:
@@ -234,6 +239,7 @@ def check_bash_master(command: str) -> None:
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        lexer.commenters = ""  # bash keeps `x#1` as one word; shlex would drop the rest
         tokens = list(lexer)
     except ValueError:  # unbalanced quotes: fall back to a plain split
         tokens = command.split()
@@ -260,6 +266,7 @@ def check_bash_headless(command: str) -> None:
     if (
         HEADLESS_RAW_META_RE.search(command)
         or SHELL_META_RE.search(unquoted)
+        or HEADLESS_GLOB_RE.search(unquoted)
         or not HEADLESS_ALLOWED_RE.match(command)
         or tokens is None
     ):
@@ -320,21 +327,52 @@ def _is_safe_apply_step(command: str) -> bool:
     )
 
 
+def _landed_calls(simple: "list[str]") -> "list[int]":
+    """Indexes of ``landed`` / ``-m landed_agent`` where one simple command actually runs it.
+
+    Only the program itself (after ``VAR=value`` prefixes) or the argument of a runner such as
+    ``uv run``, ``xargs`` or ``env`` counts, so ``grep -rn landed src/`` is not a call.
+    """
+    i = 0
+    while i < len(simple) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", simple[i]):
+        i += 1
+    if i >= len(simple):
+        return []
+    program = os.path.basename(simple[i]).lower()
+    if program == "landed":
+        return [i]
+    runner = program in RUNNERS or program.startswith("python")
+    if not runner:
+        return []
+    calls = []
+    for j in range(i + 1, len(simple)):
+        word = simple[j]
+        module = simple[j - 1] == "-m" and word.lower() in LANDED_MODULES
+        if module or (program in RUNNERS and os.path.basename(word).lower() == "landed"):
+            calls.append(j)
+    return calls
+
+
 def _landed_groups(command: str) -> "list[str] | None":
     """The sub-command group of every ``landed`` call, as the shell would see it.
 
-    ``landed`` (any path) or ``python -m landed_agent[.cli]``; landed's global options are all
-    flags, so the group is the first argument that does not start with ``-``. Quotes and
-    backslashes are resolved the way bash does (``app''ly`` -> ``apply``); a group built from
-    ``$``, backticks, globs or braces stays as written. ``None`` when the command cannot be split.
+    landed's global options are all flags, so the group is the first argument that does not
+    start with ``-``. Quotes and backslashes are resolved the way bash does (``app''ly`` ->
+    ``apply``); a group built from ``$``, backticks, globs or braces stays as written.
+    ``None`` when the command cannot be split, or when a single word still holds ``landed``
+    next to a space or a separator: then this lexer and bash disagree about the quoting
+    (``$'\\''``, a quote inside a heredoc or inside ``$(…)``) and nothing can be trusted.
     """
     try:
         # a newline ends a command like ';'
         text = command.replace("\r", "\n").replace("\n", " ; ")
         lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        lexer.commenters = ""  # bash keeps `x#1` as one word; shlex would drop the rest
         tokens = list(lexer)
     except ValueError:
+        return None
+    if any(LANDED_WORD_RE.search(t) and SEPARATOR_IN_WORD_RE.search(t) for t in tokens):
         return None
     groups: "list[str]" = []
     simple: "list[str]" = []
@@ -350,11 +388,9 @@ def _landed_groups(command: str) -> "list[str] | None":
         if not punctuation:
             simple.append(token)
             continue
-        for i, word in enumerate(simple):
-            module = i > 0 and simple[i - 1] == "-m" and word in LANDED_MODULES
-            if os.path.basename(word) == "landed" or module:
-                rest = [arg for arg in simple[i + 1 :] if not arg.startswith("-")]
-                groups.append(rest[0] if rest else "")
+        for i in _landed_calls(simple):
+            rest = [arg for arg in simple[i + 1 :] if not arg.startswith("-")]
+            groups.append(rest[0] if rest else "")
         simple = []
     return groups
 
@@ -455,11 +491,41 @@ def check_bash_apply(command: str) -> None:
         ask(APPLY_SUBMIT_MESSAGE)
 
 
-def check_headless_write(path: str, cwd: str) -> None:
-    vault = os.path.realpath(os.path.join(cwd, "vault"))
+def _inside(path: str, cwd: str, *roots: str) -> bool:
     target = os.path.realpath(os.path.join(cwd, path))
-    if target != vault and not target.startswith(vault + os.sep):
-        deny("headless runs may only write inside vault/: " + path)
+    for root in roots:
+        base = os.path.realpath(os.path.join(cwd, root))
+        if target == base or target.startswith(base + os.sep):
+            return True
+    return False
+
+
+def check_headless_write(path: str, cwd: str) -> None:
+    """Unattended runs write only Landed's own working files (same as headless.settings.json)."""
+    if not path or not _inside(path, cwd, os.path.join("vault", ".landed")):
+        deny("headless runs may only write inside vault/.landed/: " + (path or "(no path)"))
+
+
+def check_headless_read(path: str, cwd: str) -> None:
+    """In dontAsk mode reads inside the project always run, so the guard confines them.
+
+    ``.git/config``, logs, the databases and local settings stay out of an unattended run.
+    """
+    if not path or not _inside(path, cwd, "vault", os.path.join(".claude", "commands")):
+        deny("headless runs may only read vault/ and .claude/commands/: " + (path or "(no path)"))
+
+
+def check_file_tool(tool: str, tool_input: "dict[str, object]", cwd: str) -> None:
+    path = _text(tool_input.get("file_path")) or _text(tool_input.get("notebook_path"))
+    if path and is_secret_path(path):
+        deny("access to secret files is not allowed: " + os.path.basename(path))
+    if path and tool != "Read" and is_master_resume(path) and not master_edit_allowed():
+        deny(MASTER_MESSAGE)
+    if headless():
+        if tool == "Read":
+            check_headless_read(path, cwd)
+        else:
+            check_headless_write(path, cwd)
 
 
 def _text(value: object) -> str:
@@ -499,17 +565,13 @@ def check_payload(payload: "dict[str, object]") -> None:
             deny("the hook input could not be parsed.")
 
     if tool in FILE_TOOLS:
-        path = _text(tool_input.get("file_path")) or _text(tool_input.get("notebook_path"))
-        if path and is_secret_path(path):
-            deny("access to secret files is not allowed: " + os.path.basename(path))
-        if path and tool != "Read" and is_master_resume(path) and not master_edit_allowed():
-            deny(MASTER_MESSAGE)
-        if path and tool != "Read" and headless():
-            check_headless_write(path, cwd)
+        check_file_tool(tool, tool_input, cwd)
     elif tool in {"Grep", "Glob"}:
         path = _text(tool_input.get("path"))
         if path and is_secret_path(path):
             deny("searching inside secret files is not allowed: " + os.path.basename(path))
+        if headless():
+            check_headless_read(path, cwd)
     elif tool == "Bash":
         check_bash(_text(tool_input.get("command")), cwd)
     elif headless() and tool in {"WebFetch", "WebSearch"}:
