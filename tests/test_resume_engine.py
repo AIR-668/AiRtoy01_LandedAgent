@@ -146,3 +146,30 @@ def test_pick_renderer_explains_missing_backends(monkeypatch: pytest.MonkeyPatch
         engine._pick_renderer("auto")
     assert "playwright install chromium" in none.value.fix
     assert engine.available_renderers() == []
+
+
+def test_weasyprint_probe_keeps_stdout_clean(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A missing-pango banner printed on import must not corrupt ``--json`` output."""
+    import builtins
+    import sys
+
+    real_import = builtins.__import__
+
+    def noisy_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "weasyprint":
+            print("WeasyPrint could not import some external libraries.")
+            raise OSError("cannot load library 'libpango'")
+        return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.delitem(sys.modules, "weasyprint", raising=False)
+    monkeypatch.setattr(builtins, "__import__", noisy_import)
+    engine._weasyprint_ok.cache_clear()
+    try:
+        assert engine._weasyprint_ok() is False
+    finally:
+        engine._weasyprint_ok.cache_clear()
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err == ""

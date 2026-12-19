@@ -8,7 +8,9 @@ WeasyPrint's system libraries (pango) are missing → page check / text-layer ch
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
+import io
 import json
 import logging
 import math
@@ -104,8 +106,12 @@ class FitResult(BaseModel):
 
 @functools.cache
 def _weasyprint_ok() -> bool:
+    # WeasyPrint prints an installation banner to stdout when pango is missing; swallow it so
+    # ``--json`` output stays parseable.
+    sink = io.StringIO()
     try:
-        import weasyprint  # noqa: F401, PLC0415 - optional, needs system pango
+        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            import weasyprint  # noqa: F401, PLC0415 - optional, needs system pango
     except (ImportError, OSError) as exc:
         logger.debug("WeasyPrint unavailable: %s", type(exc).__name__)
         return False
