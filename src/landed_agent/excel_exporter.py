@@ -280,7 +280,8 @@ def _add_conditional_formats(ws: Worksheet, last: int) -> None:
     )
 
     s, f = status_col, _COL["next_deadline"]
-    live = f'${s}2<>"Offer",${s}2<>"Rejected",${s}2<>"Ghosted",ISNUMBER(${f}2)'
+    # Every job but Rejected / Ghosted: an Offer's reply deadline is as urgent as any other.
+    live = f'${s}2<>"Rejected",${s}2<>"Ghosted",ISNUMBER(${f}2)'
     urgency = (
         (f"AND({live},${f}2<TODAY())", "error"),
         (f"AND({live},${f}2>=TODAY(),${f}2-TODAY()<=3)", "warning"),

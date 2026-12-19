@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shutil
 from datetime import date
 from pathlib import Path
@@ -59,6 +60,31 @@ def test_status_and_tier_conditional_formats_use_design_tokens(vault: VaultPaths
     assert any(r.type == "dataBar" for r in rules["D2:D7"])
     assert len(rules["F2:F7"]) == 3 and all("TODAY()" in r.formula[0] for r in rules["F2:F7"])
     assert {r.formula[0] for r in rules["C2:C7"]} == {'"A"', '"B"', '"C"', '"Skip"'}
+
+
+def test_offer_reply_deadline_is_highlighted_like_any_deadline(vault: VaultPaths) -> None:
+    """An Offer row with a deadline in 2 days falls under the 3-day (warning) rule; only
+    Rejected / Ghosted rows are left out of the deadline highlight."""
+    note = next(vault.jobs.glob("*Globex*.md"))
+    text = note.read_text(encoding="utf-8")
+    for key, value in (
+        ("status", "Offer"),
+        ("next_deadline", "2026-12-21"),
+        ("next_deadline_label", '"Offer 答复截止"'),
+    ):
+        text = re.sub(rf"^{key}:.*$", f"{key}: {value}", text, count=1, flags=re.MULTILINE)
+    note.write_text(text, encoding="utf-8")
+    ws = load_workbook(export_tracker(vault, today=date(2026, 12, 19)).path)["岗位总表"]
+    row = next(r for r in range(2, 8) if ws.cell(row=r, column=5).value == "Offer")
+    assert ws.cell(row=row, column=6).value.date() == date(2026, 12, 21)
+    rules = {
+        str(rng.sqref): list(rule_list)
+        for rng, rule_list in ws.conditional_formatting._cf_rules.items()
+    }
+    warning = next(r for r in rules["F2:F7"] if "<=3)" in r.formula[0])
+    assert '<>"Offer"' not in warning.formula[0]
+    assert '$E2<>"Rejected"' in warning.formula[0] and '$E2<>"Ghosted"' in warning.formula[0]
+    assert warning.dxf.fill.fgColor.rgb.endswith(ui.LEVEL_TOKENS["warning"].light_bg[1:])
 
 
 def test_links_and_labels(vault: VaultPaths) -> None:

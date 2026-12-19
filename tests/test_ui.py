@@ -51,7 +51,9 @@ def test_token_values_follow_design_system() -> None:
     assert ui.TIER_TOKENS["Skip"].excel_fill is None
     assert ui.TIER_TOKENS["Skip"].emoji == "⏭️"  # VS16 kept (DESIGN_SYSTEM §6.2)
     assert ui.LEVEL_TOKENS["warning"].emoji == "⚠️"
-    assert ui.STATUS_TOKENS["Offer"].full_label == "🛬 已获 Offer Offer"
+    # The English is not repeated when the Chinese label already holds it.
+    assert ui.STATUS_TOKENS["Offer"].full_label == "🛬 已获 Offer"
+    assert ui.STATUS_TOKENS["Applied"].full_label == "📤 已投递 Applied"
     assert ui.TIER_TOKENS["A"].full_label == "🥇 必投精改 A"
     with pytest.raises(FrozenInstanceError):
         oa.key = "x"  # type: ignore[misc]

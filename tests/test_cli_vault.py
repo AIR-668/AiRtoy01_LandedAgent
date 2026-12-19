@@ -14,9 +14,10 @@ import pytest
 import typer
 from typer.testing import CliRunner, Result
 
-from landed_agent import cli_vault, db, vault_io
+from landed_agent import board, cli_vault, db, vault_io
 from landed_agent.cli import LandedGroup, main
 from landed_agent.config import VaultPaths, get_settings, reset_settings_cache
+from landed_agent.errors import VaultError
 from landed_agent.vault_io import load_job, timeline_entries
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "vault_template"
@@ -450,6 +451,9 @@ def test_set_status_json(vault: VaultPaths, store: type[FakeStore]) -> None:
         "applied_date": "2026-12-12",
         "timeline_entry": "- **2026-12-20**：状态 OA → Screen",
         "path": f"vault/02_Jobs/{TAILSPIN_FILE}",
+        "board_refreshed": True,
+        "board_warning": None,
+        "board_backup_path": None,
     }
 
 
@@ -520,3 +524,133 @@ def test_set_status_history_time_follows_date(
     assert run("vault", "set-status", TAILSPIN_ID, "Screen", "--date", "2026-12-20").exit_code == 0
     assert run("vault", "set-status", TAILSPIN_ID, "Onsite").exit_code == 0
     assert store.times == [datetime(2026, 12, 20, 12, 0, tzinfo=get_settings().tz), None]
+
+
+# ── board ──────────────────────────────────────────────────────────────────────────────────
+
+BOARD_FILE = "00_Dashboard/📋 投递进度看板.md"
+
+
+def test_board_human_and_json(vault: VaultPaths) -> None:
+    path = vault.root / BOARD_FILE
+    path.write_text("stale\n", encoding="utf-8")
+    result = run("vault", "board", columns=80)
+    assert result.exit_code == 0, result.output
+    assert "✓ 已重新生成投递进度看板：6 张卡片，分布在 6 列" in result.stdout
+    assert f"\n  vault/{BOARD_FILE}\n" in result.stdout  # no trailing padding
+    assert all(len(line) <= 80 and line == line.rstrip() for line in result.stdout.splitlines())
+    assert path.read_text(encoding="utf-8").startswith("---\n\nkanban-plugin: board\n")
+    again, data = run_json("vault", "board")
+    assert again.exit_code == 0
+    assert data["changed"] is False and data["cards"] == 6 and data["invalid"] == []
+    assert data["path"] == BOARD_FILE and Path(data["vault"]) == vault.root  # vault-relative
+    assert data["by_status"]["OA"] == 1 and data["by_status"]["Onsite"] == 0
+    assert all(type(count) is int for count in data["by_status"].values())
+    assert type(data["cards"]) is int and type(data["hidden_skip"]) is int
+    assert "i 投递进度看板已是最新" in run("vault", "board").stdout
+    assert "📋" not in run("vault", "board", "--help").stdout  # no emoji in terminal help
+    assert data["backup_path"] is None
+
+
+def test_board_backs_up_hand_written_lines(vault: VaultPaths) -> None:
+    """A board with lines the generator would not write is copied away before the refresh."""
+    path = vault.root / BOARD_FILE
+    path.write_text("stale\n", encoding="utf-8")
+    result = run("vault", "board", columns=80)
+    assert result.exit_code == 0, result.output
+    assert "旧看板里有手动加的卡片或列，刷新前已另存为" in result.stdout
+    assert "vault/.landed/board/backup/" in result.stdout
+    assert "访达里按 ⌘⇧. 显示" in result.stdout  # .landed is a hidden folder
+    assert "WARNING" not in result.output  # said once, in Chinese, not as a raw log line
+    assert all(len(line) <= 80 for line in result.stdout.splitlines())
+    backups = list((vault.root / ".landed" / "board" / "backup").glob("*.md"))
+    assert [b.read_text(encoding="utf-8") for b in backups] == ["stale\n"]
+    path.write_text("stale\n", encoding="utf-8")
+    _again, data = run_json("vault", "board")
+    assert data["backup_path"].startswith(".landed/board/backup/")
+
+
+def test_board_empty_state(vault: VaultPaths) -> None:
+    for note in vault.jobs.glob("2*.md"):
+        note.unlink()
+    result = run("vault", "board")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("i 看板是空的：02_Jobs 里还没有可以上看板的岗位笔记\n")
+    assert "  下一步：/scout\n" in result.stdout
+    assert "在 Claude Code 里运行 `/scout`，找到的 A / B 岗位会出现在看板上" in result.stdout
+
+
+def test_board_reports_invalid_notes(vault: VaultPaths) -> None:
+    broken = break_note(vault)
+    result = run("vault", "board")
+    assert result.exit_code == 0, result.output
+    assert "1 篇岗位笔记格式有误，没有放进看板" in result.stdout
+    assert "下一步：landed vault validate" in result.stdout
+    _, data = run_json("vault", "board")
+    assert data["invalid"] == [f"02_Jobs/{broken.name}"] and data["cards"] == 5
+
+
+def test_set_status_refreshes_board(vault: VaultPaths, store: type[FakeStore]) -> None:
+    path = vault.root / BOARD_FILE
+    path.unlink()
+    assert run("vault", "set-status", TAILSPIN_ID, "Screen").exit_code == 0
+    text = path.read_text(encoding="utf-8")
+    screen = text.split("## 📞 Screen · 初面", 1)[1].split("## ", 1)[0]
+    assert "Tailspin Payments" in screen
+    path.unlink()
+    _, data = run_json("vault", "set-status", TAILSPIN_ID, "Screen")  # no change: no refresh
+    assert data["board_refreshed"] is False and not path.exists()
+
+
+def test_board_failure_never_fails_the_status_change(
+    vault: VaultPaths, store: type[FakeStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_vault: VaultPaths, **_kwargs: object) -> board.BoardResult:
+        raise VaultError("看板写不进去。", fix="检查磁盘。")
+
+    monkeypatch.setattr(board, "refresh_board", broken)
+    result = run("vault", "set-status", TAILSPIN_ID, "Screen")
+    assert result.exit_code == 0, result.output
+    assert "看板没有刷新：看板写不进去。" in result.stdout
+    assert "landed vault board" in result.stdout
+    _, data = run_json("vault", "new-job", "-c", "Contoso", "-r", "SWE", "--date", "2026-12-19")
+    assert data["board_refreshed"] is False
+    assert data["board_warning"] == "看板没有刷新：看板写不进去。"
+
+
+def test_status_change_and_new_job_report_a_board_backup(
+    vault: VaultPaths, store: type[FakeStore]
+) -> None:
+    """set-status / new-job tell the agent (JSON) and the user (one warning) about a backup."""
+    path = vault.root / BOARD_FILE
+
+    def hand_written() -> None:
+        path.write_text(path.read_text(encoding="utf-8") + "\n- [ ] 我的卡片\n", "utf-8")
+
+    hand_written()
+    result, data = run_json("vault", "set-status", TAILSPIN_ID, "Screen")
+    assert result.exit_code == 0, result.output
+    backup = data["board_backup_path"]
+    assert backup.startswith(".landed/board/backup/") and not Path(backup).is_absolute()
+    assert "- [ ] 我的卡片" in (vault.root / backup).read_text(encoding="utf-8")
+    hand_written()
+    human = run("vault", "set-status", TAILSPIN_ID, "Onsite", columns=80)
+    assert human.exit_code == 0, human.output
+    assert "! 旧看板里有手动加的卡片或列，刷新前已另存为" in human.stdout
+    assert "⌘⇧." in human.stdout and "WARNING" not in human.output
+    hand_written()
+    _, created = run_json("vault", "new-job", "-c", "Contoso", "-r", "SWE", "--date", "2026-12-19")
+    assert created["board_refreshed"] is True
+    assert created["board_backup_path"].startswith(".landed/board/backup/")
+    hand_written()
+    shown = run("vault", "new-job", "-c", "Fabrikam", "-r", "SRE", "--date", "2026-12-19")
+    assert "! 旧看板里有手动加的卡片或列" in shown.stdout
+    _, clean = run_json("vault", "new-job", "-c", "Litware", "-r", "QA", "--date", "2026-12-19")
+    assert clean["board_backup_path"] is None
+
+
+def test_new_job_refreshes_board(vault: VaultPaths) -> None:
+    _, data = run_json("vault", "new-job", "-c", "Contoso", "-r", "SWE", "--date", "2026-12-19")
+    assert data["board_refreshed"] is True
+    text = (vault.root / BOARD_FILE).read_text(encoding="utf-8")
+    assert "|Contoso]]<br>SWE<br>匹配 — · C" in text

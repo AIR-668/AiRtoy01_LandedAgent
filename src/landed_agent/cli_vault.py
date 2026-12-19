@@ -20,7 +20,7 @@ from rich.padding import Padding
 from rich.table import Table
 from rich.text import Text
 
-from landed_agent import ui, vault_io
+from landed_agent import board, ui, vault_io
 from landed_agent.config import VaultPaths, get_settings
 from landed_agent.config import today as config_today
 from landed_agent.dedup_store import DedupStore
@@ -32,7 +32,7 @@ from landed_agent.vault_io import ValidationIssue
 __all__ = ["app"]
 
 app = typer.Typer(
-    help="管理 vault 里的岗位笔记：校验、列表、详情、新建、改状态。Manage job notes in the vault.",
+    help="管理 vault 里的岗位笔记：校验、列表、详情、新建、改状态、看板。Manage job notes.",
     no_args_is_help=True,
 )
 
@@ -46,10 +46,7 @@ _DATE_FORMATS = ["%Y-%m-%d"]
 
 def _rel(path: Path, vault: VaultPaths) -> str:
     """``vault/02_Jobs/…`` (relative to the vault's parent) or the absolute path."""
-    try:
-        return (Path(vault.root.name) / path.resolve().relative_to(vault.root.resolve())).as_posix()
-    except ValueError:
-        return str(path)
+    return board.display_path(path, vault)
 
 
 def _path_text(path: Path, vault: VaultPaths) -> Text:
@@ -132,8 +129,36 @@ def _next_step(text: str) -> None:
     ui.get_console().print(Padding(Text.assemble((_NEXT, "ld.muted"), text), (0, 0, 0, 2)))
 
 
+def _board_next(console: Console, command: str, hint: str | None = None) -> None:
+    """``下一步：<command>`` (+ a muted hint below), printed without padding."""
+    indent = 2 + cell_len(_NEXT)
+    lead = Text.assemble("  ", (_NEXT, "ld.muted"))
+    ui.print_hanging(lead, Text(command, style="ld.cmd"), indent=indent, console=console)
+    if hint:
+        body = Text(hint, style="ld.muted")
+        ui.print_hanging(Text(" " * indent), body, indent=indent, console=console)
+
+
 def _day(value: datetime | None) -> date:
     return value.date() if value is not None else config_today()
+
+
+def _backup_rel(backup: Path | None, vault: VaultPaths) -> str | None:
+    """A board backup for ``--json``: vault-relative, never an absolute path."""
+    return board.vault_rel(backup, vault) if backup is not None else None
+
+
+def _print_board_backup(backup: Path | None, vault: VaultPaths) -> None:
+    """The one warning every board refresh prints when it saved hand-written lines first."""
+    if backup is None:
+        return
+    ui.print_warning(
+        f"旧看板里有手动加的卡片或列，刷新前已另存为 `{board.display_path(backup, vault)}`",
+        fix="看板每次都会重新生成；要留的内容写进晨报的「我的笔记」。",
+    )
+    indent = 4 + cell_len(ui.FIX_LABEL)  # under the fix text: where to find the hidden folder
+    hint = Text(f"{board.HIDDEN_FOLDER_HINT}。", style="ld.muted")
+    ui.print_hanging(Text(" " * indent), hint, indent=indent, console=ui.get_console())
 
 
 # ── validate ────────────────────────────────────────────────────────────────────────────────
@@ -489,6 +514,7 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     company_path = vault_io.ensure_company_note(vault, job.company)
     company_created = company_path not in companies_before
     path = vault_io.create_job_note(vault, job, jd_markdown=jd, today=when)
+    refresh = board.try_refresh_board(vault)
     data = {
         "job_id": job.job_id,
         "path": _rel(path, vault),
@@ -497,6 +523,9 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         "jd_archived": bool(jd.strip()),
         "duplicate_of": base_id if job_id != base_id else None,
         "job": job.to_frontmatter(),
+        "board_refreshed": refresh.warning is None,
+        "board_warning": refresh.warning,
+        "board_backup_path": _backup_rel(refresh.backup_path, vault),
     }
 
     def human() -> None:
@@ -516,6 +545,9 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
                 f"已经有 job_id 为 `{base_id}` 的岗位，新笔记的 job_id 加了后缀。",
                 fix=f"如果是重复创建，删除 `{_rel(path, vault)}` 即可。",
             )
+        if refresh.warning:
+            ui.print_warning(refresh.warning, fix="稍后运行 `landed vault board` 重新生成看板。")
+        _print_board_backup(refresh.backup_path, vault)
         _next_step(f"/tailor {job.job_id}")
 
     ui.emit(data, json_mode=flags.json, human=human)
@@ -578,6 +610,7 @@ def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         None,
     )
     job = record.job
+    refresh = board.try_refresh_board(vault) if changed else board.BoardRefresh()
     data = {
         "job_id": job.job_id,
         "from": old.value,
@@ -587,6 +620,9 @@ def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         "applied_date": job.applied_date,
         "timeline_entry": entry.render() if (changed and entry) else None,
         "path": _rel(record.path, vault),
+        "board_refreshed": changed and refresh.warning is None,
+        "board_warning": refresh.warning,
+        "board_backup_path": _backup_rel(refresh.backup_path, vault),
     }
 
     def human() -> None:
@@ -609,6 +645,66 @@ def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
             )
         if forced:
             ui.print_warning("这次修改跳过了状态机校验，时间线已标记 (manual override)。")
+        if refresh.warning:
+            ui.print_warning(refresh.warning, fix="稍后运行 `landed vault board` 重新生成看板。")
+        _print_board_backup(refresh.backup_path, vault)
         _next_step(f"`landed vault show {job.job_id}` 查看完整时间线")
+
+    ui.emit(data, json_mode=flags.json, human=human)
+
+
+# ── board ───────────────────────────────────────────────────────────────────────────────────
+
+
+@app.command(
+    "board",
+    help="重新生成投递进度看板（只读派生视图，不改岗位笔记）。Regenerate the Kanban board.",
+)
+def board_command(ctx: typer.Context) -> None:
+    """Regenerate ``00_Dashboard/📋 投递进度看板.md`` from the job notes (a derived view).
+
+    ``--json`` paths are vault-relative POSIX (``vault`` is the absolute vault root).
+    """
+    flags = ui.app_context(ctx)
+    vault = get_settings().paths
+    result = board.refresh_board(vault)
+    data = {
+        "vault": str(vault.root),
+        "path": board.vault_rel(result.path, vault),
+        "changed": result.changed,
+        "cards": int(result.cards),
+        "by_status": {status: int(count) for status, count in result.by_status.items()},
+        "hidden_skip": int(result.hidden_skip),
+        "invalid": [board.vault_rel(path, vault) for path in result.invalid],
+        "backup_path": _backup_rel(result.backup_path, vault),
+    }
+
+    def human() -> None:
+        console = ui.get_console()
+        lanes = sum(1 for count in result.by_status.values() if count)
+        detail = f"{result.cards} 张卡片，分布在 {lanes} 列"
+        if result.hidden_skip:
+            detail += f"（{result.hidden_skip} 个 Skip 岗位不上看板）"
+        if not result.cards:
+            detail = "02_Jobs 里还没有可以上看板的岗位笔记"
+            if result.hidden_skip:
+                detail += f"（{result.hidden_skip} 个 Skip 岗位不上看板）"
+            ui.print_info(f"看板是空的：{detail}")
+        elif result.changed:
+            ui.print_success(f"已重新生成投递进度看板：{detail}")
+        else:
+            ui.print_info(f"投递进度看板已是最新：{detail}")
+        ui.print_hanging(Text("  "), _path_text(result.path, vault), indent=2, console=console)
+        _print_board_backup(result.backup_path, vault)
+        if result.invalid:
+            ui.print_warning(
+                f"{len(result.invalid)} 篇岗位笔记格式有误，没有放进看板。",
+                fix="运行 `landed vault validate` 查看并修复。",
+            )
+            _board_next(console, "landed vault validate")
+        elif not result.cards:
+            _board_next(
+                console, "/scout", "在 Claude Code 里运行 `/scout`，找到的 A / B 岗位会出现在看板上"
+            )
 
     ui.emit(data, json_mode=flags.json, human=human)
