@@ -62,6 +62,7 @@ from landed_agent.auto_applier import (
     start_application,
     submit_application,
     submitted_result,
+    unconfirmed_chrome_hint,
 )
 from landed_agent.config import Settings, get_settings
 from landed_agent.errors import ConfirmationRequired, LandedError
@@ -417,15 +418,19 @@ def _chrome_human(status: ChromeStatus) -> None:
         )
         _rows(rows)
         return
+    if status.running and status.ours is None:  # fail closed: /apply will not use it
+        if status.started:
+            ui.print_success(
+                f"求职 Chrome 窗口已启动：{status.browser or 'Chrome'} @ {status.cdp_url}"
+            )
+        what, fix = unconfirmed_chrome_hint(status.port)
+        _warn(what, fix=fix)
+        _rows(rows)
+        return
     if status.running:
         verb = "已启动" if status.started else "正在运行"
         ui.print_success(f"求职 Chrome 窗口{verb}：{status.browser or 'Chrome'} @ {status.cdp_url}")
         _rows(rows)
-        if status.ours is None:
-            ui.print_warning(
-                "无法确认这个 Chrome 用的是求职用户目录",
-                fix="用 `landed chrome launch` 启动求职 Chrome，不要用别的方式打开调试端口",
-            )
         _next_step("在求职 Chrome 窗口里登录招聘网站，然后运行 ", "landed apply preflight <job_id>")
         return
     ui.print_warning(
