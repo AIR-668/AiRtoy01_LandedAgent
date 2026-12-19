@@ -240,7 +240,7 @@ def test_headless_fails_closed_on_unparsable_input(repo: Path) -> None:
 
 
 def test_headless_writes_stay_inside_vault(repo: Path) -> None:
-    inside = repo / "vault" / ".landed" / "packet.json"
+    inside = repo / "vault" / ".landed" / "scout" / "packet.json"
     assert run_guard("Write", {"file_path": str(inside)}, cwd=repo, headless=True).returncode == 0
     for outside in (
         repo / "scripts" / "x.sh",
@@ -492,6 +492,111 @@ def test_apply_submit_is_denied_when_headless(repo: Path, command: str) -> None:
     assert run_guard("Bash", {"command": command}, cwd=repo, headless=True).returncode == 2
 
 
+@pytest.mark.parametrize(
+    ("command", "resolve_wording"),
+    [
+        ("uv run landed --json apply resolve acme-x-20261219 --submitted", True),
+        ("uv run landed --json apply resolve acme-x-20261219 --not-submitted", True),
+        # anything around or inside it gets the submit wording: it may really submit
+        (
+            "uv run landed --json apply resolve x --submitted; uv run landed --json apply submit x",
+            False,
+        ),
+        ("uv run landed --json apply resolve x submit", False),
+        ("uv run landed --json apply resolve x $FLAGS", False),
+        ("LANDED_X=1 uv run landed --json apply resolve x --submitted", False),
+        ("uv run landed --json apply resolve x --note submit_application", False),
+    ],
+)
+def test_apply_resolve_asks_with_its_own_wording(
+    repo: Path, command: str, resolve_wording: bool
+) -> None:
+    result = run_guard("Bash", {"command": command}, cwd=repo)
+    assert result.returncode == 0, result.stderr
+    decision = json.loads(result.stdout)["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "ask"
+    reason = decision["permissionDecisionReason"]
+    assert "iron rule 4" in reason
+    assert ("unconfirmed application" in reason) is resolve_wording
+    assert ("This submits a real job application" in reason) is not resolve_wording
+    assert run_guard("Bash", {"command": command}, cwd=repo, headless=True).returncode == 2
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit", "MultiEdit", "NotebookEdit"])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "vault/.landed/apply/acme-x-20261219/session.json",
+        "vault/.landed/apply/acme-x-20261219/used-0123",
+        "vault/.landed/Apply/acme-x-20261219/session.json",  # case-insensitive file system
+        "vault/.landed/prep/../apply/x/session.json",
+        "vault/.landed/apply",
+    ],
+)
+def test_file_tools_never_write_the_application_state(repo: Path, tool: str, target: str) -> None:
+    key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+    result = run_guard(tool, {key: str(repo / target)}, cwd=repo)
+    assert result.returncode == 2, (tool, target)
+    assert "apply resolve" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "vault/.landed/intel/0123456789abcdef.json",
+        "vault/.landed/intel/search/2026-12-19_acme.json",
+        "vault/.landed/INTEL/offline/x.json",
+        "vault/.landed/prep/../intel/x.json",
+        "vault/.landed/landed.db",
+        "vault/.landed/landed.db-wal",
+        "data/LANDED.DB",
+    ],
+)
+def test_file_tools_never_write_the_intel_cache_or_the_database(repo: Path, target: str) -> None:
+    for tool in ("Write", "Edit"):
+        result = run_guard(tool, {"file_path": str(repo / target)}, cwd=repo)
+        assert result.returncode == 2, (tool, target)
+        assert "intel search" in result.stderr
+    assert run_guard("Read", {"file_path": str(repo / target)}, cwd=repo).returncode == 0
+
+
+@pytest.mark.parametrize("name", [".ENV", ".Env", "Token.JSON", "CREDENTIALS.json", "Openai.ENV"])
+def test_secret_files_are_refused_in_any_letter_case(repo: Path, name: str) -> None:
+    assert run_guard("Read", {"file_path": str(repo / name)}, cwd=repo).returncode == 2
+    assert run_guard("Bash", {"command": f"cat {name}"}, cwd=repo).returncode == 2
+
+
+def test_every_path_key_of_a_call_is_checked(repo: Path) -> None:
+    state = str(repo / "vault" / ".landed" / "apply" / "x" / "session.json")
+    harmless = str(repo / "notes" / "ok.ipynb")
+    for first, second in ((harmless, state), (state, harmless)):
+        tool_input = {"file_path": first, "notebook_path": second}
+        assert run_guard("NotebookEdit", tool_input, cwd=repo).returncode == 2, (first, second)
+
+
+def test_application_state_through_a_symlink_is_refused(repo: Path) -> None:
+    state = repo / "vault" / ".landed" / "apply" / "acme-x-20261219"
+    state.mkdir(parents=True)
+    (repo / "notes").symlink_to(state)
+    result = run_guard("Write", {"file_path": str(repo / "notes" / "session.json")}, cwd=repo)
+    assert result.returncode == 2
+
+
+@pytest.mark.parametrize(
+    ("tool", "target"),
+    [
+        ("Read", "vault/.landed/apply/acme-x-20261219/session.json"),
+        ("Write", "vault/.landed/applyx/notes.md"),
+        ("Write", "vault/.landed/prep/acme_summary.json"),
+    ],
+)
+def test_reading_the_state_and_writing_elsewhere_is_fine(
+    repo: Path, tool: str, target: str
+) -> None:
+    result = run_guard(tool, {"file_path": str(repo / target)}, cwd=repo)
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("command", NOT_APPLY_SUBMITS)
 def test_other_commands_do_not_prompt(repo: Path, command: str) -> None:
     result = run_guard("Bash", {"command": command}, cwd=repo)
@@ -596,3 +701,54 @@ def test_guard_runs_on_the_system_python(repo: Path) -> None:
             check=False,
         )
         assert result.returncode == code, result.stderr
+
+
+# ── headless: recorded data and the intel cache stay out of unattended runs ─────────────────
+
+HEADLESS_FIXTURE_COMMANDS = [
+    "uv run landed --json prep run acme-x --fixture vault/.landed/prep/evil.json",
+    "uv run landed --json prep run acme-x --fixture=vault/.landed/prep/evil.json",
+    "uv run landed --json prep run acme-x --fixture-dir vault/.landed/prep/pages",
+    "uv run landed --json prep run acme-x --stage Onsite --fixture-dir=vault/.landed/pages",
+    'uv run landed --json prep run acme-x "--fixture" x.json',
+]
+
+
+@pytest.mark.parametrize("command", HEADLESS_FIXTURE_COMMANDS)
+def test_headless_denies_recorded_data(repo: Path, command: str) -> None:
+    result = run_guard("Bash", {"command": command}, cwd=repo, headless=True)
+    assert result.returncode == 2, command
+    assert "recorded data" in result.stderr
+    # the same command is the user's own business outside headless mode
+    assert run_guard("Bash", {"command": command}, cwd=repo).returncode == 0
+
+
+def test_headless_still_allows_prep_run_without_recorded_data(repo: Path) -> None:
+    for command in (
+        "uv run landed --json prep run acme-x",
+        "uv run landed --json prep run acme-x --stage Onsite --date 2026-12-30",
+        'uv run landed --json brief run --note "--fixture is only text here"',
+    ):
+        result = run_guard("Bash", {"command": command}, cwd=repo, headless=True)
+        assert result.returncode == 0, (command, result.stderr)
+
+
+def test_headless_writes_only_prep_summaries_and_scout_scores(repo: Path) -> None:
+    for inside in (
+        "vault/.landed/prep/acme-x_summary.json",
+        "vault/.landed/scout/2026-12-19_scores.json",
+    ):
+        result = run_guard("Write", {"file_path": str(repo / inside)}, cwd=repo, headless=True)
+        assert result.returncode == 0, (inside, result.stderr)
+    for outside in (
+        "vault/.landed/intel/0123456789abcdef.md",  # a forged cache entry
+        "vault/.landed/intel/0123456789abcdef.json",
+        "vault/.landed/intel/search/2026-12-19_acme.json",  # forged search results
+        "vault/.landed/landed.db",
+        "vault/.landed/x.json",
+        "vault/.landed/prep_evil/x.json",
+        "vault/.landed/prep/../intel/x.md",
+    ):
+        for tool in ("Write", "Edit"):
+            result = run_guard(tool, {"file_path": str(repo / outside)}, cwd=repo, headless=True)
+            assert result.returncode == 2, (tool, outside)
