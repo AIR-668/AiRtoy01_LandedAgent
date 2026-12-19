@@ -275,6 +275,26 @@ def test_macos_text_travels_as_argv_never_as_script() -> None:
     assert "https://" not in " ".join(command)  # no link on macOS
 
 
+def test_macos_body_never_cuts_the_date_or_countdown() -> None:
+    """A long company name is shortened instead of 「2026-12-21（还剩…」; a short second bullet
+    leaves its unused room to the first."""
+    first = "Globex Logistics Group · Offer 答复截止 2026-12-21（还剩 2 天）"  # 54 characters
+    second = "Tailspin Payments · OA 截止 2026-12-24（还剩 5 天）"
+    body = macos_command(make_note(title="☀️ 晨报", lines=[first, second]))[-2]
+    assert len(body) <= notifier.MACOS_BODY_MAX
+    head, tail = body.split("；")
+    assert head.endswith("… · Offer 答复截止 2026-12-21（还剩 2 天）") and head.startswith("Globex")
+    assert tail == second
+    short = macos_command(make_note(title="☀️ 晨报", lines=[first, "待人工确认 1 项"]))[-2]
+    assert short == f"{first}；待人工确认 1 项"  # the room the short bullet does not need
+    # The 60-character channel limit keeps the date too.
+    long_company = (
+        "Globex Logistics International Holdings · Offer 答复截止 2026-12-21（还剩 2 天）"
+    )
+    line = make_note(lines=[long_company]).lines[0]
+    assert len(line) <= notifier.LINE_MAX and line.endswith("2026-12-21（还剩 2 天）")
+
+
 # ── delivery ────────────────────────────────────────────────────────────────────────────────
 
 

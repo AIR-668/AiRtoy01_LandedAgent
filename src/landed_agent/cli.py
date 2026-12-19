@@ -23,6 +23,7 @@ from typer.core import TyperGroup
 from landed_agent import (
     __version__,
     cli_apply,
+    cli_brief,
     cli_gmail,
     cli_ops,
     cli_prep,
@@ -202,3 +203,4 @@ app.add_typer(cli_apply.apply_app, name="apply")
 app.add_typer(cli_ops.notify_app, name="notify")
 app.add_typer(cli_ops.schedule_app, name="schedule")
 app.command("doctor", help=cli_ops.DOCTOR_HELP)(cli_ops.doctor_command)
+app.add_typer(cli_brief.brief_app, name="brief")

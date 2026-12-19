@@ -19,7 +19,7 @@
 
 | # | 原则 | Do（这样做） | Don't（别这样） |
 | :-- | :--- | :--- | :--- |
-| 1 | **一眼看懂**：每个界面先回答「现在怎么样、下一步做什么」 | 晨报标题写结论：「☀️ 晨报：2 个截止临近，新增 12 个岗位」 | 「晨报已生成」「Task completed」 |
+| 1 | **一眼看懂**：每个界面先回答「现在怎么样、下一步做什么」 | 晨报标题写结论：「☀️ 晨报：7 天内 2 项截止或面试，待人工确认 1 项」 | 「晨报已生成」「Task completed」 |
 | 2 | **处处一致**：同一状态在所有界面同名、同色、同图标 | OA 在 Obsidian、Excel、终端、通知里都是青色 `💻 OA` / `# OA` | 终端写 Assessment（黄色），Excel 写「笔试」（红色） |
 | 3 | **层级克制**：每个界面最多三级字号；重点数字放大，次要信息弱化 | KPI 数字 1.75em 粗体，标签同正文字号的弱化色 | 一屏五种字号；每行都加 emoji |
 | 4 | **反馈可操作**：错误说明怎么修；长任务有进度；成功说明结果在哪里 | `✗ … 下一步：运行 landed setup gmail` + 结果路径 | `Error: FileNotFoundError` + traceback |
@@ -120,13 +120,14 @@ ink 0 `#FFFFFF` · 50 `#F7F8FA` · 100 `#EEF1F5` · 200 `#DDE2E9` · 300 `#C3CAD
 
 ### 3.4 截止日期紧迫度
 
-只对非 Outcome 的岗位生效；超过 7 天的截止日不做任何高亮。
+只对 Rejected / Ghosted 以外的岗位生效（Offer 的答复截止照常提醒）；超过 7 天的截止日不做任何高亮。面试日已经过去不算逾期：写「已过去 N 天」，不上紧迫度颜色。
 
 | 紧迫度 | 条件 | 颜色 token | 文案 |
 | :--- | :--- | :--- | :--- |
 | `overdue` | `next_deadline < 今天` | `error` | 已逾期 N 天 |
 | `soon` | 0–3 天 | `warning`（加粗） | 今天截止 / 明天截止 / 还剩 N 天 |
 | `upcoming` | 4–7 天 | `info` | 还剩 N 天 |
+| （无） | 面试日 < 今天（OA / Screen / Onsite 的面试，不是截止） | 不上色（正文色） | 已过去 N 天 |
 
 ---
 
@@ -258,6 +259,8 @@ KPI 卡片内边距 `12px 16px`、间距 `12px`；callout 之间 1 个空行；�
 
 `--json` 模式下出错输出 `{"ok": false, "error": {"code": "invalid_transition", "what": "…", "why": "…", "fix": "…"}}`，三个字段和上面三行一一对应（对应 `LandedError`）。Traceback 只在 `--verbose` 时显示。
 
+**唯一的例外：推送通知里的出错消息**（§8.5）。「❌ 晨报未完成」只写「发生了什么」和固定的下一步「在终端运行 landed brief run 查看原因和修复方法」，不写「为什么」：原因里常有异常文本和本地路径，不能发到聊天渠道。完整的三行照常在终端和 `--json` 里给出。
+
 ### 7.4 成功文案：做了什么 + 结果在哪里 + 下一步
 
 ```text
@@ -285,7 +288,7 @@ KPI 卡片内边距 `12px 16px`、间距 `12px`；callout 之间 1 个空行；�
 | 类型 | 格式 | 示例 |
 | :--- | :--- | :--- |
 | 日期 | `YYYY-MM-DD`（数据和显示都用这个） | `2026-12-24` |
-| 相对日期 | 跟在绝对日期后面的括号里 | `2026-12-24（还剩 3 天）`、今天截止、明天截止、已逾期 2 天 |
+| 相对日期 | 跟在绝对日期后面的括号里 | `2026-12-24（还剩 3 天）`、`2026-12-19（今天）`、`2026-12-20（明天）`、`2026-12-17（已逾期 2 天）`、面试日已过：`2026-12-17（已过去 2 天）`；不带日期时写今天截止、明天截止 |
 | 时间 | 24 小时制，本地时区 | `2026-12-26 10:00`；时间戳：`更新于 2026-12-19 08:02` |
 | 时长 | 中文单位；跟在日期后面时用 ` · ` 隔开，OA 写「限时」 | `60 分钟`、`1 分 32 秒`、`2026-12-22（还剩 3 天）10:00 PT · 30 分钟`、`2026-12-24（还剩 5 天）· 限时 90 分钟` |
 | 金额（LLM） | `$` + 两位小数；不足一美分写 `<$0.01` | `$1.23`、`$0.42 / $2.00` |
@@ -416,7 +419,7 @@ Landed Agent 环境自检                                   2026-12-19 08:02
 
 ### 8.2 Obsidian
 
-**页面级 CSS 类**：总控台 frontmatter 写 `cssclasses: [landed-dashboard]`，其他模板笔记写 `cssclasses: [landed-note]`。标题层级：每篇笔记只有一个 H1，章节用 H2；H3 只用在 prep 文档的题目列表里，样式和正文同字号加粗，不算新的字号层级。
+**页面级 CSS 类**：总控台 frontmatter 写 `cssclasses: [landed-dashboard]`，晨报写 `cssclasses: [landed-note, landed-briefing]`，其他模板笔记写 `cssclasses: [landed-note]`。总控台在阅读和编辑视图都隐藏 Properties，晨报只在阅读视图隐藏；`landed.css` 用的是 Obsidian 文档里的 CSS 变量 `--metadata-display-reading` / `--metadata-display-editing`（LIBRARY_APIS §18.4）。标题层级：每篇笔记只有一个 H1，章节用 H2；H3 只用在 prep 文档的题目列表里，样式和正文同字号加粗，不算新的字号层级。
 
 **callout 用法**（同一种用途只用一种 callout；标题用中文且不超过 12 字，可带数量，比如「今日待办（3）」；不嵌套；长参考内容用 `-` 默认折叠）：
 
@@ -426,7 +429,7 @@ Landed Agent 环境自检                                   2026-12-19 08:02
 | 今日待办、倒计时复习计划（里面放 Tasks 任务行） | `[!todo]` |
 | 7 天内截止与面试；需要注意的事项 | `[!warning]` |
 | 已逾期、fact_audit 不通过、同步出错 | `[!danger]` |
-| 待人工确认（低置信度 / 匹配不上的邮件） | `[!question]` |
+| 待人工确认（低置信度 / 匹配不上的邮件）；总控台的「待人工确认」Tasks 查询 | `[!question]` |
 | STAR 话术建议、面试技巧 | `[!tip]` |
 | 背景信息、来源列表（标注「多源印证」「单一来源」或「单一来源 · 同一网站」+ 抓取日期；没抓取过的来源不写日期） | `[!info]` |
 | 示例回答 | `[!example]` |
@@ -440,29 +443,37 @@ Landed Agent 环境自检                                   2026-12-19 08:02
 
 **时间线条目**（倒序，一行一条）：`- **2026-12-20** 状态 Applied → OA：收到 HackerRank OA 邀请（截止 2026-12-24，60 分钟）`。
 
-**总控台首屏**（约 900px 高，不滚动就能看到 KPI、今日待办和最近截止）：
+**总控台首屏**（约 900px 高，不滚动就能看到 KPI、今日待办和最近截止；960 × 900 和 700px 宽都要量）：
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │ 🎯 求职总控台                                              (H1)       │
-│ 更新于 2026-12-19 08:02 · 数据来自 02_Jobs                 (muted)    │
+│ 更新于 2026-12-19 08:02 · 数据来自 02_Jobs · 打开今日晨报  (muted)    │
+│ ▌info  使用提示 ›                              (`[!info]-` 默认折叠) │
 │ ┌────────────┐ ┌────────────┐ ┌────────────┐ ┌────────────┐          │
 │ │ 12         │ │ 9          │ │ 2          │ │ 0          │  ← L1 数字 │
-│ │ 本周新增 +3│ │ 已投递     │ │ 面试中     │ │ Offer      │  ← muted  │
+│ │ 本周新增   │ │ 已投递     │ │ 面试中     │ │ Offer      │  ← muted  │
 │ └────────────┘ └────────────┘ └────────────┘ └────────────┘          │
-│ ▌todo  今日待办（2）                                                  │
-│ ▌ ☐ Stripe OA：刷 2 道练习题（距 OA 还剩 5 天） 📅 2026-12-19         │
-│ ▌ ☐ 回复 Datadog 约面时间 📅 2026-12-19                               │
-│ ▌warning  7 天内截止与面试（3）                                        │
-│ ▌ 已逾期 1 天   Notion · 📤 Applied · 补充材料                         │
-│ ▌ 还剩 5 天     Stripe · 💻 OA · 2026-12-24                            │
-│ ▌ 还剩 7 天     Datadog · 🤝 Onsite · 2026-12-26 10:00                 │
+│ ▌todo  今日待办                                                       │
+│ ▌ ☐ Stripe OA：刷 2 道练习题 📅 2026-12-19                            │
+│ ▌ 列表为空表示今天没有到期任务；备战手册里的复习任务到期后会出现在这里…   │
+│ ▌warning  7 天内截止与面试                                             │
+│ ▌ 截止/面试日           公司（悬停看岗位） 事项      状态     备战手册  │
+│ ▌ 2026-12-18（已逾期 1 天） Notion        补充材料  📤 Applied —       │
+│ ▌ 2026-12-24（还剩 5 天）   Stripe        OA 截止   💻 OA     备战手册  │
 ├──────────────────────────── 首屏到此 ────────────────────────────────┤
-│ ## 漏斗       Discovered 40 → Tailored 12 → Applied 9 → … → Offer 0   │
+│ ▌question  待人工确认（Tasks：所有晨报 `## 待人工确认` 下没勾的项）     │
+│ ## 漏斗       阶段 · 中文 · 累计到达 · 占已发现 · 上一阶段转化率        │
 │ ## 岗位（按评级）  A / B / C 三组表：公司 · 岗位 · 匹配分 · 状态 · 截止/面试日 │
 │ ## 最近动态   最近 10 条时间线                                         │
 └──────────────────────────────────────────────────────────────────────┘
 ```
+
+截止/面试日一列合并日期和倒计时：「2026-12-22（还剩 3 天）」；已经过去的面试写「已过去 N 天」，不算逾期，也不上色。7 天内截止和按评级的岗位表只排除 Rejected / Ghosted，Offer 的答复截止照常显示。7 天内截止表只给公司加链接，岗位放在链接的 `title` 里（悬停可见），表格因此窄一些。备战手册一列：有文档就链接；OA / 面试还没到、没有文档时写「待生成」，面试已经过去写「—」（没有要准备的了）。
+
+窄屏时的实际表现（`scripts/obsidian_preview.py` 的 Chromium 预览量过 960 / 700 / 600 / 400px）：日期和「（还剩 N 天）」是两个不换行的片段，列宽不够时只在两者之间换行，不会把日期或倒计时拆开，700px 及更窄时这一列是两行（总控台和晨报都一样，晨报的岗位列较长，960px 下也是两行）；公司名可以在空格处换行。总控台的每张表都包在 `.ld-scroll` 里，晨报的表格本身是可横向滚动的块：表格比笔记宽时在自己的框里左右滚动，页面本身不会变宽（400px 下 7 天表约 476px 宽，放在 300px 的框里滚动；700px 和 600px 下不用滚动）。
+
+**待人工确认**：总控台用 `> [!question] 待人工确认` 放一个 Tasks 查询（`not done` · `path includes 05_Daily_Briefings` · `heading includes 待人工确认` · `sort by path reverse`），列出所有晨报里还没处理的项；晨报文件名以日期开头，所以按路径倒序就是最新的晨报在前（LIBRARY_APIS §18.1）。查询下面的说明写「所有晨报里还没勾选的……最新的晨报在前」，不写「今天」。晨报里 `## 待人工确认` 下的任务列表**故意不放进 callout**（刻意偏离上面「待人工确认用 `[!question]`」的规则）：Tasks 不读取 callout 里的标题，而且在 Live Preview 里勾选 callout 里的任务有已知问题（Tasks issue #1768，见 LIBRARY_APIS §18.1），放在 callout 外面才能在晨报和总控台里都可靠地勾选。`gmail sync` 写入的 `[!question]` callout（Stage 5）仍在这个 H2 下面，所以总控台的查询照样能按标题找到它们。
 
 Dataview 和 Excel 里同含义的列必须同名：公司、岗位、评级、匹配分、状态、截止/面试日、投递日（Dataview 另有「备战手册」）。岗位表要过滤掉 `tier = "Skip"`。注意：DESIGN.md 示例查询里的 `status != "Skip"` 应该改成 `tier != "Skip"`，因为 Skip 是 tier 不是 status。每个区块为空时显示空状态文案（§7.1）。
 
@@ -471,17 +482,21 @@ Dataview 和 Excel 里同含义的列必须同名：公司、岗位、评级、�
 ```js
 const ICON = {Discovered:"🆕",Tailored:"📄",Applied:"📤",OA:"💻",Screen:"📞",Onsite:"🤝",Offer:"🛬",Rejected:"🚫",Ghosted:"🔇"};
 const badge = s => `<span class="ld-badge" data-ld="status-${s.toLowerCase()}"><span aria-hidden="true">${ICON[s]}</span> ${s}</span>`;
-// KPI：<div class="ld-kpis"><div class="ld-kpi"><span class="ld-kpi__value">12</span><span class="ld-kpi__label">本周新增 +3</span></div>…</div>
-// 倒计时：<span class="ld-countdown" data-ld="soon">还剩 3 天</span>
+// 查表前先确认 s 是字符串、并且是 ICON 自己的键：typeof s === "string" && Object.hasOwn(ICON, s)
+// KPI：<div class="ld-kpis"><div class="ld-kpi"><span class="ld-kpi__value">12</span><span class="ld-kpi__label">本周新增</span></div>…</div>
+// 截止/面试日（显示为「2026-12-22（还剩 3 天）」）：
+//   <span class="ld-countdown" data-ld="soon">2026-12-22</span><span class="ld-countdown" data-ld="soon">（还剩 3 天）</span>
+// 已经过去的面试不带 data-ld：<span class="ld-countdown">2026-12-17</span><span class="ld-countdown">（已过去 2 天）</span>
 ```
 
-**Kanban**（`📋 投递进度看板.md`）：9 列与 status 一一对应，按 §3.3 的顺序排列，列标题用完整显示写法，比如 `## 📤 Applied · 已投递`（代码按其中的 English 机器值匹配）。`Rejected`、`Ghosted` 两列默认折叠。卡片固定两行，不放 emoji、标签和薪资：
+**Kanban**（`📋 投递进度看板.md`，名字统一叫「投递进度看板」）：9 状态列 + 1 说明列。第一列是说明列 `## ℹ️ 只读看板`，不对应任何状态，里面只有一张卡片：「拖动卡片不会修改岗位状态」、改状态的命令和「卡片和列在刷新时按岗位笔记重写，自己的内容请写进晨报的「我的笔记」」三行，因为在看板里拖动卡片**不会**改变 frontmatter，看板每次都整份重新生成；Kanban 插件重新保存时会丢掉列外面的文字，所以说明只能放在列里。刷新前如果旧看板里有生成器不会写的行（手动加的卡片或列、勾选过的卡片），先把旧文件另存到 `vault/.landed/board/backup/<看板名>.<YYYYMMDD-HHMMSS>.md`（时间按 `LANDED_TIMEZONE`）再重写：`vault board`、`vault set-status`、`vault new-job` 都打印同一条警告、备份路径和「备份在隐藏的 .landed 文件夹里：访达里按 ⌘⇧. 显示」，JSON 里是 `backup_path` / `board_backup_path`（相对 vault 的路径），晨报的「看板」步骤显示为需要注意。不备份的情况：用户只是拖动了生成的卡片；Kanban 自己改写的设置块（`%% kanban:settings`，比如折叠了一列）；在生成的卡片里改了文字（卡片的第二行可以是任何文字，这样岗位改名或删除后旧卡片不会被当成手写内容，代价是卡片里手改的文字会被直接覆盖，说明卡片因此写「按岗位笔记重写」）。生成器的措辞变了（列标题、说明卡片）时，每个现有看板会在下次刷新时备份一次。看板是符号链接、没有读取权限或不是 UTF-8 文本时，不读、不备份、不重写，命令报一条 what / why / fix 错误（`vault set-status` / `new-job` 里只是一条「看板没有刷新」警告）。后面 9 列与 status 一一对应，按 §3.3 的顺序排列，列标题用完整显示写法，比如 `## 📤 Applied · 已投递`（代码按其中的 English 机器值匹配）；中文名本身已含 English 时不重复，Offer 列写 `## 🛬 已获 Offer`。`Rejected`、`Ghosted` 两列默认折叠（`list-collapse` 每列一项，共 10 项）。用户把卡片拖到别的列以后，下次 `landed vault board` 会按 frontmatter 把它放回原列。卡片固定三行，不放 emoji、标签和薪资：
 
 ```markdown
-- [ ] [[2026-12-18_Stripe_Senior_SWE|Stripe · Senior SWE, Payments]]<br>匹配 92 · A @{2026-12-24}
+- [ ] 拖动卡片不会修改岗位状态<br>改状态：`landed vault set-status <job_id> <状态>`<br>卡片和列在刷新时按岗位笔记重写，自己的内容请写进晨报的「我的笔记」
+- [ ] [[2026-12-18_Stripe_Senior_SWE|Stripe]]<br>Senior SWE, Payments<br>匹配 92 · A @{2026-12-24}
 ```
 
-岗位名超过 32 个字符就用 `…` 截断；没有截止日就省略 `@{}`。看板顶部放一条 `> [!info] 本看板由 landed 自动生成；改状态请运行 landed vault set-status <job_id> <status>`，因为在看板里拖动卡片**不会**改变 frontmatter。换行写法和 `@{}` 日期写法要对照当前 Kanban 插件文档核对（铁律 8）。
+第一行是公司（链接到岗位笔记），第二行是岗位（超过 32 个字符就用 `…` 截断），第三行是匹配分和评级；没有截止日就省略 `@{}`，Rejected / Ghosted 的卡片也不放日期（Offer 保留答复截止）。换行写法和 `@{}` 日期写法已对照 Kanban 插件 2.0.51 核对（LIBRARY_APIS §18.2）。
 
 **CSS snippet**（`.obsidian/snippets/landed.css`，可直接粘贴）：
 
@@ -606,7 +621,7 @@ for label, (fg, bg) in STATUS_LIGHT.items():          # 来自 PALETTE 的浅色
         fill=fill(bg), font=Font(color="FF" + fg, bold=True)))
 ws.conditional_formatting.add(f"D2:D{n}", DataBarRule(start_type="num", start_value=0,
     end_type="num", end_value=100, color="FF5F93D0", showValue=True))
-live = '$E2<>"Offer",$E2<>"Rejected",$E2<>"Ghosted",ISNUMBER($F2)'
+live = '$E2<>"Rejected",$E2<>"Ghosted",ISNUMBER($F2)'   # Offer 的答复截止也要高亮
 for formula, level in [(f"AND({live},$F2<TODAY())", "error"),                        # 已逾期
                        (f"AND({live},$F2>=TODAY(),$F2-TODAY()<=3)", "warning"),      # ≤ 3 天
                        (f"AND({live},$F2-TODAY()>3,$F2-TODAY()<=7)", "info")]:       # ≤ 7 天
@@ -622,12 +637,13 @@ for formula, level in [(f"AND({live},$F2<TODAY())", "error"),                   
 
 ### 8.5 通知
 
-**统一消息模型**：`send(title, bullets, link, level)`
+**统一消息模型**：`send(title, bullets, link, level)`（代码：`notifier.Notification(title, lines, url, level, link_text)`）
 
-- `title`：一句话结论，**开头只放一个 emoji**（日常消息用功能 emoji ☀️ 🧭 📬，告警用 ⚠️，出错用 ❌），最多 40 个字符。
-- `bullets`：3–5 条，每条最多 60 个字符，格式 `公司 · 事件 · 日期（相对时间）`。
-- `link`：一个，文字说明去哪（「打开今日晨报」），目标是 `obsidian://open?vault=…&file=…`。如果渠道不能把 `obsidian://` 显示成可点链接，就改成显示 vault 相对路径的文字（实现时逐个渠道实测）。
-- **隐私**：只放公司、岗位、日期、数量和花费；绝不放邮件正文、联系人姓名或邮箱、薪资底线。
+- `title`：一句话结论，**开头只放一个 emoji**（日常消息用功能 emoji ☀️ 🧭 📬，告警用 ⚠️，出错用 ❌），最多 40 个字符。晨报的标题按 macOS subtitle 的 30 个字符来写：超过时只留最急的一件事（「⚠️ 晨报部分完成：7 天内 2 项截止或面试」），出错标题的原因也缩到放得下（文件名换成「晨报文件」：「❌ 晨报未完成：无法写入晨报文件」；原因里只有被隐藏的路径时写「晨报没有写入」，标题里永远不出现「（路径已隐藏）」），不让任何渠道从中间截断。
+- `bullets`：3–5 条，每条最多 60 个字符，格式 `公司 · 事件 · 日期（相对时间）`。晨报的要点按固定优先级排，最多 5 条：截止和面试（最多 2 条）→ 出错的步骤 → 「待人工确认 N 项：需要你决定」→ 进行中的面试没生成备战手册（带真实的 `/prep` 命令，太长就写「命令见晨报」）→ 面试已过、状态还没更新（「Fabrikam AI 面试已过 4 天：记得更新状态」，链接到「今日截止」；有它时，空闲日的补充要点不再写「去看板挑一个 A 级岗位运行 `/tailor`」，这一条就是下一步）→ 新岗位（含 A / B 时）→ 状态变化 → 只有 C 的新岗位 → 花费（放最后，只在未知、大于 $0 或接近每日预算时出现）。有待人工确认时，标题不能写「今天没有紧急事项」。要点是纯文本：不放 emoji 和 Markdown 转义（「A 3 · B 5 · C 4」），也不以「。」结尾（macOS 用「；」把要点连起来）。要点放不下时先缩短公司或岗位，带日期的那一段（「Offer 答复截止 2026-12-21（还剩 2 天）」）从不截断。
+- 晨报出错（写不进晨报、找不到 vault）：标题「❌ 晨报未完成：<原因>」，要点只有「发生了什么」和固定的下一步「在终端运行 landed brief run 查看原因和修复方法」；不放本地路径，也**不放「为什么」**（§7.3 的例外：原因里常有异常文本和路径），也没有链接。详情留在终端和日志里。
+- `link`：一个，文字说明去哪（`link_text`「打开今日晨报」），目标是 `obsidian://open?vault=…&file=…`。只有 Slack 把它作为可点的链接发出去（mrkdwn `<url|打开今日晨报>`）；飞书、Discord、Telegram 只让 `http(s)` 链接可点，`obsidian://` 链接就改成一行文字「打开今日晨报（在 Obsidian 中）」，不带路径和文件名（`notifier._link_as_text`）；macOS 不放链接。
+- **隐私**：只放公司、岗位、日期、数量和花费；绝不放邮件正文、联系人姓名或邮箱、薪资底线，也不放本地路径。
 - 发送失败只记一条 warning 日志，不中断主流程。
 
 | 渠道 | 平台硬限制（实现前查官方文档复核） | 本产品限制 | 级别颜色 |
@@ -636,30 +652,43 @@ for formula, level in [(f"AND({live},$F2<TODAY())", "error"),                   
 | 飞书（自定义机器人） | 请求体 ≤ 20 KB | 全文 ≤ 600 字符 | 用 post 格式；靠 emoji |
 | Discord（Webhook embed） | title 256、description 4096 | 全文 ≤ 600 字符 | embed `color`：success 1142845 · info 2054809 · warning 11553292 · error 11805464 |
 | Telegram（Bot `sendMessage`） | 4096 字符 | 全文 ≤ 600 字符 | 靠 emoji；`parse_mode: "HTML"`，文本要转义 `< > &` |
-| macOS（`osascript`） | 显示约 2 行 | subtitle ≤ 30 字符，正文 ≤ 90 字符（最多 2 条要点用 ` · ` 连接） | 不放链接（点了只会打开脚本编辑器） |
+| macOS（`osascript`） | 显示约 2 行 | subtitle ≤ 30 字符，正文 ≤ 90 字符（最多 2 条要点用「；」连接，因为要点里本身可能有 ` · `；短的要点用不完的字数让给另一条） | 不放链接（点了只会打开脚本编辑器） |
 
-示例（每种渠道一条；Slack、飞书、macOS 是 2026-12-19 的同一条晨报）：
+示例（和 `notifier` 的代码发出的内容一致；Slack、飞书、Telegram 第一条、macOS 是 2026-12-19 的同一条晨报）：
 
 ```text
-Slack   {"text": "☀️ 晨报：2 个截止临近，新增 12 个岗位",
-         "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text":
-         "*☀️ 晨报：2 个截止临近，新增 12 个岗位*\n• Stripe · OA 截止 2026-12-24（还剩 5 天）\n• Datadog · 终面 2026-12-26 10:00（还剩 7 天）\n• 新岗位 12 个：A 3 · B 5 · C 4\n• 待人工确认邮件 1 封 · 昨日花费 $0.42\n<obsidian://open?vault=vault&file=05_Daily_Briefings%2F2026-12-19_Briefing|打开今日晨报>"}}]}
+Slack   {"text": "☀️ 晨报：7 天内 2 项截止或面试，待人工确认 1 项\n• Stripe · OA 截止 2026-12-24（还剩 5 天）\n• …",
+         "blocks": [
+           {"type": "header", "text": {"type": "plain_text", "text": "☀️ 晨报：7 天内 2 项截止或面试，待人工确认 1 项"}},
+           {"type": "section", "text": {"type": "plain_text", "text":
+             "• Stripe · OA 截止 2026-12-24（还剩 5 天）\n• Datadog · 终面 2026-12-26（还剩 7 天）\n• 待人工确认 1 项：需要你决定\n• 新岗位 12 个：A 3 · B 5 · C 4\n• 昨日花费 $0.42"}},
+           {"type": "section", "text": {"type": "mrkdwn", "verbatim": true, "text":
+             "<obsidian://open?vault=vault&amp;file=05_Daily_Briefings%2F2026-12-19_Briefing|打开今日晨报>"}}]}
 
-飞书    {"msg_type": "post", "content": {"post": {"zh_cn": {"title": "☀️ 晨报：2 个截止临近，新增 12 个岗位",
+飞书    {"msg_type": "post", "content": {"post": {"zh_cn": {"title": "☀️ 晨报：7 天内 2 项截止或面试，待人工确认 1 项",
          "content": [[{"tag": "text", "text": "• Stripe · OA 截止 2026-12-24（还剩 5 天）"}],
+                     [{"tag": "text", "text": "• Datadog · 终面 2026-12-26（还剩 7 天）"}],
+                     [{"tag": "text", "text": "• 待人工确认 1 项：需要你决定"}],
                      [{"tag": "text", "text": "• 新岗位 12 个：A 3 · B 5 · C 4"}],
-                     [{"tag": "a", "text": "打开今日晨报", "href": "obsidian://open?…"}]]}}}}
+                     [{"tag": "text", "text": "• 昨日花费 $0.42"}],
+                     [{"tag": "text", "text": "打开今日晨报（在 Obsidian 中）"}]]}}}}
 
 Discord {"embeds": [{"title": "⚠️ Stripe OA 明天截止", "color": 11553292,
-         "description": "• 截止 2026-12-24 23:59（明天）\n• 平台 HackerRank · 60 分钟\n• 备战手册已生成\n路径：04_Interviews/2026-12-22_Stripe_OA_Prep.md"}]}
+         "description": "• 截止 2026-12-24 23:59（明天）\n• 平台 HackerRank · 60 分钟\n• 备战手册已生成，在 Obsidian 的今日晨报里打开"}]}
 
-Telegram <b>❌ 晨报未完成：Gmail 授权已过期</b>
-         • 发生了什么：token 已失效，邮件同步被跳过
-         • 为什么：Google OAuth 刷新令牌被撤销或已过期
-         • 下一步：在电脑上运行 landed setup gmail
-         <a href="obsidian://open?…">打开今日晨报</a>
+Telegram <b>☀️ 晨报：7 天内 2 项截止或面试，待人工确认 1 项</b>
+         • Stripe · OA 截止 2026-12-24（还剩 5 天）
+         • Datadog · 终面 2026-12-26（还剩 7 天）
+         • 待人工确认 1 项：需要你决定
+         • 新岗位 12 个：A 3 · B 5 · C 4
+         • 昨日花费 $0.42
+         打开今日晨报（在 Obsidian 中）
 
-macOS   osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Landed Agent" subtitle (item 2 of argv)' -e 'end run' -- "Stripe OA 还剩 5 天 · 新增 12 个岗位" "☀️ 晨报：2 个截止临近"
+Telegram <b>❌ 晨报未完成：无法写入晨报文件</b>    ← 出错消息：没有「为什么」，没有链接
+         • 发生了什么：无法写入 2026-12-19_Briefing.md，原文件没有被修改
+         • 下一步：在终端运行 landed brief run 查看原因和修复方法
+
+macOS   osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Landed Agent" subtitle (item 2 of argv)' -e 'end run' -- "Stripe · OA 截止 2026-12-24（还剩 5 天）；Datadog · 终面 2026-12-26（还剩 7 天）" "☀️ 晨报：7 天内 2 项截止或面试，待人工确认 1 项"
 ```
 
 macOS 通知必须用 `argv` 传参，**不能**把文本拼进 AppleScript 字符串里：岗位名属于不可信数据（铁律 9），拼接会导致注入。
@@ -700,14 +729,14 @@ macOS 通知必须用 `argv` 传参，**不能**把文本拼进 AppleScript 字�
 - [ ] Excel：冻结表头、筛选、状态色、数据条、漏斗图
 - [ ] 终端：`landed --help`、`landed doctor`、`landed scout run`、`/apply` 确认界面的截图或录屏文本
 - [ ] 通知消息示例（每种渠道一条）
-- [ ] 所有错误提示均包含「原因 + 修复方法」
+- [ ] 所有错误提示均包含「原因 + 修复方法」（推送通知里的「❌ 晨报未完成」除外：只有发生了什么 + 固定的下一步，见 §7.3、§8.5）
 - [ ] README 与 USER_GUIDE 排版：目录清晰、截图清晰、代码块可直接复制
 
 本文件补充的检查项：
 
-- [ ] 代码和 CSS 里没有本文件以外的颜色值（`grep -rE '#[0-9A-Fa-f]{6}'` 只命中 `ui/theme.py` 和 `landed.css`）
+- [ ] 代码和 CSS 里没有本文件以外的颜色值（`grep -rE '#[0-9A-Fa-f]{6}'` 只命中 `src/landed_agent/ui.py`、`landed.css` 和两套简历模板的 CSS `src/landed_agent/templates/resume/{modern_clean,compact_pro}/style.css`）
 - [ ] 每个 status 在 Obsidian、Kanban、Excel、终端、通知五处的标签、图标、颜色与 §3.2 一致
-- [ ] 每条错误都有「发生了什么 / 为什么 / 下一步」；每条成功消息都给出结果路径
+- [ ] 每条错误都有「发生了什么 / 为什么 / 下一步」（唯一例外：推送通知里的出错消息不写「为什么」，§7.3）；每条成功消息都给出结果路径
 - [ ] 投递、花钱、安装定时任务前都会显示「将要做什么 + 如何取消」，并且默认选项是安全的
 
 ---

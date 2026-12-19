@@ -119,9 +119,11 @@ class Token:
 
     @property
     def full_label(self) -> str:
-        """Complete display ``<emoji> <中文> <English>`` (Kanban, legends, notifications)."""
-        if self.label_zh == self.label_en:
-            return f"{self.emoji} {self.label_en}"
+        """Complete display ``<emoji> <中文> <English>`` (Kanban, legends, notifications).
+
+        The English is left out when the Chinese label already holds it (``🛬 已获 Offer``)."""
+        if self.label_en in self.label_zh:
+            return f"{self.emoji} {self.label_zh}"
         return f"{self.emoji} {self.label_zh} {self.label_en}"
 
 

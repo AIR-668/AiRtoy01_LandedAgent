@@ -57,3 +57,31 @@ a.tag[href="#tier-C"] { color: var(--ld-tier-c-fg); background: var(--ld-tier-c-
   padding: 8px 12px; border-bottom: 1px solid var(--background-modifier-border); }
 .landed-dashboard td { padding: 8px 12px; border-bottom: 1px solid var(--background-modifier-border); vertical-align: top; }
 .landed-dashboard tr:hover td { background: var(--background-modifier-hover); }
+/* Stage 8B: muted meta lines, empty states, numbers, briefing tables, Kanban cards. Only Obsidian
+   variables below, so light and dark follow the theme. Type sizes: badges only use 0.875em; spacing
+   stays on the 4-pt scale (DESIGN_SYSTEM §4 / §5). */
+.ld-updated, .ld-empty { color: var(--text-muted); margin: 4px 0 12px; }
+.ld-tier-title { margin: 16px 0 8px; font-weight: 600; }
+.ld-num { text-align: right; font-variant-numeric: tabular-nums; }
+.landed-dashboard .callout .ld-table { margin: 4px 0 0; }
+.landed-note table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.landed-note th { text-align: left; font-weight: 600; color: var(--text-muted);
+  padding: 8px 12px; border-bottom: 1px solid var(--background-modifier-border); }
+.landed-note td { padding: 8px 12px; border-bottom: 1px solid var(--background-modifier-border); vertical-align: top; }
+.landed-dashboard .callout, .landed-note .callout { border-radius: 8px; }
+.ld-num, .ld-nowrap, .ld-countdown { white-space: nowrap; }
+.landed-dashboard th, .landed-note th { white-space: nowrap; }
+/* Narrow panes and phones: a table wider than the note scrolls sideways inside it instead of
+   widening the page (dashboard tables sit in .ld-scroll; briefing tables scroll themselves). */
+.ld-scroll { overflow-x: auto; }
+.landed-briefing table { display: block; max-width: 100%; overflow-x: auto; }
+/* Properties: the dashboard hides them in both modes, the briefing in reading view (documented
+   Obsidian variables --metadata-display-reading / --metadata-display-editing). */
+.landed-dashboard { --metadata-display-reading: none; --metadata-display-editing: none; }
+.landed-briefing { --metadata-display-reading: none; }
+/* Kanban (obsidian-kanban 2.0.51 class names). Unscoped on purpose: the plugin's board view has no
+   cssclasses hook, so these rules apply to every Kanban board in the vault (spacing only). */
+.kanban-plugin__item { border-radius: 8px; }
+.kanban-plugin__item-title-wrapper { padding: 8px 12px; line-height: 1.45; }
+.kanban-plugin__lane-items > * + * { margin-block-start: 8px; }
+.kanban-plugin__lane-title-count { color: var(--text-muted); font-variant-numeric: tabular-nums; }

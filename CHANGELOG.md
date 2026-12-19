@@ -66,6 +66,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   (`landed notify test`); the daily brief as a launchd LaunchAgent (`landed schedule install |
   uninstall | status`, user-run only); `landed doctor`, a full self-check with one fix per problem;
   `/setup-check`. `NOTIFY_CHANNELS=none` (or empty) turns notifications off.
+- Experience layer (Stage 8 part B): the Obsidian dashboard (KPIs, today's tasks, deadlines and
+  interviews in the next 7 days, tables per tier that scroll inside their own box on narrow
+  screens); the generated Kanban board (`landed vault board`, refreshed by `set-status` /
+  `new-job`, hand-written lines backed up first); the daily briefing (a conclusion title, 3–5
+  bullets, 待人工确认 and a run log; keeps ticks and notes, backs up hand edits) with
+  `landed brief run` and `/morning-brief`; static light / dark previews
+  (`scripts/obsidian_preview.py`).
 
 ### Security
 - Guard hook blocks remote branch deletion, mirror/prune pushes, mutating GitHub API calls,
@@ -111,6 +118,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   `env`, never allow `intel` and let file tools write only `vault/.landed/prep/` and
   `vault/.landed/scout/`; `schedule install` refuses a template that runs anything but
   `scripts/run_daily.sh`. `.mcp.json.example` reads keys from the environment (`${VAR}`).
+- Briefing, board and dashboard: text from notes cannot become Dataview queries, wikilinks or
+  mentions; notifications carry no vault paths; a symlinked or unreadable board is refused, never
+  followed or overwritten.
 
 ### Fixed
 - Headless allow-list used `Write(path)`, which Claude Code never matches; now `Edit(path)`.
@@ -120,3 +130,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   except empty / `0` / `false` / `no` / `off` counts.
 - Company names from job sites no longer carry backticks, `%` or invisible characters into file
   names and wikilinks.
+- Excel now highlights an Offer's reply deadline like any other deadline; status labels no longer
+  repeat their English name (「🛬 已获 Offer」); shortened notification lines keep the date.

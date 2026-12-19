@@ -7,9 +7,9 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 8（8A、8B 已通过审查，待合并）；Stage 6、7 已合入 develop |
-| 当前分支 | `develop`；`feature/ops-layer`、`feature/morning-brief` 待合并 |
-| 最新 tag | `v1.0.0-beta.2`（本地，Stage 7） |
+| 当前 Stage | Stage 9（加固、走查与文档）；Stage 0–8 已合入 develop |
+| 当前分支 | `develop`；Stage 9 分支待建 |
+| 最新 tag | `v1.0.0-beta.2`（本地，Stage 7；Stage 8 按 ROADMAP 不打 tag） |
 | 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
 
 ## Stage 简报
@@ -24,6 +24,7 @@
 | 5 | ✅ 完成 | 2026-12-19 | 只读 Gmail（仅 `gmail.readonly`，只调 messages.list/get，token 600）、本地规则 + 分类器（模型判断不能单独改状态）、强证据匹配（线程 / 公司域名 / 招聘系统 + 公司全称 + 岗位）才改状态，其余进晨报「待人工确认」并在之后重新核对；防 Dataview 注入；`landed setup gmail` 引导授权；安全审查发现的「只凭公司名就改错岗位」已修复。真实同步待 `credentials.json` |
 | 6 | ✅ 完成 | 2026-12-19 | 面经情报：Tavily / Exa 统一检索（结果的 SHA-256 记在 SQLite，只有 CLI 自己写的结果才能拿去抓取）、crawl4ai 抓取（遵守 robots.txt、7 天缓存、清洗网页并标记可疑指令）、STAR 只从你 vault 里的故事挑选并列出缺口、备战手册（时间与倒计时、今天要做、优先准备、带来源和强 / 中 / 弱标注的情报、Tasks 复习计划，重建时保留你的笔记和勾选）；`landed intel …` / `landed prep …`、`/prep` + 只读 `intel-researcher`；安全审查 6 轮的问题全部修复（含用大小写不同的 vault 路径绕过录制页限制）。真实检索待搜索 Key |
 | 7 | ✅ 完成 | 2026-12-19 | 半自动投递（默认 assist 模式；auto 只能在你自己的 `.env` 里打开，仍会对验证码、登录和开放题暂停）：专用 Chrome 只监听 127.0.0.1、拒绝日常浏览器配置；投递前检查（简历已过审计、个人资料、Chrome、是否投过）；Playwright 确定性填表，个人或含糊的问题一律留给你；完整核对清单和截图路径；最终提交要你在对话里说「提交」并在权限弹窗里批准，口令一次性、30 分钟过期；提交被打断或没确认时保持「提交未确认」，直到你用 `apply resolve` 说明结果，状态文件损坏也按这个处理；browser-use 在 v1.0 关闭（它会在你电脑上执行 AI 生成的代码）；代码 / 安全 / UI 审查 4 轮全部修复；本地假表单用无头 Chromium 端到端通过。真实网站待你亲自体验 |
+| 8 | ✅ 完成 | 2026-12-19 | 体验层：总控台（KPI、今日待办、7 天内截止与面试倒计时、按级别分组的岗位表，窄屏不溢出）、自动生成的投递进度看板（手动加的内容刷新前先备份）、每日晨报（结论标题 + 3–5 条要点、待人工确认、运行记录，保留你的勾选和笔记）、`landed brief run`；通知（macOS、Slack、飞书、Discord、Telegram，纯文本、防 @ 注入、不显示路径）、`landed doctor` 自检、`landed schedule` 管理每天 08:00 的只读定时任务；离线晨报在临时 vault 上通过。真实 Obsidian 截图、试跑定时任务和通知渠道待你确认 |
 
 ## 关键决策
 
@@ -70,7 +71,12 @@
    - 总控台「今日待办」和「待人工确认」两个 Tasks 查询能列出任务，在查询结果里直接勾选可以生效；
    - 投递进度看板：Rejected / Ghosted 两列默认折叠，卡片上的日期标签显示正常，第一列是「ℹ️ 只读看板」；
    - 默认主题和 Minimal 主题、浅色和深色各看一次；
-   - 截 3 张真实截图（总控台、看板、晨报）发给我，替换 README 里的静态预览。
+   - 截 3 张真实截图（总控台、看板、晨报）发给我，替换 README 里的静态预览；
+   - 晨报里的表格在「阅读视图」和「实时预览」里都正常（表格设成了可横向滚动的块）；手机上在表格里左右滑动是滚动表格，而不是打开侧边栏；倒计时那一格是粗体；
+   - 看板上已经过去的日期（例如面试已过的卡片）是不是被标成了逾期样式；
+   - `vault/.landed/board/backup/` 里的备份不会出现在 Tasks、Dataview 和看板里；
+   - 「待人工确认」查询的 `sort by path reverse`（最新的晨报在前）在你安装的 Tasks 版本里有效；在总控台勾选后，晨报标题里的「（N）」会不会跟着变；
+   - 默认主题里 `warning` 和 `question` 两种提示框颜色相同，只靠图标和标题区分，看看是否容易分清。
 4. **试跑一次每日任务**：`bash scripts/run_daily.sh`（需已登录 Claude Code）。确认 `/morning-brief` 在 `--restricted` 模式下能加载项目命令；若不能，把日志 `logs/daily/<日期>.log` 发给我（日志已脱敏）。
 5. **连接你自己的 Gmail（只读）**，详细步骤见 `docs/USER_GUIDE.md`「Gmail 授权」：
    ① 在 Google Cloud 创建项目并启用 Gmail API；② OAuth 同意屏幕选「外部」并保持「测试」状态，把**你自己的求职 Gmail 账号**加为测试用户，范围只勾 `gmail.readonly`；③ 创建「桌面应用」OAuth 客户端，下载 JSON，改名为 `credentials.json` 放进仓库根目录；④ 在你自己的终端运行 `uv run landed setup gmail`，用这个账号登录；⑤ 终端会显示打码后的授权账号（如 `ch…ee@example.com`），确认无误后运行 `uv run landed gmail sync --dry-run`。测试状态的应用刷新令牌 7 天过期，过期后重新运行 `uv run landed setup gmail`。
@@ -259,21 +265,22 @@
 
 ### Stage 8：体验层（Obsidian 总控台、晨报、通知、定时任务）
 
-**分支**：`feature/obsidian-ux`、`feature/notifier`、`feature/morning-brief`、`feature/scheduler`
-- [ ] `ui-ux-designer` 主导 Obsidian 体验精修：
+**分支**：`feature/obsidian-ux`、`feature/notifier`、`feature/morning-brief`、`feature/scheduler`（实际合并为两个分支：`feature/ops-layer` = 通知、定时任务、自检；`feature/morning-brief` = 总控台、看板、晨报）
+- [x] `ui-ux-designer` 主导 Obsidian 体验精修：
   - `00_Dashboard/🎯 求职总控台.md`：顶部 KPI（本周新增 / 已投 / 面试中 / Offer）、漏斗转化率、今日待办、7 天内截止与面试倒计时、按 tier 分组的岗位表、最近动态；用 Dataview（必要时 DataviewJS）+ callout 布局
   - `📋 投递进度看板.md`：Kanban 列与 status 一一对应，卡片显示公司、岗位、匹配分、截止日
   - `.obsidian/snippets/landed.css`：按 DESIGN_SYSTEM 的状态色徽章、表格样式、卡片间距，深浅色模式都好看
   - 所有模板笔记统一的标题层级、callout 用法、emoji 规范
   - 在示例 vault 上截图（浅色 + 深色）存入 `docs/assets/`，用于 README 和使用说明
-- [ ] `notifier.py`：统一 `send(title, body, level)`，支持 Slack、飞书、Discord、Telegram、macOS（`osascript`）；消息排版简洁（标题一句话结论 + 3–5 行要点 + 打开链接），失败不影响主流程
-- [ ] `.claude/commands/morning-brief.md`：`/sync-gmail` → `/scout` → 为新 OA/面试生成 prep → `05_Daily_Briefings/<date>_Briefing.md`（新岗位 Top N、状态变化、今日截止、面试倒计时、待人工确认、昨日 LLM 花费）→ 推送摘要
-- [ ] `scripts/run_daily.sh`：`claude -p "/morning-brief"`，锁文件防重入、日志落盘、超时；**用只读与分析工具的白名单**（`--allowedTools`），显式禁止 apply 相关命令
-- [ ] `scripts/launchd/com.landedagent.daily.plist.example`（每天 08:00）与 crontab 示例；`landed schedule install / uninstall / status` 一键管理
-- [ ] `.claude/commands/setup-check.md` + `landed doctor`：一键诊断（依赖、vault、`.env` 变量、Gmail token、Chrome 端口、MCP、预算），以清单形式显示 ✓/✗ 与每项修复命令
-- [ ] 测试：notifier（mock HTTP）、晨报生成（假 vault）、定时脚本不可能触发投递（测试证明）
+- [x] `notifier.py`：统一 `send(title, body, level)`（实际：`send(Notification(title, lines, url, level))`），支持 Slack、飞书、Discord、Telegram、macOS（`osascript`）；消息排版简洁（标题一句话结论 + 3–5 行要点 + 打开链接），失败不影响主流程
+- [x] `.claude/commands/morning-brief.md`：`/sync-gmail` → `/scout` → 为新 OA/面试生成 prep → `05_Daily_Briefings/<date>_Briefing.md`（新岗位 Top N、状态变化、今日截止、面试倒计时、待人工确认、昨日 LLM 花费）→ 推送摘要
+- [x] `scripts/run_daily.sh`：`claude -p "/morning-brief"`，锁文件防重入、日志落盘、超时；**用只读与分析工具的白名单**（`--allowedTools`；实际写在 `scripts/headless.settings.json` 的 `permissions.allow`，配合 `--restricted`、`--tools Bash,Read,Write` 和 guard hook），显式禁止 apply 相关命令
+- [x] `scripts/launchd/com.landedagent.daily.plist.example`（每天 08:00）与 crontab 示例；`landed schedule install / uninstall / status` 一键管理
+- [x] `.claude/commands/setup-check.md` + `landed doctor`：一键诊断（依赖、vault、`.env` 变量、Gmail token、Chrome 端口、MCP、预算），以清单形式显示 ✓/✗ 与每项修复命令
+- [x] 测试：notifier（mock HTTP）、晨报生成（假 vault）、定时脚本不可能触发投递（测试证明）
 
 **验收**：手动运行 `scripts/run_daily.sh` 生成晨报（有 Webhook 则收到推送）；总控台截图达到第 6 部分 UI/UX 标准。
+实际：在临时 vault 上离线运行 `landed brief run --skip-gmail --skip-scout --no-notify` 生成了晨报、刷新了 Excel 和看板；`run_daily.sh --dry-run` 打印出受限的 headless 命令。真正的 `run_daily.sh`（会启动 headless Claude、联网、写你的 vault）留给你：见「需要我手动做」#4。总控台截图目前是静态预览，真实截图见 #3。
 
 **Tag**：无 → 继续。
 
