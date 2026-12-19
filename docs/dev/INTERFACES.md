@@ -150,6 +150,9 @@ CLI: `landed llm usage [--day YYYY-MM-DD]`, `landed llm budget`.
 
 ## 2. Vault file formats (contract between the template, the parsers and the docs)
 
+General: files whose name starts with `_` (e.g. `_Job_Template.md`) are templates and are ignored by
+every tool (list, export, validate, dashboard queries exclude them with `WHERE !startswith(file.name, "_")`).
+
 ### 2.1 Job note `02_Jobs/<YYYY-MM-DD>_<Company>_<Role>.md`
 File name parts: characters `\/:*?"<>|#^[]` removed, whitespace → `-`, each part ≤ 60 chars.
 `job_id` = `<company-slug>-<role-slug ≤ 40>-<YYYYMMDD>` (lower-case ASCII, `-` separated); a `-2`, `-3`
@@ -335,3 +338,125 @@ Body sections: `## 概览`, `## 在招岗位` (Dataview query), `## 面试情报
 ### 2.8 Interview prep `04_Interviews/<YYYY-MM-DD>_<Company>_<Stage>_Prep.md` and briefing
 `05_Daily_Briefings/<YYYY-MM-DD>_Briefing.md` — frontmatter `type: interview_prep` (company, job_id,
 stage, interview_date, generated, sources) / `type: briefing` (date). Detailed layout in Stage 6/8.
+
+## 3. Stage 2 — data layer
+
+### `schemas.py` (models)
+```python
+class JobNote(BaseModel):                       # model_config: extra="allow", validate_assignment=True
+    type: Literal["job"] = "job"
+    job_id: str
+    company: str                                # always stored as "[[Name]]" (validator wraps bare names)
+    role: str
+    location: str | None = None; salary_range: str | None = None; source: str | None = None
+    apply_url: str | None = None
+    match_score: int | None = None              # 0..100
+    score_skill: int | None = None; score_visa: int | None = None; score_salary: int | None = None  # 1..5
+    tier: Tier = Tier.C
+    status: JobStatus = JobStatus.DISCOVERED
+    discovered_date: date | None = None; applied_date: date | None = None
+    last_email_date: date | None = None; next_deadline: date | None = None
+    next_deadline_label: str | None = None
+    resume_pdf: str | None = None; prep_doc: str | None = None
+    gmail_thread_id: str | None = None; receipt: str | None = None
+    tags: list[str] = []
+    @property company_name -> str               # "[[Tailspin Payments|Tailspin]]" -> "Tailspin Payments"
+    def to_frontmatter(self) -> dict[str, Any]  # contract key order (§2.1) + extras; dates stay `date`
+class TimelineEntry(BaseModel): day: date; text: str
+    def render(self) -> str                      # "- **2026-12-20**：text"
+    @classmethod def parse(cls, line: str) -> TimelineEntry | None
+class CompanyNote(BaseModel): type="company"; name; domains: list[str]=[]; careers_url: str|None;
+    ats: str|None; values_framework: str = "generic"; tags: list[str]=[]   (extra="allow")
+class InterviewPrep(BaseModel): type="interview_prep"; company; job_id; stage; interview_date: date|None;
+    generated: date; sources: int = 0
+@dataclass(frozen=True) class JobRecord: path: Path; job: JobNote
+class StatusHistorySink(Protocol):
+    def record_status(self, job_id: str, from_status: str, to_status: str, *, note: str = "",
+                      source: str = "manual", at: datetime | None = None) -> None
+```
+
+### `state_machine.py`
+```python
+ALLOWED_TRANSITIONS: Mapping[JobStatus, frozenset[JobStatus]]    # §2.2
+def allowed_targets(current: JobStatus) -> list[JobStatus]
+def can_transition(current: JobStatus, target: JobStatus) -> bool
+def check_transition(current: JobStatus, target: JobStatus, *, force: bool = False) -> None  # InvalidTransitionError
+```
+
+### `vault_io.py`
+```python
+SECTION_DIAGNOSIS = "匹配度诊断"; SECTION_TIMELINE = "邮件与状态时间线"; SECTION_JD = "原始 JD 归档"
+@dataclass class Note: path: Path; metadata: dict[str, Any]; content: str
+def atomic_write_text(path: Path, text: str) -> None          # tmp file in same dir + fsync + os.replace
+def read_note(path: Path) -> Note
+def write_note(note: Note) -> None                             # yaml: sort_keys=False, allow_unicode=True
+def load_job(path: Path) -> JobNote                           # SchemaValidationError (file, field, msg, fix)
+def iter_job_files(vault: VaultPaths) -> Iterator[Path]        # 02_Jobs/*.md, skips "_" prefix
+def list_jobs(vault, *, status: Collection[JobStatus] | None = None, tier: Collection[Tier] | None = None,
+              company: str | None = None) -> list[JobRecord]   # invalid notes are skipped + logged
+def validate_vault(vault) -> ValidationReport                 # ok, checked, errors[ValidationIssue(path, field, message, fix)], warnings
+def find_job(vault, ref: str) -> JobRecord                    # job_id | file stem | path; JobNotFoundError w/ difflib suggestions
+def job_filename(day: date, company: str, role: str) -> str
+def make_job_id(company: str, role: str, day: date, existing: Collection[str] = ()) -> str
+def create_job_note(vault, job: JobNote, *, diagnosis: str = "", jd_markdown: str = "",
+                    exist_ok: bool = False) -> Path           # body skeleton per §2.1; duplicate job_id → VaultError
+def update_job(vault, ref: str, **fields: Any) -> JobRecord   # validated; unknown keys/order preserved
+def get_section(content: str, title: str) -> str | None
+def set_section(content: str, title: str, markdown: str) -> str   # pure; creates the H2 if missing
+def replace_section(path: Path, title: str, markdown: str) -> None
+def append_timeline(path: Path, entry: TimelineEntry) -> bool # idempotent, newest-first; False if already present
+def set_status(vault, ref: str, new_status: JobStatus, *, note: str = "", day: date | None = None,
+               source: str = "manual", force: bool = False,
+               history: StatusHistorySink | None = None) -> JobRecord
+    # check_transition → status (+ applied_date when entering Applied and empty) → timeline
+    # "状态 Old → New（note）" (+ "(manual override)" when forced) → history.record_status(...)
+def ensure_company_note(vault, name: str, *, domains: Collection[str] = (), careers_url: str | None = None,
+                        ats: str | None = None) -> Path      # creates 03_Companies/<Name>.md if missing (merges domains)
+```
+
+### `dedup_store.py` (SQLite via `db.py`, migration v2)
+```python
+TRACKING_PARAMS: frozenset[str]   # utm_*, gclid, fbclid, msclkid, ref, refId, trk, trackingId, src, source, lever-source, gh_src, ...
+def normalize_url(url: str) -> str   # lower-case scheme/host, drop fragment + tracking params + trailing "/", sort query;
+                                     # LinkedIn → https://www.linkedin.com/jobs/view/<id>; Greenhouse/Lever keep job path
+def url_hash(url: str) -> str        # sha256(normalized)[:16]
+def fingerprint(company: str, title: str, location: str = "") -> str   # normalised text (case, punctuation,
+                                     # Inc/LLC/Ltd/Corp suffixes, seniority kept) → sha256[:16]
+class DedupStore:                    # context manager; implements StatusHistorySink
+    def __init__(self, db_path: Path) -> None
+    def is_seen(self, *, url: str | None = None, company: str | None = None, title: str | None = None,
+                location: str = "") -> bool                   # url hash OR company+title fingerprint
+    def mark_seen(self, *, url: str, company: str, title: str, source: str, location: str = "",
+                  job_id: str | None = None, seen_at: datetime | None = None) -> bool   # True if new
+    def link_job(self, *, url: str, job_id: str) -> None
+    def mark_applied(self, job_id: str, *, applied_at: datetime | None = None) -> None
+    def is_applied(self, job_id: str) -> bool
+    def record_status(...)  # StatusHistorySink
+    def status_history(self, job_id: str) -> list[StatusChange]
+    def is_email_processed(self, message_id: str) -> bool
+    def mark_email_processed(self, message_id: str, *, thread_id: str | None, job_id: str | None,
+                             category: str, processed_at: datetime | None = None) -> None
+    def stats(self) -> dict[str, int]
+# v2 tables: jobs_seen(url_hash PK, fingerprint IDX, company, title, location, url, source, first_seen,
+#            job_id, applied_at) · status_history(id PK, job_id IDX, from_status, to_status, note, source, at)
+#            · processed_emails(message_id PK, thread_id, job_id, category, processed_at)
+```
+
+### `excel_exporter.py`
+```python
+COLUMNS: list[ColumnSpec]   # 公司 · 岗位 · 评级 · 匹配分 · 状态 · 截止/面试日 · 截止说明 · 地点 · 薪资 · 来源 ·
+                            # 发现日期 · 投递日期 · 最后邮件 · 投递链接 · Obsidian · job_id
+@dataclass class ExportResult: path: Path; rows: int; by_status: dict[str, int]; generated_at: datetime
+def export_tracker(vault: VaultPaths, *, out: Path | None = None, today: date | None = None) -> ExportResult
+```
+- Sheet "岗位总表": styled header, freeze row 1, autofilter, auto widths (CJK chars count double, capped),
+  status fills/fonts from `ui.STATUS_TOKENS` (+ label text, never color alone), tier fills, match-score
+  data bar, deadline conditional formatting with `TODAY()` (overdue / ≤ 3 days / ≤ 7 days), clickable
+  apply URL, an `obsidian://open?vault=<vault dir name>&file=<relative path>` link per row.
+- Sheet "漏斗统计": counts per status (all 9, zero rows included), stage conversion rates, a bar chart.
+- Atomic write; Excel is never read back.
+
+### CLI (Stage 2)
+`landed vault validate` (exit 4 on errors) · `landed vault list [--status S] [--tier T]` ·
+`landed vault show <ref>` · `landed vault new-job --company C --role R [--url --location --source --tier --score --jd-file --date]` ·
+`landed vault set-status <ref> <status> [--note] [--date] [--force]` · `landed export excel [--out PATH]`.
