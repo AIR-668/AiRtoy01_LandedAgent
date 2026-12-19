@@ -10,6 +10,7 @@ Blocks (exit code 2, reason on stderr):
   * `git commit` while the current branch is `main` or `develop`
   * `git reset --hard` and `git clean -x/-X` (would wipe the ignored vault/ and .env)
   * deleting the private `vault/` directory or anything inside it
+  * editing any Master_Resume.md (iron rule 1; opt-in LANDED_ALLOW_MASTER_EDIT=1, never headless)
 
 Headless mode (LANDED_HEADLESS=1, set by scripts/run_daily.sh) is an allow-list instead:
 only single `uv run landed --json <read-only workflow>` commands may run (never `apply`), and
@@ -23,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -58,6 +60,24 @@ FIND_DELETE_VAULT_RE = re.compile(
 )
 MV_VAULT_RE = re.compile(r"\bmv\b\s+(?:-\S+\s+)*" + VAULT_PATH)
 PROTECTED_BRANCHES = {"main", "develop"}
+# Iron rule 1: the Master Résumé is the user's own record of facts. If Claude could edit it, a
+# fabricated "fact" would pass the fact audit, so agents may read it but never change it.
+MASTER_RESUME = "master_resume.md"
+MASTER_RE = re.compile(r"(?i)(?<![\w.-])master_resume\.md(?![\w.-])")
+CONTROL_TOKENS = {";", "&&", "||", "|", "&", "(", ")", "|&", ";;"}
+REDIRECT_TOKENS = {">", ">>", ">|", "&>", "&>>"}
+WRAPPERS = {"sudo", "command", "env", "nice", "nohup", "time", "exec", "builtin"}
+REMOVERS = {"rm", "unlink", "truncate", "shred", "trash", "srm", "mv"}
+COPIERS = {"cp", "ln", "rsync", "install", "ditto", "scp"}
+IN_PLACE_EDITORS = {"sed", "gsed", "perl", "ruby"}
+IN_PLACE_FLAG_RE = re.compile(r"^-[a-zA-Z]*i|^--in-place")
+SCRIPT_WRITE_RE = re.compile(r"\bopen\s*\(|write_text|write_bytes|writeFile|\.write\(")
+GIT_WRITE_MSG_RE = re.compile(r"^\s*git\b(?:\s+-C\s+\S+)?\s+(?:commit|tag)\b")
+MASTER_MESSAGE = (
+    "Master_Resume.md is the user's own fact record (iron rule 1): agents may read it but "
+    "never change it, so the fact audit can't be fooled. Ask the user to edit it in Obsidian "
+    "(or start Claude Code with LANDED_ALLOW_MASTER_EDIT=1 for a session they supervise)."
+)
 QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 
 HEADLESS_ALLOWED_RE = re.compile(
@@ -99,6 +119,91 @@ def deny(reason: str) -> None:
 
 def headless() -> bool:
     return os.environ.get("LANDED_HEADLESS") == "1"
+
+
+def master_edit_allowed() -> bool:
+    return os.environ.get("LANDED_ALLOW_MASTER_EDIT") == "1" and not headless()
+
+
+def is_master_resume(path: str) -> bool:
+    return os.path.basename(path.replace("\\", "/")).lower() == MASTER_RESUME
+
+
+def _program(tokens: list[str]) -> tuple[str, list[str]]:
+    """The command name (basename, wrappers and VAR=value skipped) and its arguments."""
+    i = 0
+    while i < len(tokens) and (
+        tokens[i] in WRAPPERS or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[i])
+    ):
+        i += 1
+    if i >= len(tokens):
+        return "", []
+    return os.path.basename(tokens[i]), tokens[i + 1 :]
+
+
+def _master_write(tokens: list[str]) -> bool:
+    """True when one simple command writes, moves or deletes a Master_Resume.md."""
+    args: list[str] = []
+    skip = False
+    for i, token in enumerate(tokens):
+        if skip:
+            skip = False
+            continue
+        if token in REDIRECT_TOKENS:
+            target = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if MASTER_RE.search(target):
+                return True
+            skip = True
+            continue
+        if token in {">&", "<&", "<", "<<", "<<<", "2", "1"} and i + 1 < len(tokens):
+            # fd duplication (2>&1), input redirects and bare fd numbers never write the master
+            if token in {">&", "<&", "<", "<<", "<<<"}:
+                skip = True
+            continue
+        args.append(token)
+    prog, rest = _program(args)
+    if prog in {"git", ""} or not any(MASTER_RE.search(a) for a in rest):
+        return False
+    positional = [a for a in rest if not a.startswith("-")]
+    checks = {
+        "remove": prog in REMOVERS or prog == "tee",
+        "in_place": prog in IN_PLACE_EDITORS and any(IN_PLACE_FLAG_RE.match(a) for a in rest),
+        "copy_to": prog in COPIERS and bool(positional) and bool(MASTER_RE.search(positional[-1])),
+        "dd_of": prog == "dd" and any(a.startswith("of=") and MASTER_RE.search(a) for a in rest),
+    }
+    return any(checks.values())
+
+
+def check_bash_master(command: str) -> None:
+    """Tripwire against Bash edits of Master_Resume.md (iron rule 1).
+
+    This catches the ordinary ways (redirects, tee, cp/mv/rm, sed -i, inline scripts that open
+    it) without blocking reads, `2>/dev/null` or commit messages that mention the file. It is not
+    a sandbox: a determined script (globs, encoded paths) can get past it. The real guarantees
+    are that the landed CLI refuses to write into 01_Profile_Base/ and that the file tools
+    are blocked outright.
+    """
+    if master_edit_allowed() or not MASTER_RE.search(command):
+        return
+    git_message = bool(GIT_WRITE_MSG_RE.match(command))
+    if not git_message:
+        for line in command.splitlines():
+            if MASTER_RE.search(line) and SCRIPT_WRITE_RE.search(line):
+                deny(MASTER_MESSAGE)
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:  # unbalanced quotes: fall back to a plain split
+        tokens = command.split()
+    simple: list[str] = []
+    for token in [*tokens, ";"]:
+        if token in CONTROL_TOKENS:
+            if simple and _master_write(simple):
+                deny(MASTER_MESSAGE)
+            simple = []
+        else:
+            simple.append(token)
 
 
 def check_bash_headless(command: str) -> None:
@@ -144,6 +249,7 @@ def check_bash(command: str, cwd: str) -> None:
         deny("deleting vault/ (real personal data) requires explicit user confirmation.")
     if MV_VAULT_RE.search(command):
         deny("moving vault/ (real personal data) requires explicit user confirmation.")
+    check_bash_master(command)
     if COMMIT_RE.search(flags):
         branch = current_branch(cwd)
         if branch in PROTECTED_BRANCHES:
@@ -173,6 +279,8 @@ def main() -> None:
         path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
         if path and is_secret_path(path):
             deny("access to secret files is not allowed: " + os.path.basename(path))
+        if path and tool != "Read" and is_master_resume(path) and not master_edit_allowed():
+            deny(MASTER_MESSAGE)
         if path and tool != "Read" and headless():
             check_headless_write(path, cwd)
     elif tool in {"Grep", "Glob"}:
