@@ -13,7 +13,7 @@ invisible / bidi / homoglyph characters, so the text the audit checks is the tex
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -78,6 +78,11 @@ class TailoredSkillGroup(_Strict):
     source_fact_ids: list[CleanStr] = Field(min_length=1)
 
 
+#: A JD keyword the drafter targets. JD text is untrusted (iron rule 9) and keywords are written
+#: into the job note's ATS table, so they must be one short line without markup characters.
+Keyword = Annotated[CleanStr, Field(min_length=1, max_length=60, pattern=r"^[^\r\n<>]+$")]
+
+
 class TailoredResume(_Strict):
     """The tailored résumé for one job."""
 
@@ -88,4 +93,4 @@ class TailoredResume(_Strict):
     summary: list[TailoredBullet] = Field(default_factory=list)
     sections: list[TailoredSection]
     skills: list[TailoredSkillGroup] = Field(default_factory=list)
-    target_keywords: list[CleanStr] = Field(default_factory=list)
+    target_keywords: list[Keyword] = Field(default_factory=list, max_length=40)

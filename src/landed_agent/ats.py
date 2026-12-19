@@ -26,6 +26,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from landed_agent.fact_bank import GENERIC_WORDS, _is_initial, extract_proper_nouns
+from landed_agent.schemas import single_line
 
 __all__ = [
     "LEXICON",
@@ -678,6 +679,20 @@ def extract_keywords(
     return [k for k in ordered if k.lower() not in excluded]
 
 
+def _md_text(keyword: str) -> str:
+    """One keyword as safe note text: a single line with no HTML comments or tags.
+
+    Keywords can come from the (untrusted) JD, and the table sits between ``landed:ats``
+    comment markers that a stray ``<!--`` / ``-->`` would break.
+    """
+    return single_line(keyword).replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _md_cell(keyword: str) -> str:
+    """:func:`_md_text` for a table cell (``|`` escaped)."""
+    return _md_text(keyword).replace("|", "\\|")
+
+
 class AtsRow(BaseModel):
     """Whether one keyword appears before (master) and after (tailored)."""
 
@@ -709,14 +724,13 @@ class AtsReport(BaseModel):
             "| :--- | :---: | :---: |",
         ]
         for row in self.rows:
-            keyword = row.keyword.replace("|", "\\|")
-            lines.append(f"| {keyword} | {_mark(row.before)} | {_mark(row.after)} |")
+            lines.append(f"| {_md_cell(row.keyword)} | {_mark(row.before)} | {_mark(row.after)} |")
         lines.append("")
         if self.added:
-            lines.append(f"新增：{'、'.join(self.added)}")
+            lines.append(f"新增：{'、'.join(_md_text(k) for k in self.added)}")
         if self.missing:
             lines.append(
-                f"仍缺：{'、'.join(self.missing)}"
+                f"仍缺：{'、'.join(_md_text(k) for k in self.missing)}"
                 "（母版里没有的技能不要硬加，可以在 Cover Letter 里说明）"
             )
         return "\n".join(lines) + "\n"
