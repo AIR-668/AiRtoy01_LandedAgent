@@ -1,7 +1,7 @@
 ---
 description: 🧭 Job radar — scrape new postings, dedupe, score (skill / visa / salary) and file A/B jobs into the vault
 argument-hint: [--dry-run] [--limit N] [--fixture PATH] [--backend auto|openai|claude]
-allowed-tools: Bash(uv run landed:*), Read, Write
+allowed-tools: Bash(uv run landed --json scout:*), Read(./vault/**), Edit(./vault/.landed/scout/**)
 ---
 
 # /scout $ARGUMENTS

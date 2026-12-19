@@ -115,7 +115,24 @@ LANDED_MODULES = {"landed_agent", "landed_agent.cli", "landed_agent.__main__"}
 # A landed sub-command group the shell cannot change: plain lowercase words (vault, apply, …).
 STATIC_GROUP_RE = re.compile(r"[a-z][a-z-]*")
 # Programs that run another program from their arguments (`uv run landed`, `xargs landed`).
-RUNNERS = WRAPPERS | {"uv", "uvx", "xargs", "timeout", "caffeinate", "find", "watch", "parallel"}
+RUNNERS = WRAPPERS | {
+    "uv",
+    "uvx",
+    "xargs",
+    "timeout",
+    "gtimeout",
+    "caffeinate",
+    "find",
+    "watch",
+    "parallel",
+    "arch",
+    "stdbuf",
+    "setsid",
+    "poetry",
+    "pipx",
+    "hatch",
+    "pdm",
+}
 SEPARATOR_IN_WORD_RE = re.compile(r"[\s;&|()<>]")
 APPLY_SUBMIT_MESSAGE = (
     "This submits a real job application (iron rule 4). Approve only if you, the user, said "
@@ -348,7 +365,7 @@ def _landed_calls(simple: "list[str]") -> "list[int]":
     for j in range(i + 1, len(simple)):
         word = simple[j]
         module = simple[j - 1] == "-m" and word.lower() in LANDED_MODULES
-        if module or (program in RUNNERS and os.path.basename(word).lower() == "landed"):
+        if module or os.path.basename(word).lower() == "landed":  # python .venv/bin/landed too
             calls.append(j)
     return calls
 

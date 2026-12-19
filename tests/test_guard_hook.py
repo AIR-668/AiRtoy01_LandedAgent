@@ -443,6 +443,10 @@ APPLY_SUBMITS = [
     'uv run landed --json $"apply" submit x',
     "uv run LANDED --json app''ly submit x",
     "echo x | xargs uv run landed --json $'\\x61pply' submit",
+    "python .venv/bin/landed --json $'\\x61pply' submit x",
+    "arch -arm64 uv run landed --json $'\\x61pply' submit x",
+    "stdbuf -o0 uv run landed --json ${Z:-app}ly submit x",
+    "poetry run landed --json ${Z:-app}ly submit x",
 ]
 NOT_APPLY_SUBMITS = [
     "uv run landed --json apply start acme-x",
@@ -535,6 +539,20 @@ def test_headless_denies_inputs_it_cannot_read(raw: str) -> None:
         check=False,
     )
     assert result.returncode == 2, raw
+
+
+def test_slash_commands_never_pre_approve_landed_wholesale() -> None:
+    """A command's allowed-tools apply while it runs; a broad rule would undo settings.json."""
+    commands = sorted((GUARD.parents[1] / "commands").glob("*.md"))
+    assert commands
+    for path in commands:
+        header = path.read_text(encoding="utf-8").split("\n---", 1)[0]
+        rules = next((ln for ln in header.splitlines() if ln.startswith("allowed-tools:")), "")
+        assert "Bash(uv run landed:*)" not in rules, path.name
+        assert "Bash(uv:*)" not in rules, path.name
+        assert "apply submit" not in rules, path.name
+        assert "landed --json apply:*" not in rules, path.name
+        assert "landed --json intel:*" not in rules, path.name  # free-URL fetches prompt
 
 
 def test_project_settings_always_ask_before_apply_submit() -> None:
