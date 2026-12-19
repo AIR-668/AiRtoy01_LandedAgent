@@ -191,8 +191,27 @@ def test_headless_blocks_everything_else(repo: Path, command: str) -> None:
     assert result.returncode == 2, command
 
 
+@pytest.mark.parametrize("value", ["true", "yes", " 1 ", "TRUE", "on"])
+def test_any_headless_value_the_cli_honours_also_locks_the_guard(repo: Path, value: str) -> None:
+    env = {"LANDED_HEADLESS": value}
+    result = run_guard("Bash", {"command": "git status"}, cwd=repo, extra_env=env)
+    assert result.returncode == 2, value
+
+
+@pytest.mark.parametrize("value", ["", "0", "false", "no", "off", " Off "])
+def test_off_values_leave_interactive_mode(repo: Path, value: str) -> None:
+    env = {"LANDED_HEADLESS": value}
+    result = run_guard("Bash", {"command": "git status"}, cwd=repo, extra_env=env)
+    assert result.returncode == 0, value
+
+
 def test_headless_fails_closed_on_unparsable_input(repo: Path) -> None:
-    for raw in ("not json", "[1, 2]"):
+    for raw in (
+        "not json",
+        "[1, 2]",
+        '{"tool_name": "Bash", "tool_input": [1]}',
+        '{"tool_name": "Bash", "tool_input": {"command": 5}}',
+    ):
         result = subprocess.run(
             [sys.executable, str(GUARD)],
             input=raw,
@@ -340,13 +359,35 @@ APPLY_SUBMITS = [
     "/abs/.venv/bin/landed apply submit x --nonce 1",
     "uv run python -m landed_agent apply submit x --nonce 1",
     'uv run python -c "from landed_agent import auto_applier as a; a.submit_application(1)"',
+    # the sub-command hidden from a word match: quoting, variables, indirection
+    "uv run landed --json apply $'submit' x",
+    "S=submit; uv run landed --json apply $S x",
+    "uv run landed --json apply ${S:-submit} x",
+    "echo submit | xargs -I{} uv run landed --json apply {} x",
+    'f() { uv run landed apply "$@"; }; f submit x',
+    "bash -c 'uv run landed apply submit x'",
+    'eval "uv run landed apply submit x"',
+    "uv run python -c \"from landed_agent.cli import app; app(['apply', 'submit', 'x'])\"",
+    "uv run python -c \"import landed_agent.auto_applier as a; getattr(a, 'submit_application')\"",
+    'git commit -m "$(uv run landed apply submit x)"',
+    'git commit -m "`uv run landed apply submit x`"',
+    # anything but the exact `uv run landed --json apply preflight|start|abort` form asks
+    "uv run landed apply start x",
+    "LANDED_ENV_FILE=/a/b.env uv run landed --json apply start x",
+    "uv run --env-file e landed --json apply start x",
+    "uv run landed --json apply start x --answer submit",
 ]
 NOT_APPLY_SUBMITS = [
     "uv run landed --json apply start acme-x",
     "uv run landed --json apply preflight acme-x",
     "uv run landed --json apply abort acme-x",
+    'uv run landed --json apply start acme-x --answer "why_us=I like it; really"',
     "uv run pytest -q tests/test_auto_applier.py tests/test_submit_guard.py",
+    "uv run ruff check src/landed_agent/cli_apply.py src/landed_agent/auto_applier.py",
     'git commit -m "feat(apply): landed apply submit calls submit_application(x)"',
+    'git -C /tmp/landed-wt commit -q -m "fix(apply): landed apply submit"',
+    "bash scripts/ci_worktree.sh feature/apply-command",
+    "cat .claude/commands/apply.md",
     "uv run landed --json vault list",
 ]
 
@@ -380,3 +421,23 @@ def test_project_settings_always_ask_before_apply_submit() -> None:
     assert "Bash(uv run landed apply submit:*)" in ask_rules
     allow_rules = settings["permissions"]["allow"]
     assert not any("apply" in rule for rule in allow_rules)
+
+
+SYSTEM_PYTHON = Path("/usr/bin/python3")
+
+
+@pytest.mark.skipif(not SYSTEM_PYTHON.exists(), reason="no system python3")
+def test_guard_runs_on_the_system_python(repo: Path) -> None:
+    """Claude Code may run the hook with macOS's /usr/bin/python3 (3.9): no 3.10+ syntax."""
+    for tool_input, code in (({"command": "git status"}, 0), ({"command": "git push -f"}, 2)):
+        payload = {"tool_name": "Bash", "tool_input": tool_input, "cwd": str(repo)}
+        result = subprocess.run(
+            [str(SYSTEM_PYTHON), str(GUARD)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env={k: v for k, v in os.environ.items() if k != "LANDED_HEADLESS"},
+            timeout=20,
+            check=False,
+        )
+        assert result.returncode == code, result.stderr

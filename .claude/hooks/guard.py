@@ -102,7 +102,13 @@ SHELL_META_RE = re.compile(r"[;&|`<>\n]|\$\(")
 # Iron rule 4: the final Submit of an application needs a human. `landed apply submit` (or any
 # script reaching submit_application) always goes to a permission prompt the user answers,
 # whatever the allow rules say; headless runs are denied before this check.
-APPLY_SUBMIT_CODE_RE = re.compile(r"\bsubmit_application\s*\(")  # a script calling the submitter
+APPLY_SUBMIT_CODE_RE = re.compile(r"\bsubmit_application\b")  # code reaching the submitter
+# `landed` / `landed_agent[.cli]` as a word, also at the end of a path (.venv/bin/landed), but not
+# a directory (src/landed_agent/…, /tmp/landed-wt), and `apply` as a word (not cli_apply.py,
+# apply.md, feature/apply-command).
+LANDED_WORD_RE = re.compile(r"(?<![\w-])landed(?:_agent)?(?![\w/-])")
+APPLY_WORD_RE = re.compile(r"(?<![\w./-])apply(?![\w./-])")
+SAFE_APPLY_SUBCOMMANDS = {"preflight", "start", "abort"}
 APPLY_SUBMIT_MESSAGE = (
     "This submits a real job application (iron rule 4). Approve only if you, the user, said "
     "「提交」 for exactly this job after reviewing the filled form."
@@ -143,7 +149,9 @@ def deny(reason: str) -> None:
 
 
 def headless() -> bool:
-    return os.environ.get("LANDED_HEADLESS") == "1"
+    """Same rule as the CLI: any value except empty / 0 / false / no / off means headless."""
+    value = os.environ.get("LANDED_HEADLESS", "").strip().lower()
+    return value not in {"", "0", "false", "no", "off"}
 
 
 def master_edit_allowed() -> bool:
@@ -278,34 +286,50 @@ def references_secret(command: str) -> bool:
     return False
 
 
-def is_apply_submit(command: str) -> bool:
-    """True for ``landed … apply … submit`` (any flags/wrappers) or code calling the submitter.
-
-    A lone ``git commit`` / ``git tag`` only carries a message, so its text is not inspected.
-    """
+def _is_plain_git_message(command: str) -> bool:
+    """A lone ``git commit`` / ``git tag`` whose quoted message cannot run anything."""
     unquoted = QUOTED_RE.sub("''", command)
-    if GIT_WRITE_MSG_RE.match(command) and not SHELL_META_RE.search(unquoted):
+    return (
+        bool(GIT_WRITE_MSG_RE.match(command))
+        and not SHELL_META_RE.search(unquoted)
+        and "$(" not in command
+        and "`" not in command
+    )
+
+
+def _is_safe_apply_step(command: str) -> bool:
+    """Exactly ``uv run landed --json apply preflight|start|abort <id> …``, nothing around it."""
+    if HEADLESS_RAW_META_RE.search(command):
+        return False
+    if SHELL_META_RE.search(QUOTED_RE.sub("''", command)):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    return (
+        tokens[:5] == ["uv", "run", "landed", "--json", "apply"]
+        and len(tokens) > 5
+        and tokens[5] in SAFE_APPLY_SUBCOMMANDS
+        and "submit" not in tokens[6:]
+    )
+
+
+def needs_apply_confirmation(command: str) -> bool:
+    """True when a command could submit an application, so the user must approve it.
+
+    Fail-safe by design: a command naming both ``landed`` and ``apply`` asks unless it is exactly
+    ``uv run landed --json apply preflight|start|abort …`` (so ``$'submit'``, variables, xargs,
+    ``bash -c``, eval, env prefixes, ``--env-file`` and a human-mode ``start`` all ask), and any
+    mention of ``submit_application`` asks. A lone ``git commit`` / ``git tag`` only carries a
+    message, so its text is not inspected unless it contains ``$(`` or a backtick.
+    """
+    if _is_plain_git_message(command):
         return False
     if APPLY_SUBMIT_CODE_RE.search(command):
         return True
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        tokens = command.split()
-    seen_landed = seen_apply = False
-    for token in tokens:
-        if token in CONTROL_TOKENS:
-            seen_landed = seen_apply = False
-            continue
-        name = os.path.basename(token)
-        if name in {"landed", "landed_agent", "landed_agent.cli"}:
-            seen_landed, seen_apply = True, False
-        elif seen_landed and token == "apply":
-            seen_apply = True
-        elif seen_apply and token == "submit":
-            return True
+    if LANDED_WORD_RE.search(command) and APPLY_WORD_RE.search(command):
+        return not _is_safe_apply_step(command)
     return False
 
 
@@ -363,7 +387,11 @@ def check_bash(command: str, cwd: str) -> None:
                 "direct commits to '" + branch + "' are not allowed. "
                 "Create a feature/* (or release/*, hotfix/*) branch and merge with --no-ff."
             )
-    if is_apply_submit(command):
+    check_bash_apply(command)
+
+
+def check_bash_apply(command: str) -> None:
+    if needs_apply_confirmation(command):
         if headless():  # unreachable after check_bash_headless; kept as a second lock
             deny("headless runs never submit applications (iron rule 4).")
         ask(APPLY_SUBMIT_MESSAGE)
@@ -376,23 +404,38 @@ def check_headless_write(path: str, cwd: str) -> None:
         deny("headless runs may only write inside vault/: " + path)
 
 
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
 def main() -> None:
     try:
         payload = json.load(sys.stdin)
     except ValueError:
+        payload = None
+    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input") or {}, dict):
         if headless():  # fail closed when nobody is watching
             deny("the hook input could not be parsed.")
         return
-    if not isinstance(payload, dict):
+    try:
+        check_payload(payload)
+    except SystemExit:
+        raise
+    except Exception:  # a crashing guard must not wave a headless call through
         if headless():
-            deny("the hook input could not be parsed.")
-        return
-    tool = payload.get("tool_name", "")
-    tool_input = payload.get("tool_input") or {}
-    cwd = payload.get("cwd") or os.getcwd()
+            deny("the guard could not check this call.")
+
+
+def check_payload(payload: "dict[str, object]") -> None:
+    tool = _text(payload.get("tool_name"))
+    raw_input = payload.get("tool_input") or {}
+    tool_input: "dict[str, object]" = raw_input if isinstance(raw_input, dict) else {}
+    cwd = _text(payload.get("cwd")) or os.getcwd()
+    if headless() and tool == "Bash" and not isinstance(tool_input.get("command"), str):
+        deny("the hook input could not be parsed.")
 
     if tool in {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"}:
-        path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+        path = _text(tool_input.get("file_path")) or _text(tool_input.get("notebook_path"))
         if path and is_secret_path(path):
             deny("access to secret files is not allowed: " + os.path.basename(path))
         if path and tool != "Read" and is_master_resume(path) and not master_edit_allowed():
@@ -400,11 +443,11 @@ def main() -> None:
         if path and tool != "Read" and headless():
             check_headless_write(path, cwd)
     elif tool in {"Grep", "Glob"}:
-        path = tool_input.get("path") or ""
+        path = _text(tool_input.get("path"))
         if path and is_secret_path(path):
             deny("searching inside secret files is not allowed: " + os.path.basename(path))
     elif tool == "Bash":
-        check_bash(tool_input.get("command") or "", cwd)
+        check_bash(_text(tool_input.get("command")), cwd)
     elif headless() and tool in {"WebFetch", "WebSearch"}:
         deny("headless runs do not browse the web; intel uses the landed CLI.")
 
