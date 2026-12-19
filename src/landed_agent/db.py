@@ -35,6 +35,46 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX IF NOT EXISTS idx_llm_usage_day ON llm_usage (day);
     """,
+    # v2 — dedup, applications, status history, processed emails (dedup_store.DedupStore)
+    """
+    CREATE TABLE IF NOT EXISTS jobs_seen (
+        url_hash    TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        company     TEXT NOT NULL,
+        title       TEXT NOT NULL,
+        location    TEXT NOT NULL DEFAULT '',
+        url         TEXT NOT NULL,
+        source      TEXT NOT NULL DEFAULT '',
+        first_seen  TEXT NOT NULL,
+        job_id      TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_jobs_seen_fingerprint ON jobs_seen (fingerprint);
+    CREATE INDEX IF NOT EXISTS idx_jobs_seen_job_id ON jobs_seen (job_id);
+
+    CREATE TABLE IF NOT EXISTS applications (
+        job_id     TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS status_history (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id      TEXT NOT NULL,
+        from_status TEXT,
+        to_status   TEXT NOT NULL,
+        note        TEXT NOT NULL DEFAULT '',
+        source      TEXT NOT NULL DEFAULT 'manual',
+        at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_status_history_job ON status_history (job_id, at);
+
+    CREATE TABLE IF NOT EXISTS processed_emails (
+        message_id   TEXT PRIMARY KEY,
+        thread_id    TEXT,
+        job_id       TEXT,
+        category     TEXT NOT NULL,
+        processed_at TEXT NOT NULL
+    );
+    """,
 ]
 
 _VERSION_TABLE = """
