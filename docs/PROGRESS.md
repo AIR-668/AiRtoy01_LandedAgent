@@ -7,9 +7,9 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 4 — /scout 岗位雷达 |
-| 当前分支 | `feature/job-scraper` / `feature/job-scoring` / `feature/scout-command` |
-| 最新 tag | `v1.0.0-alpha.1`（本地） |
+| 当前 Stage | Stage 5 — /sync-gmail 邮件状态机 |
+| 当前分支 | `feature/gmail-client` / `feature/email-classifier` / `feature/sync-gmail-command` |
+| 最新 tag | `v1.0.0-alpha.2`（本地） |
 | 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
 
 ## Stage 简报
@@ -20,6 +20,7 @@
 | 1 | ✅ 完成 | 2026-12-19 | 核心包（错误三段式、配置打码、设计令牌 UI、日志脱敏、SQLite 迁移、LLM 预算原子预留）、隐私门禁 + 加固 guard hook、CI（SHA 固定）、受限 headless 日跑、示例 vault；全新 clone 验收通过（453 测试），假 Key 提交被阻断 |
 | 2 | ✅ 完成 | 2026-12-19 | vault 读写（字节级往返、原子/独占写、时间线幂等、JD 引用归档、防正文注入）、状态机、SQLite 去重库（URL 规范化 + 指纹、无 URL 岗位不冲突）、Excel 追踪表（条件格式、数据条、漏斗图、防公式注入）；`landed vault …` / `landed export excel`；覆盖率 93–100% |
 | 3 | ✅ 完成 | 2026-12-19 | Fact Bank（稳定 ID、数字/日期/专有名词）、确定性 fact_audit（44 种对抗式编造 100% 拦截）、两套简历模板（modern_clean / compact_pro，内嵌字体、离线渲染）、单页适配、ATS 前后对比、`landed resume …` 与 `/tailor` + 只读 `resume-auditor`；虚构候选人端到端：审计通过 → 1 页 PDF → 笔记/状态/Excel 全部更新（[预览](assets/tailor_demo_litware.png)） |
+| 4 | ✅ 完成 | 2026-12-19 | `Job_Preferences.md` 校验、jobspy 抓取（每站限速/重试/熔断、单站失败不影响其他站）、黑名单/职级/薪资过滤、去重、三维评分 + tier（OpenAI 批量或 Claude 评分包）、签证硬性否决、A/B 自动建笔记 + 公司笔记；JD 归档防 DataviewJS/Templater 注入；**真实运行**：LinkedIn 5 个岗位、OpenAI 评分 $0.0018、2 篇 B 级笔记 |
 
 ## 关键决策
 
@@ -38,6 +39,9 @@
 | 2026-12-19 | Agent 不能修改 `Master_Resume.md`（guard hook 拦截文件工具 + Bash 写入的常见方式；CLI 拒绝写入 `01_Profile_Base/`） | 母版若可被改，编造的「事实」也能通过审计；`LANDED_ALLOW_MASTER_EDIT=1` 由用户自己启动时开启，headless 永不开启 |
 | 2026-12-19 | 已投递岗位重新生成简历需 `--replace`（退出码 5），旧 PDF 保留、新文件另存 `_v2` | 防止覆盖当时实际投出的版本 |
 | 2026-12-19 | 简历渲染离线：Chromium `offline` + 禁用 JS + 仅允许 `data:`；WeasyPrint 仅 `data:` | 模板与用户文本永远不会触发网络或读本地文件 |
+| 2026-12-19 | 密钥文件放仓库外、以 `.env` 结尾，用 `LANDED_ENV_FILE=<文件> uv run landed …` 交给 CLI 读取 | Agent 与 shell 都不持有密钥值；guard hook 禁止直接读取 |
+| 2026-12-19 | 所有写入笔记的 JD 文本经 `neutralize_markdown`（转义代码围栏、删除图片引用/非 http 链接定义、禁用 Templater） | Obsidian 的 Dataview JS 会执行 JD 里的代码块，抓来的岗位是不可信数据 |
+| 2026-12-19 | 需要签证担保时，JD 明确拒绝担保或签证分 = 1 → 强制 Skip（不改分数） | 用户无法接受的岗位不应占用 A/B 名额 |
 
 ## 需要我手动做
 
@@ -52,8 +56,13 @@
 
 ## 待凭证验证
 
+> 密钥文件放在仓库外并以 `.env` 结尾（例：`~/secrets/landed.env`），用 `LANDED_ENV_FILE=<文件> uv run landed …` 交给 CLI 读取；guard hook 禁止 Agent 直接读它。
+
 | # | 功能 | 需要的凭证 | 验证命令 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
+| 1 | OpenAI 岗位评分（`/scout --backend openai`） | `OPENAI_API_KEY` | `LANDED_ENV_FILE=<密钥文件> uv run landed --json scout run --limit 5 --backend openai` | ✅ 2026-12-19 真实运行（临时 vault）：1 次调用 `gpt-6-luna`，8,697 / 1,919 tokens，$0.0018，已记入 `llm_usage`；5 个岗位评出 B 2 · C 3，2 篇笔记入库 |
+| 2 | 真实招聘网站抓取（python-jobspy） | 无（遵守各站服务条款） | 同上 | 🟡 LinkedIn ✅（5 条，字段完整）；`--limit 5` 只跑了 1 次查询，Indeed / Google 待你首次正式运行 `landed scout run` 时确认 |
+| 3 | Gmail 只读同步（`/sync-gmail`） | `credentials.json`（Google Cloud Desktop OAuth Client，只勾 `gmail.readonly`） | `uv run landed setup gmail` → `uv run landed gmail sync --days 14 --dry-run` → 核对后去掉 `--dry-run` | ⏳ 未提供凭证；离线 fixture 全部通过（12 封假邮件覆盖每个分类）。步骤见 `docs/USER_GUIDE.md`「Gmail 授权」 |
 
 ## 已知问题
 
@@ -143,15 +152,15 @@
 ### Stage 4：`/scout` 岗位雷达（抓取、去重、评分、入库）
 
 **分支**：`feature/job-scraper`、`feature/job-scoring`、`feature/scout-command`
-- [ ] 确认 `python-jobspy` 当前 API；`scraper_jobs.py`：读 `Job_Preferences.md`（关键词、城市、远程、发布时间窗口、站点、黑名单公司/关键词、薪资底线）→ 抓取 → 规范化为 `RawJob` → 去重 → JSON
-- [ ] 黑名单过滤（公司、外包关键词、职位级别）
-- [ ] 抓取护栏：每站点速率限制、重试、单站失败不影响其他站、可选代理；README 注明遵守平台服务条款
-- [ ] `scoring.py`：三维评分（技能匹配 / 签证友好度 / 薪资潜力）+ 总分 + tier（A/B/C/Skip），每项附一句理由；后端 `--backend openai`（批量、便宜模型、结构化 JSON 输出）或 `--backend claude`（输出待评分包，由 Claude Code 在命令里评分）。未配置 OpenAI 时自动用 claude 后端
-- [ ] A/B 级岗位自动创建 `02_Jobs/` 笔记（含清洗后的 JD 归档）并创建/更新 `03_Companies/<Company>.md` 双向链接
-- [ ] `.claude/commands/scout.md`：抓取 → 评分 → 入库 → 终端汇总（新增数、各 tier 数量、Top 5 卡片式展示）
-- [ ] CLI：`landed scout run [--dry-run] [--limit N]`、`landed scout score <raw.json> --backend ...`
-- [ ] 单测：录制的假 jobspy 数据（fixture）、去重、黑名单、tier、笔记生成；不联网
-- [ ] 若 `.env` 已有 Key：真实运行一次（`--limit 5`）；否则登记到「待凭证验证」
+- [x] 确认 `python-jobspy` 当前 API；`scraper_jobs.py`：读 `Job_Preferences.md`（关键词、城市、远程、发布时间窗口、站点、黑名单公司/关键词、薪资底线）→ 抓取 → 规范化为 `RawJob` → 去重 → JSON
+- [x] 黑名单过滤（公司、外包关键词、职位级别）
+- [x] 抓取护栏：每站点速率限制、重试、单站失败不影响其他站、可选代理；README 注明遵守平台服务条款
+- [x] `scoring.py`：三维评分（技能匹配 / 签证友好度 / 薪资潜力）+ 总分 + tier（A/B/C/Skip），每项附一句理由；后端 `--backend openai`（批量、便宜模型、结构化 JSON 输出）或 `--backend claude`（输出待评分包，由 Claude Code 在命令里评分）。未配置 OpenAI 时自动用 claude 后端
+- [x] A/B 级岗位自动创建 `02_Jobs/` 笔记（含清洗后的 JD 归档）并创建/更新 `03_Companies/<Company>.md` 双向链接
+- [x] `.claude/commands/scout.md`：抓取 → 评分 → 入库 → 终端汇总（新增数、各 tier 数量、Top 5 卡片式展示）
+- [x] CLI：`landed scout run [--dry-run] [--limit N]`、`landed scout score <raw.json> --backend ...`
+- [x] 单测：录制的假 jobspy 数据（fixture）、去重、黑名单、tier、笔记生成；不联网
+- [x] 若 `.env` 已有 Key：真实运行一次（`--limit 5`）；否则登记到「待凭证验证」
 
 **验收**：`--dry-run` 用 fixture 输出正确；评分费用记入 `llm_usage`。
 
