@@ -123,7 +123,9 @@ def test_commit_on_protected_branch_is_blocked(tmp_path: Path) -> None:
     assert "develop" in result.stderr
 
 
-@pytest.mark.parametrize("name", [".env", ".env.local", "credentials.json", "token.json"])
+@pytest.mark.parametrize(
+    "name", [".env", ".env.local", "credentials.json", "token.json", "openai.env", "My_Key.env"]
+)
 def test_secret_files_cannot_be_read_or_written(repo: Path, name: str) -> None:
     for tool in ("Read", "Write", "Edit"):
         assert run_guard(tool, {"file_path": str(repo / name)}, cwd=repo).returncode == 2
@@ -250,3 +252,35 @@ def test_user_can_opt_in_to_supervised_master_edits(repo: Path) -> None:
     assert run_guard("Edit", {"file_path": MASTER}, cwd=repo, extra_env=allow).returncode == 0
     headless = run_guard("Write", {"file_path": MASTER}, cwd=repo, headless=True, extra_env=allow)
     assert headless.returncode == 2
+
+
+KEYFILE = "/Users/someone/secrets/openai_landed.env"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"LANDED_ENV_FILE={KEYFILE} uv run landed --json config show",
+        f'export PATH="$HOME/.local/bin:$PATH"; LANDED_ENV_FILE="{KEYFILE}" '
+        "LANDED_VAULT_PATH=/tmp/v uv run --project /repo landed --json scout run --limit 5",
+    ],
+)
+def test_key_file_may_be_handed_to_the_cli(repo: Path, command: str) -> None:
+    result = run_guard("Bash", {"command": command}, cwd=repo)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cat {KEYFILE}",
+        f"grep -i openai {KEYFILE} | cut -d= -f2",
+        f"export LANDED_ENV_FILE={KEYFILE}; uv run landed config show",
+        f"KEYFILE={KEYFILE}; uv run landed config show",
+        f"LANDED_ENV_FILE={KEYFILE} uv run landed config show | cat {KEYFILE}",
+        f"LANDED_ENV_FILE={KEYFILE} uv run landed --json x $(cat $LANDED_ENV_FILE)",
+        f"LANDED_ENV_FILE={KEYFILE} bash -c 'cat $LANDED_ENV_FILE'",
+    ],
+)
+def test_key_file_cannot_be_read_from_bash(repo: Path, command: str) -> None:
+    assert run_guard("Bash", {"command": command}, cwd=repo).returncode == 2

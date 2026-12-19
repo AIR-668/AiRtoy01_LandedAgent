@@ -2,7 +2,8 @@
 """PreToolUse guard for Claude Code sessions working on Landed Agent.
 
 Blocks (exit code 2, reason on stderr):
-  * reading or writing secret files: .env (not .env.example), credentials.json, token.json
+  * reading or writing secret files: .env (not .env.example), *.env key files, credentials.json,
+    token.json; a key file may only be handed to the CLI as `LANDED_ENV_FILE=<file> uv run landed`
   * `git push --force` in any form, and pushes that delete or prune remote refs
     (`--delete`, `-d`, `:branch`, `--mirror`, `--prune`)
   * mutating GitHub API calls (`gh api -X DELETE|PUT|PATCH`, `gh repo|release delete`)
@@ -31,9 +32,17 @@ import sys
 SECRET_BASENAMES = {"credentials.json", "token.json"}
 SECRET_TOKEN_RE = re.compile(
     r"(?<![\w.-])\.env(?![\w-])(?!\.example)(\.[\w-]+)?(?![\w.-])"
+    r"|(?<![\w.-])[\w.-]*\w\.env(?![\w.-])"  # key files kept elsewhere, e.g. openai.env
     r"|(?<![\w.-])(?:credentials|token)\.json(?![\w.-])"
 )
 EXISTENCE_CHECK_RE = re.compile(r"^\s*(test\s+-[efsr]|\[\s+-[efsr]|ls\b)")
+# The one way to use a key file: hand its path to the CLI, which reads it itself.
+ENV_FILE_ASSIGN_RE = re.compile(r"""\bLANDED_ENV_FILE=(?:"[^"]*"|'[^']*'|[^\s;&|]+)""")
+ENV_FILE_HANDOFF_RE = re.compile(
+    r"^\s*(?:[A-Z_][A-Z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\s;&|]+)\s+)*"
+    r"uv\s+run\s+(?:--project\s+\S+\s+)?landed\b[^;&|`$<>]*$"
+)
+ENV_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;\n]")
 FORCE_PUSH_RE = re.compile(
     r"\bgit\b[^;&|]*\bpush\b[^;&|]*(\s--force\b|\s--force-with-lease\b|\s-[a-zA-Z]*f\b|\s\+\S)"
 )
@@ -92,7 +101,7 @@ def is_secret_path(path: str) -> bool:
     base = os.path.basename(path.rstrip("/"))
     if base in SECRET_BASENAMES:
         return True
-    if base == ".env":
+    if base == ".env" or (base.endswith(".env") and len(base) > len(".env")):
         return True
     return base.startswith(".env.") and base != ".env.example"
 
@@ -219,12 +228,31 @@ def check_bash_headless(command: str) -> None:
         )
 
 
+def references_secret(command: str) -> bool:
+    """True when a command reads or names a secret file other than to hand it to the CLI.
+
+    ``LANDED_ENV_FILE=<key file> uv run landed …`` is allowed: the CLI reads the file and only
+    ever prints masked values. Exporting it, or touching the file any other way, is not.
+    """
+    if EXISTENCE_CHECK_RE.match(command):
+        return False
+    for segment in ENV_SEGMENT_SPLIT_RE.split(command):
+        if not SECRET_TOKEN_RE.search(segment):
+            continue
+        handoff = ENV_FILE_HANDOFF_RE.match(segment) and "LANDED_ENV_FILE" not in (
+            ENV_FILE_ASSIGN_RE.sub("", segment)
+        )
+        if not handoff or SECRET_TOKEN_RE.search(ENV_FILE_ASSIGN_RE.sub("", segment)):
+            return True
+    return False
+
+
 def check_bash(command: str, cwd: str) -> None:
     if headless():
         check_bash_headless(command)
     # Flag checks ignore quoted text so commit messages cannot trigger them.
     flags = QUOTED_RE.sub("''", command)
-    if SECRET_TOKEN_RE.search(command) and not EXISTENCE_CHECK_RE.match(command):
+    if references_secret(command):
         deny(
             "the command references a secret file (.env / credentials.json / token.json). "
             "Secrets are only read by the landed CLI at runtime; use `landed config show` "
