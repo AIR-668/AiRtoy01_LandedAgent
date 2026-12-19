@@ -23,6 +23,7 @@ from landed_agent.errors import (
 )
 from landed_agent.llm import UsageLedger
 from landed_agent.preferences import load_preferences
+from landed_agent.protected_paths import OutputPathError
 from landed_agent.scoring import SCORING_PURPOSE, ScoreBreakdown, ScoredJob, apply_claude_scores
 from landed_agent.scout import (
     build_profile_text,
@@ -682,6 +683,84 @@ def test_score_out_may_replace_its_own_packet(
     other = dump_raw_jobs(new_jobs()[:2], tmp_path / "other.json")
     with pytest.raises(VaultError):  # different jobs: someone else's packet now
         score_file(vault, other, backend="claude", out=inside, today=DAY)
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "apply/litware-job/session.json",
+        "apply/new-job/packet.json",
+        "intel/search/results.json",
+        "APPLY/litware-job/x.json",
+    ],
+)
+def test_score_out_never_writes_into_apply_or_intel_state(vault: Settings, where: str) -> None:
+    """Stage 7 review: a stray file in .landed/apply/ would make a job read as damaged."""
+    raw = raw_file(vault)
+    folder = vault.paths.state_dir / "apply" / "litware-job"
+    folder.mkdir(parents=True)
+    (folder / "session.json").write_text('{"job_id": "litware-job"}', encoding="utf-8")
+    before = sorted(p.relative_to(vault.paths.state_dir) for p in vault.paths.state_dir.rglob("*"))
+    with pytest.raises(OutputPathError) as info:
+        score_file(vault, raw, backend="claude", out=vault.paths.state_dir / where, today=DAY)
+    err = info.value
+    assert err.code == "path_not_allowed" and err.exit_code == 2
+    assert err.what.startswith("不能把生成的文件写进 vault/.landed/") and err.why and err.fix
+    after = sorted(p.relative_to(vault.paths.state_dir) for p in vault.paths.state_dir.rglob("*"))
+    assert after == before
+    assert (folder / "session.json").read_text(encoding="utf-8") == '{"job_id": "litware-job"}'
+
+
+@pytest.mark.parametrize("where", ["litware-job/receipt.json", "new-job/x.json"])
+def test_score_out_never_writes_into_the_receipts_folder(vault: Settings, where: str) -> None:
+    """Round 6: receipts are written only by /apply (a planted one could pass as proof)."""
+    raw = raw_file(vault)
+    receipts = vault.paths.receipts
+    (receipts / "litware-job").mkdir(parents=True)
+    before = sorted(receipts.rglob("*"))
+    with pytest.raises(OutputPathError) as info:
+        score_file(vault, raw, backend="claude", out=receipts / where, today=DAY)
+    err = info.value
+    assert err.code == "path_not_allowed" and err.exit_code == 2
+    assert err.what == "不能把生成的文件写进 vault/99_Attachments/Receipts/"
+    assert "只由 /apply 写入" in err.why
+    assert sorted(receipts.rglob("*")) == before
+
+
+def test_score_out_through_a_symlink_or_a_loop_is_refused(vault: Settings, tmp_path: Path) -> None:
+    raw = raw_file(vault)
+    (vault.paths.state_dir / "apply").mkdir(parents=True)
+    link = tmp_path / "into-apply"
+    link.symlink_to(vault.paths.state_dir / "apply", target_is_directory=True)
+    with pytest.raises(OutputPathError):
+        score_file(vault, raw, backend="claude", out=link / "x.json", today=DAY)
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    with pytest.raises(OutputPathError) as info:
+        score_file(vault, raw, backend="claude", out=loop / "x.json", today=DAY)
+    assert info.value.code == "path_not_allowed" and "无法解析" in info.value.what
+
+
+def test_score_out_refusal_is_a_usage_error_on_the_cli(vault: Settings, tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from landed_agent.cli import app
+
+    raw = raw_file(vault)
+    target = vault.paths.state_dir / "apply" / "job" / "session.json"
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    for out in (target, loop / "x.json"):
+        result = CliRunner().invoke(
+            app,
+            ["--json", "scout", "score", str(raw), "--backend", "claude", "--out", str(out)],
+            env={"NO_COLOR": "1"},
+        )
+        assert result.exit_code == 2, result.output
+        body = json.loads(result.stdout)
+        assert body["error"]["code"] == "path_not_allowed"
+        assert "Traceback" not in result.output
+    assert not target.exists() and not target.parent.exists()
 
 
 # ── long JDs, follow-ups, unusable companies ────────────────────────────────────────────────

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Single-page application form (fictional)</title></head>
+<body>
+<div id="app">
+  <div><span>First name</span><input name="firstName" aria-required="true"></div>
+  <div><span>Last name</span><input name="lastName" aria-required="true"></div>
+  <div><span>Email address</span><input name="emailAddress" type="email" aria-required="true"></div>
+  <div><span>Upload your resume</span><input type="file" name="resumeUpload" style="display:none"></div>
+  <div role="button" id="send" tabindex="0">Submit application</div>
+</div>
+<script>
+  document.getElementById('send').addEventListener('click', async () => {
+    await fetch('https://apply.example.test/api/submit', { method: 'POST', body: JSON.stringify({ ok: true }) });
+    document.getElementById('app').innerHTML = '<h2>Thank you for applying!</h2><p>We have received your application.</p>';
+  });
+</script>
+</body>
+</html>

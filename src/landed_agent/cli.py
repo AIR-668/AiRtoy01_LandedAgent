@@ -22,6 +22,7 @@ from typer.core import TyperGroup
 
 from landed_agent import (
     __version__,
+    cli_apply,
     cli_gmail,
     cli_ops,
     cli_prep,
@@ -196,6 +197,8 @@ app.add_typer(cli_gmail.setup_app, name="setup")
 app.add_typer(cli_gmail.gmail_app, name="gmail")
 app.add_typer(cli_prep.intel_app, name="intel")
 app.add_typer(cli_prep.prep_app, name="prep")
+app.add_typer(cli_apply.chrome_app, name="chrome")
+app.add_typer(cli_apply.apply_app, name="apply")
 app.add_typer(cli_ops.notify_app, name="notify")
 app.add_typer(cli_ops.schedule_app, name="schedule")
 app.command("doctor", help=cli_ops.DOCTOR_HELP)(cli_ops.doctor_command)

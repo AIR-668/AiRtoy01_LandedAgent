@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Form with a CAPTCHA (fictional)</title></head>
+<body>
+<form action="https://apply.example.test/submit" method="post">
+  <label for="fn">First name</label><input id="fn" name="first_name">
+  <div class="g-recaptcha" data-sitekey="fictional-site-key"></div>
+  <textarea name="g-recaptcha-response" style="display:none"></textarea>
+  <button type="submit">Submit</button>
+</form>
+</body>
+</html>

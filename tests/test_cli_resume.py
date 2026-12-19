@@ -430,3 +430,164 @@ def test_outputs_never_clobber_notes_or_the_master(
     assert data["error"]["code"] in {"invalid_output_path", "vault_error"}
     assert master.read_bytes() == before
     assert not fake_render
+
+
+# ── workflow state is never an output (review round 4) ─────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("args", "where"),
+    [
+        (("resume", "facts", "--out", "{apply}/session.json"), "apply"),
+        (("resume", "facts", "--out", "{apply}/packet.json"), "apply"),
+        (("resume", "facts", "--out", "{apply}/new/state.json"), "apply"),
+        (("resume", "facts", "--out", "{upper}/session.json"), "apply"),
+        (("resume", "facts", "--out", "{apply}/../{job}/./session.json"), "apply"),
+        (("resume", "facts", "--out", "{link}/session.json"), "apply"),
+        (("resume", "preview", "{pdf}", "--out", "{apply}/review.png"), "apply"),
+        (("resume", "preview", "{pdf}", "--out", "{apply}/after_submit.png"), "apply"),
+        (("resume", "facts", "--out", "{intel}/search/results.json"), "intel"),
+        (("resume", "build", "{draft}", "--out", "{apply}/cv.pdf"), "apply"),
+    ],
+)
+def test_outputs_never_replace_apply_or_intel_state(
+    vault: VaultPaths,
+    tmp_path: Path,
+    fake_render: list[Path],
+    args: tuple[str, ...],
+    where: str,
+) -> None:
+    folder = vault.state_dir / "apply" / LITWARE_ID
+    folder.mkdir(parents=True)
+    (vault.state_dir / "intel" / "search").mkdir(parents=True)
+    session = folder / "session.json"
+    saved = {"job_id": LITWARE_ID, "guard": {"state": "SUBMITTED_UNCONFIRMED"}}
+    session.write_text(json.dumps(saved), encoding="utf-8")
+    (folder / "review.png").write_bytes(b"\x89PNG stub")
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    link = tmp_path / "shortcut"
+    link.symlink_to(folder, target_is_directory=True)
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(b"%PDF-1.7 stub")
+    values = {
+        "apply": str(folder),
+        "upper": str(vault.root / ".LANDED" / "APPLY" / LITWARE_ID),
+        "job": LITWARE_ID,
+        "link": str(link),
+        "intel": str(vault.state_dir / "intel"),
+        "pdf": str(pdf),
+        "draft": str(tailored_for(tmp_path, LITWARE_ID)),
+    }
+    result, data = run_json(*(a.format(**values) for a in args))
+    assert result.exit_code == 2, result.output
+    error = data["error"]
+    assert error["code"] == "path_not_allowed"
+    assert f".landed/{where}/" in error["what"] and error["why"] and error["fix"]
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    assert not (folder / "new").exists()
+    assert not list((vault.state_dir / "intel" / "search").iterdir())
+    assert not fake_render
+
+
+# ── the receipts folder is written only by /apply (review round 6) ─────────────────────────
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("resume", "preview", "{pdf}", "--out", "{receipts}/{job}/receipt.png"),
+        ("resume", "preview", "{pdf}", "--out", "{receipts}/new-job/receipt.png"),
+        ("resume", "preview", "{pdf}", "--out", "{upper}/{job}/receipt.png"),
+        ("resume", "preview", "{pdf}", "--out", "{link}/{job}/receipt.png"),
+        ("resume", "preview", "{pdf}", "--out", "{receipts}/../Receipts/{job}/receipt.png"),
+        ("resume", "facts", "--out", "{receipts}/{job}/receipt.json"),
+        ("resume", "build", "{draft}", "--out", "{receipts}/{job}/receipt.pdf"),
+    ],
+)
+def test_outputs_never_go_into_the_receipts_folder(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path], args: tuple[str, ...]
+) -> None:
+    """Round 6 Minor: a file planted there could pass as proof of a submit (or replace one)."""
+    folder = vault.receipts / LITWARE_ID
+    folder.mkdir(parents=True)
+    (folder / "receipt.png").write_bytes(b"\x89PNG real")
+    (folder / "receipt.txt").write_text(f"job_id: {LITWARE_ID}\n", encoding="utf-8")
+    before = sorted((p.relative_to(vault.receipts), p.read_bytes()) for p in folder.iterdir())
+    names = sorted(p.name for p in vault.receipts.iterdir())
+    link = tmp_path / "shortcut"
+    link.symlink_to(vault.receipts, target_is_directory=True)
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(b"%PDF-1.7 stub")
+    values = {
+        "receipts": str(vault.receipts),
+        "upper": str(vault.root / "99_ATTACHMENTS" / "receipts"),
+        "link": str(link),
+        "job": LITWARE_ID,
+        "pdf": str(pdf),
+        "draft": str(tailored_for(tmp_path, LITWARE_ID)),
+    }
+    result, data = run_json(*(a.format(**values) for a in args))
+    assert result.exit_code == 2, result.output
+    error = data["error"]
+    assert error["code"] == "path_not_allowed"
+    assert error["what"] == "不能把生成的文件写进 vault/99_Attachments/Receipts/"
+    assert "只由 /apply 写入" in error["why"] and "--out" in error["fix"]
+    after = sorted((p.relative_to(vault.receipts), p.read_bytes()) for p in folder.iterdir())
+    assert after == before
+    assert sorted(p.name for p in vault.receipts.iterdir()) == names  # no new-job/ either
+    assert not fake_render
+
+
+def test_a_receipts_refusal_reads_like_any_landed_error(vault: VaultPaths, tmp_path: Path) -> None:
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(b"%PDF-1.7 stub")
+    target = vault.receipts / LITWARE_ID / "receipt.png"
+    result = run("resume", "preview", str(pdf), "--out", str(target))
+    assert result.exit_code == 2
+    text = result.stdout + (result.stderr or "")
+    assert "不能把生成的文件写进 vault/99_Attachments/Receipts/" in text
+    assert "Traceback" not in text and not target.parent.exists()
+
+
+def test_outputs_next_to_the_receipts_folder_still_work(vault: VaultPaths) -> None:
+    attachments = vault.receipts.parent
+    for out in (attachments / "facts.json", attachments / "Receipts-old" / "facts.json"):
+        result, _ = run_json("resume", "facts", "--out", str(out))
+        assert result.exit_code == 0, result.output
+        assert out.is_file()
+
+
+def test_outputs_elsewhere_in_dot_landed_still_work(vault: VaultPaths) -> None:
+    out = vault.state_dir / "facts.json"
+    result, _ = run_json("resume", "facts", "--out", str(out))
+    assert result.exit_code == 0, result.output
+    assert json.loads(out.read_text(encoding="utf-8"))["facts"]
+    lookalike = vault.state_dir / "applying" / "facts.json"
+    result, _ = run_json("resume", "facts", "--out", str(lookalike))
+    assert result.exit_code == 0 and lookalike.is_file()
+
+
+def test_a_refused_output_reads_like_any_landed_error(vault: VaultPaths) -> None:
+    folder = vault.state_dir / "apply" / LITWARE_ID
+    result = run("resume", "facts", "--out", str(folder / "session.json"))
+    assert result.exit_code == 2
+    text = result.stdout + (result.stderr or "")
+    assert "不能把生成的文件写进 vault/.landed/apply/" in text
+    assert "Traceback" not in text and not folder.exists()
+
+
+@pytest.mark.parametrize("command", ["facts", "preview"])
+def test_a_symlink_loop_as_output_is_a_usage_error(
+    vault: VaultPaths, tmp_path: Path, command: str
+) -> None:
+    """Round 5: a loop is refused like any protected path (exit 2), never a traceback."""
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(b"%PDF-1.7 stub")
+    suffix = ".json" if command == "facts" else ".png"
+    args = ["resume", command] + ([str(pdf)] if command == "preview" else [])
+    result, data = run_json(*args, "--out", str(loop / f"x{suffix}"))
+    assert result.exit_code == 2, result.output
+    assert data["error"]["code"] == "path_not_allowed"
+    assert "无法解析" in data["error"]["what"]
