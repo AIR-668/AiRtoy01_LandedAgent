@@ -18,12 +18,13 @@ Two Typer apps, registered in ``cli.py``::
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import sys
 from collections import Counter
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NamedTuple
 
 import typer
 from rich.console import RenderableType
@@ -38,7 +39,7 @@ from landed_agent.dedup_store import DedupStore
 from landed_agent.email_classifier import CATEGORY_LABELS, classify_rules
 from landed_agent.email_rules import prefilter
 from landed_agent.email_sync import JobUpdate, SyncReport, load_companies, match_email, sync_gmail
-from landed_agent.errors import ConfirmationRequired, MissingCredentialError
+from landed_agent.errors import ConfirmationRequired, LandedError, MissingCredentialError
 from landed_agent.gmail_client import (
     SCOPES,
     SETUP_COMMAND,
@@ -48,12 +49,16 @@ from landed_agent.gmail_client import (
     authorize,
     check_client_secrets,
     credential_status,
+    get_reader,
     load_credentials,
     load_messages,
+    mask_email,
 )
 from landed_agent.schemas import JobStatus
 
 __all__ = ["HEADLESS_ENV", "WIDE_LAYOUT_COLUMNS", "gmail_app", "setup_app"]
+
+logger = logging.getLogger(__name__)
 
 HEADLESS_ENV = "LANDED_HEADLESS"
 #: Below this terminal width the sync result uses two lines per job instead of a table.
@@ -235,6 +240,38 @@ def _print_guide(settings: Settings, *, need_client: bool) -> None:
     )
 
 
+class _AccountCheck(NamedTuple):
+    """Result of the one ``users.getProfile`` lookup: a masked address or the error."""
+
+    account: str | None
+    error: LandedError | None
+
+    @property
+    def revoked(self) -> bool:
+        """The token no longer works (expired and not refreshable, or revoked)."""
+        return isinstance(self.error, MissingCredentialError)
+
+    def error_payload(self) -> dict[str, str] | None:
+        """``{"code","what","fix"}`` for ``--json`` (never the address, never Google's text)."""
+        if self.error is None:
+            return None
+        return {"code": self.error.code, "what": self.error.what, "fix": self.error.fix}
+
+
+def _account_hint(settings: Settings) -> _AccountCheck:
+    """The authorised mailbox, masked (``ch…ee@example.com``), or why it cannot be read.
+
+    One read-only ``users.getProfile`` call (it may refresh and re-save the access token, like
+    ``gmail sync``); the full address is never printed or logged.
+    """
+    try:
+        address = get_reader(settings).account_email()
+    except LandedError as err:
+        logger.warning("Could not read the authorised Gmail account: %s", err.what)
+        return _AccountCheck(None, err)
+    return _AccountCheck(mask_email(address) if address else None, None)
+
+
 def _headless_error(action: str = "进行 Gmail 授权") -> ConfirmationRequired:
     return ConfirmationRequired(
         f"无人值守（定时任务）模式下不能{action}。",
@@ -293,13 +330,33 @@ def setup_gmail_command(
     redirect = contextlib.redirect_stdout(sys.stderr) if flags.json else contextlib.nullcontext()
     with redirect:  # the OAuth library prints the URL on stdout; keep --json output clean
         authorize(settings.gmail_credentials_path, token_path, open_browser=not no_browser)
+    check = _account_hint(settings)
 
     def human() -> None:
         ui.print_success("Gmail 只读授权完成", where=_short_path(token_path))
-        _grid([(Text("权限", style="ld.muted"), Text("gmail.readonly（只读）· 文件权限 600"))])
+        rows = [(Text("权限", style="ld.muted"), Text("gmail.readonly（只读）· 文件权限 600"))]
+        if check.account:
+            rows.append((Text("账号", style="ld.muted"), Text(check.account)))
+        elif check.error is not None:
+            rows.append((Text("账号", style="ld.muted"), _level_text("warning", check.error.what)))
+        _grid(rows)
+        if check.error is not None:
+            _next_step(check.error.fix)
+            return
+        if check.account:
+            ui.print_info("请确认这是你的求职邮箱；不是的话运行 `landed setup gmail --force`。")
         _next_step("`landed gmail sync --dry-run` 预览同步结果，确认无误后再运行 `/sync-gmail`。")
 
-    ui.emit({**base, "already_authorized": False}, json_mode=flags.json, human=human)
+    ui.emit(
+        {
+            **base,
+            "already_authorized": False,
+            "account": check.account,
+            "account_error": check.error_payload(),
+        },
+        json_mode=flags.json,
+        human=human,
+    )
 
 
 # ── gmail status ────────────────────────────────────────────────────────────────────────────
@@ -349,13 +406,29 @@ def _check_rows(status: CredentialStatus) -> list[tuple[bool | None, str, str]]:
 
 
 @gmail_app.command(
-    "status", help="检查 Gmail 授权状态（不联网）。Show the Gmail authorisation state."
+    "status",
+    help="检查 Gmail 授权状态（默认不联网）。Show the Gmail authorisation state.",
 )
-def status_command(ctx: typer.Context) -> None:
-    """Report credentials.json / token.json without any network call."""
+def status_command(
+    ctx: typer.Context,
+    check_account: Annotated[
+        bool,
+        typer.Option(
+            "--check-account",
+            help="联网读取一次授权的邮箱地址（打码显示；可能顺带刷新访问令牌）。"
+            "Show the authorised account.",
+        ),
+    ] = False,
+) -> None:
+    """Report credentials.json / token.json; ``--check-account`` adds one read-only API call."""
     flags = ui.app_context(ctx)
     settings = get_settings()
     status = credential_status(settings)
+    check = _account_hint(settings) if check_account and _usable(status) else None
+    ready = _usable(status) and not (check is not None and check.revoked)
+    next_step = _status_next(status)
+    if check is not None and check.error is not None:
+        next_step = check.error.fix
     processed: int | None = None
     if settings.db_path.exists():
         with DedupStore(settings.db_path) as store:
@@ -363,10 +436,12 @@ def status_command(ctx: typer.Context) -> None:
     data: dict[str, Any] = {
         **status.model_dump(mode="json"),
         "authorized": status.authorized,
-        "ready": _usable(status),
+        "ready": ready,
         "lookback_days": settings.gmail_lookback_days,
         "processed_emails": processed,
-        "next_step": _status_next(status),
+        "account": check.account if check else None,
+        "account_error": check.error_payload() if check else None,
+        "next_step": next_step,
     }
 
     def human() -> None:
@@ -380,20 +455,27 @@ def status_command(ctx: typer.Context) -> None:
             level = "success" if ok else ("warning" if ok is None else "error")
             token = ui.LEVEL_TOKENS[level]
             grid.add_row(Text(ui.glyph(token), style=token.rich_style), Text(label), Text(detail))
+        if check is not None:
+            level = "success" if check.account else ("error" if check.revoked else "warning")
+            token = ui.LEVEL_TOKENS[level]
+            missing = "Gmail 没有返回邮箱地址"
+            detail = check.account or (check.error.what if check.error else missing)
+            grid.add_row(Text(ui.glyph(token), style=token.rich_style), Text("账号"), Text(detail))
         sync = f"回溯 {settings.gmail_lookback_days} 天"
         if processed is not None:
             sync += f" · 已处理邮件 {processed} 封"
         grid.add_row(Text(""), Text("同步", style="ld.muted"), Text(sync, style="ld.muted"))
         _print(grid)
-        if _usable(status):
+        if ready:
             ui.print_success("已授权（只读），可以同步 Gmail")
         elif status.authorized:
-            console.print(_level_text("error", "授权已过期，暂时不能同步 Gmail"))
+            console.print(_level_text("error", "授权已过期或已失效，暂时不能同步 Gmail"))
         else:
             console.print(_level_text("error", "尚未授权，暂时不能同步 Gmail"))
-        step = _status_next(status)
-        if step:
-            _next_step(step)
+        if next_step:
+            _next_step(next_step)
+        elif not check_account:
+            _next_step("想确认授权的是哪个邮箱：`landed gmail status --check-account`")
 
     ui.emit(data, json_mode=flags.json, human=human)
 

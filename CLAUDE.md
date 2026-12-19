@@ -144,7 +144,8 @@ C/Skip are only marked seen; a sponsorship hard stop forces Skip. Postings are u
 
 | Task | Command |
 | :--- | :--- |
-| Authorisation state | `uv run landed --json gmail status` |
+| Authorisation state (offline) | `uv run landed --json gmail status` |
+| Which mailbox is authorised (masked) | `uv run landed --json gmail status --check-account` |
 | Preview what would change | `uv run landed --json gmail sync --dry-run [--days 14]` |
 | Sync and update jobs | `uv run landed --json gmail sync [--days 14] [--no-llm]` |
 | Classify saved messages (debug) | `uv run landed --json gmail classify <messages.json>` |
