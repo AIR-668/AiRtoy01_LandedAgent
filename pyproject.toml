@@ -1,0 +1,125 @@
+[project]
+name = "landed-agent"
+version = "1.0.0a0"
+description = "An AI job-search agent that helps you go from searching to landed."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11,<3.14"
+authors = [{ name = "AIR-668" }]
+keywords = ["job-search", "claude-code", "obsidian", "agent", "resume"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+  "pydantic>=2.14",
+  "pydantic-settings>=2.16",
+  "typer>=0.29",
+  "rich>=15.0",
+  "python-frontmatter>=1.3",
+  "pyyaml>=6.0",
+  "jinja2>=3.1.6",
+  "openpyxl>=3.1.5",
+  "pypdf>=7.4",
+  "tenacity>=8.2.3",
+  "httpx>=0.29",
+]
+
+[project.optional-dependencies]
+scout = ["python-jobspy>=1.5"]
+resume = ["weasyprint>=70.0", "pypdfium2>=5.15", "playwright>=1.66", "pillow>=11"]
+intel = ["crawl4ai>=0.9.6", "tavily-python>=0.7", "exa-py>=1.0"]
+apply = ["browser-use>=1.0.12", "playwright>=1.66"]
+gmail = ["google-api-python-client>=2.204", "google-auth-oauthlib>=1.6", "google-auth>=2.40"]
+llm = ["openai>=3.74"]
+all = ["landed-agent[scout,resume,intel,apply,gmail,llm]"]
+
+[project.scripts]
+landed = "landed_agent.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/AIR-668/AIR01_LandedAgent"
+Issues = "https://github.com/AIR-668/AIR01_LandedAgent/issues"
+
+[dependency-groups]
+dev = [
+  "ruff>=0.17",
+  "mypy>=2.5",
+  "pytest>=9.2",
+  "pytest-cov>=7.1",
+  "pre-commit>=4.7",
+  "pip-audit>=2.10",
+  "types-pyyaml>=6.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/landed_agent"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+extend-exclude = ["vault", "vault_template"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "S", "PTH", "C4", "PL"]
+ignore = [
+  "PLR0913", # many keyword arguments are fine for CLI commands
+  "PLR2004", # magic values in tests and thresholds
+  "RUF001",  # full-width punctuation is intentional in Chinese UI copy
+  "RUF002",
+  "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S603", "S607", "PLR0915", "PLC0415"]
+"scripts/**" = ["S603", "S607", "T201"]
+".claude/hooks/**" = ["S603", "S607", "UP", "PTH"]
+
+[tool.ruff.format]
+quote-style = "double"
+# Markdown code blocks in docs are illustrative snippets, not source files.
+exclude = ["*.md"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+packages = ["landed_agent"]
+mypy_path = "src"
+warn_unused_ignores = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = [
+  "frontmatter.*", "jobspy.*", "crawl4ai.*", "browser_use.*", "weasyprint.*", "pypdfium2.*",
+  "googleapiclient.*", "google_auth_oauthlib.*", "google.*", "tavily.*", "exa_py.*",
+  "openpyxl.*", "playwright.*", "openai.*", "pandas.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers"
+testpaths = ["tests"]
+markers = [
+  "browser: needs Playwright Chromium installed (skipped when unavailable)",
+  "pdf: needs a working PDF renderer (WeasyPrint or Playwright Chromium)",
+  "slow: slower integration tests",
+]
+
+[tool.coverage.run]
+source = ["landed_agent"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

@@ -26,9 +26,9 @@
 ### `errors.py`
 ```python
 class LandedError(Exception):
-    code: ClassVar[str] = "landed_error"; exit_code: ClassVar[int] = 1
+    code: str = "landed_error"; exit_code: int = 1; title: str = "出错了"   # class defaults
     def __init__(self, what: str, why: str = "", fix: str = "", *, code: str | None = None,
-                 details: dict[str, Any] | None = None) -> None
+                 title: str | None = None, details: dict[str, Any] | None = None) -> None
     def to_dict(self) -> dict[str, Any]   # {"code","what","why","fix","details"}
 # Subclasses (code / exit_code):
 ConfigError("config_error") · MissingCredentialError("missing_credential") ·
@@ -77,8 +77,9 @@ CLI: `landed config show`, `landed config paths`.
 
 ### `ui.py` (design tokens → code; values come from `docs/DESIGN_SYSTEM.md`)
 ```python
-@dataclass(frozen=True) class Token: key; label_en; label_zh; emoji; glyph; rich_style;
-    light_fg; light_bg; dark_fg; dark_bg; excel_fill; excel_font
+@dataclass(frozen=True) class Token: key; label_en; label_zh; full_label; emoji; glyph; ascii_glyph;
+    rich_style (theme style name, e.g. "ld.status.oa"); light_fg; light_bg; dark_fg; dark_bg;
+    excel_fill (None for Skip); excel_font
 STATUS_TOKENS: dict[str, Token]   # keys = JobStatus values
 TIER_TOKENS: dict[str, Token]     # "A","B","C","Skip"
 LEVEL_TOKENS: dict[str, Token]    # "success","info","warning","error"
@@ -88,7 +89,9 @@ def status_text(status: str) -> Text          # icon + label, styled
 def tier_text(tier: str) -> Text
 def print_success(message: str, *, where: str | None = None) -> None
 def print_warning(message: str, *, fix: str | None = None) -> None
-def print_error(err: LandedError, *, verbose: bool = False) -> None   # 3-part panel
+def print_error(err: LandedError, *, verbose: bool = False) -> None   # "✗ title" + 发生了什么/为什么/下一步 (no box; DESIGN_SYSTEM §7.3)
+# also: AppContext / app_context(ctx) (json, verbose), emit_error, print_info, usd, make_table, glyph,
+#       use_ascii (LANDED_ASCII=1 or non-UTF-8 stream), detect_theme_mode (LANDED_THEME), build_theme
 def emit(data: Mapping[str, Any], *, json_mode: bool, human: Callable[[], None] | None = None) -> None
 ```
 
@@ -122,9 +125,11 @@ MIGRATIONS: list[str]   # v1 = llm_usage(id, ts, day, model, purpose, prompt_tok
 class LLMResult(BaseModel, Generic[T]): data: T; model: str; prompt_tokens: int; completion_tokens: int; cost_usd: float
 class UsageLedger:  # SQLite-backed (db.py)
     def __init__(self, db_path: Path) -> None
-    def record(self, *, model, purpose, prompt_tokens, completion_tokens, cost_usd, ok=True) -> None
-    def spent_on(self, day: date) -> float
-    def summary(self, day: date) -> dict[str, Any]   # per purpose / model totals
+    def record(self, *, model, purpose, prompt_tokens, completion_tokens, cost_usd, ok=True, day=None) -> None
+    def reserve(self, *, model, purpose, estimate_usd, budget_usd) -> int   # BEGIN IMMEDIATE; pending row ok=-1
+    def settle(self, row_id, *, prompt_tokens, completion_tokens, cost_usd, ok) -> None
+    def spent_on(self, day: date) -> float          # includes pending reservations
+    def summary(self, day: date) -> dict[str, Any]   # per purpose / model totals + pending_calls
 PRICES_PER_1M: dict[str, tuple[float, float]]   # model prefix → (input, output) USD; unknown → conservative default
 def estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float
 class LLMClient:
@@ -135,8 +140,13 @@ class LLMClient:
     def embed(self, texts: list[str], *, purpose: str, model: str | None = None) -> list[list[float]]
 ```
 - No key → `LLMUnavailableError` (callers fall back to the Claude backend).
-- Before each call: `spent_today + estimated_upper_bound > budget` → `BudgetExceededError` (no call made).
-- After each call: record actual usage (also on failure with `ok=False`, tokens 0).
+- Before each attempt (retries included) the ledger reserves the worst-case estimate inside
+  `BEGIN IMMEDIATE` (pending row, `ok=-1`); if today's spend + the estimate exceeds the budget →
+  `BudgetExceededError` and the attempt is not sent. Safe across threads and processes.
+- Estimate = ASCII chars / 3 + 1 token per non-ASCII char + the JSON schema size, × output cap.
+- Each attempt is then settled: success books the actual cost (`ok=1`); any failure books the
+  estimate (`ok=0`) — except a 4xx `APIStatusError`, which is not billed ($0). Usage is booked before
+  the response is validated; validation failures raise `ExternalServiceError`.
 CLI: `landed llm usage [--day YYYY-MM-DD]`, `landed llm budget`.
 
 ### `cli.py`
@@ -154,7 +164,7 @@ General: files whose name starts with `_` (e.g. `_Job_Template.md`) are template
 every tool (list, export, validate, dashboard queries exclude them with `WHERE !startswith(file.name, "_")`).
 
 ### 2.1 Job note `02_Jobs/<YYYY-MM-DD>_<Company>_<Role>.md`
-File name parts: characters `\/:*?"<>|#^[]` removed, whitespace → `-`, each part ≤ 60 chars.
+File name parts: characters `\/:*?"<>|#^[],` removed, whitespace → `-`, each part ≤ 60 chars.
 `job_id` = `<company-slug>-<role-slug ≤ 40>-<YYYYMMDD>` (lower-case ASCII, `-` separated); a `-2`, `-3`
 suffix keeps it unique.
 
@@ -307,6 +317,8 @@ scoring:
 ```
 
 ### 2.6 `01_Profile_Base/STAR_Stories/STAR_<topic>.md`
+Loaders read only notes with `type: star`; `STAR_Template.md` (name fixed by the ROADMAP) has
+`type: template` and is skipped.
 ```yaml
 ---
 type: star
@@ -432,13 +444,14 @@ class DedupStore:                    # context manager; implements StatusHistory
     def mark_applied(self, job_id: str, *, applied_at: datetime | None = None) -> None
     def is_applied(self, job_id: str) -> bool
     def record_status(...)  # StatusHistorySink
-    def status_history(self, job_id: str) -> list[StatusChange]
+    def status_history(self, job_id: str | None = None, *, since: datetime | None = None) -> list[StatusChange]
     def is_email_processed(self, message_id: str) -> bool
     def mark_email_processed(self, message_id: str, *, thread_id: str | None, job_id: str | None,
                              category: str, processed_at: datetime | None = None) -> None
     def stats(self) -> dict[str, int]
 # v2 tables: jobs_seen(url_hash PK, fingerprint IDX, company, title, location, url, source, first_seen,
-#            job_id, applied_at) · status_history(id PK, job_id IDX, from_status, to_status, note, source, at)
+#            job_id) · applications(job_id PK, applied_at) · status_history(id PK, job_id IDX, from_status,
+#            to_status, note, source, at)
 #            · processed_emails(message_id PK, thread_id, job_id, category, processed_at)
 ```
 
