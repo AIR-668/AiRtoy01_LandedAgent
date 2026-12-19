@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# One-off publisher for the maintainer, once GitHub write access works.
+# Pushes main/develop/test/release/* and all tags (never --force, never deletes remote branches),
+# then sets branch protection and creates the v1.0.0 release when `gh` is available.
+#
+# Usage: scripts/publish_to_github.sh [--yes] [--dry-run]
+#   --yes      do not prompt before each step
+#   --dry-run  only print what would be done
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+REPO="AIR-668/AIR01_LandedAgent"
+REMOTE="origin"
+# Required status checks = job names in .github/workflows/ci.yml
+CHECKS=("lint-type-test (py3.11)" "lint-type-test (py3.12)" "secrets")
+
+YES=0
+DRY=0
+for arg in "$@"; do
+  case "$arg" in
+    --yes) YES=1 ;;
+    --dry-run) DRY=1 ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+    *) echo "unknown option: $arg (use --yes, --dry-run)"; exit 2 ;;
+  esac
+done
+
+if [ -t 1 ]; then
+  GREEN=$'\033[32m'; RED=$'\033[31m'; YELLOW=$'\033[33m'; BOLD=$'\033[1m'; RESET=$'\033[0m'
+else
+  GREEN=""; RED=""; YELLOW=""; BOLD=""; RESET=""
+fi
+ok() { echo "${GREEN}✓${RESET} $*"; }
+warn() { echo "${YELLOW}!${RESET} $*"; }
+fail() { echo "${RED}✗${RESET} $*"; exit 1; }
+
+# confirm "question" -> returns 0 to proceed
+confirm() {
+  if [ "$DRY" -eq 1 ]; then
+    echo "${BOLD}[dry-run]${RESET} would: $1"
+    return 1
+  fi
+  [ "$YES" -eq 1 ] && return 0
+  local reply
+  read -r -p "${BOLD}$1${RESET} [y/N] " reply
+  [ "$reply" = "y" ] || [ "$reply" = "Y" ]
+}
+
+# Step 1: connectivity and push permission --------------------------------------------------
+echo "${BOLD}Step 1: verify remote access${RESET}"
+git ls-remote "$REMOTE" >/dev/null 2>&1 || fail "cannot reach $REMOTE. Fix: check 'git remote -v' and your GitHub credentials (gh auth login)."
+ok "git ls-remote works"
+if git show-ref --verify --quiet refs/heads/develop; then
+  git push --dry-run "$REMOTE" develop >/dev/null 2>&1 || fail "push dry-run to develop failed. Fix: you need write access to $REPO (token scope 'repo' / SSH key)."
+  ok "push dry-run succeeded"
+else
+  warn "no local develop branch; skipping push dry-run"
+fi
+
+# Step 2: push branches and tags (no --force) -----------------------------------------------
+echo "${BOLD}Step 2: push branches and tags${RESET}"
+branches=()
+for b in main develop test; do
+  git show-ref --verify --quiet "refs/heads/$b" && branches+=("$b")
+done
+while IFS= read -r b; do
+  [ -n "$b" ] && branches+=("$b")
+done < <(git for-each-ref --format='%(refname:short)' 'refs/heads/release/*')
+
+if [ "${#branches[@]}" -eq 0 ]; then
+  warn "no branches to push"
+elif confirm "push branches: ${branches[*]} (and all tags) to $REMOTE?"; then
+  for b in "${branches[@]}"; do
+    git push "$REMOTE" "$b"
+    ok "pushed $b"
+  done
+  git push "$REMOTE" --tags
+  ok "pushed tags"
+fi
+
+# Step 3: GitHub settings via gh --------------------------------------------------------------
+echo "${BOLD}Step 3: branch protection and release${RESET}"
+CHANGELOG_NOTES() {
+  awk '/^## \[1\.0\.0\]/{f=1; next} /^## \[/{f=0} f' CHANGELOG.md
+}
+
+if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+  checks_json=""
+  for c in "${CHECKS[@]}"; do
+    checks_json+="{\"context\":\"$c\"},"
+  done
+  checks_json="[${checks_json%,}]"
+  payload="{\"required_status_checks\":{\"strict\":false,\"checks\":${checks_json}},\"enforce_admins\":false,\"required_pull_request_reviews\":{\"required_approving_review_count\":0},\"restrictions\":null,\"allow_force_pushes\":false,\"allow_deletions\":false}"
+  for b in main develop; do
+    if confirm "set branch protection on $b (PR required, 0 approvals, checks: ${CHECKS[*]})?"; then
+      echo "$payload" | gh api -X PUT "repos/$REPO/branches/$b/protection" --input - >/dev/null \
+        && ok "branch protection set on $b" \
+        || warn "could not protect $b (branch must exist on GitHub; free private repos may not support protection)"
+    fi
+  done
+
+  if git rev-parse -q --verify refs/tags/v1.0.0 >/dev/null; then
+    if gh release view v1.0.0 --repo "$REPO" >/dev/null 2>&1; then
+      ok "release v1.0.0 already exists"
+    else
+      notes="$(CHANGELOG_NOTES)"
+      [ -n "$notes" ] || notes="Release v1.0.0"
+      if confirm "create GitHub release v1.0.0 with the CHANGELOG [1.0.0] notes?"; then
+        gh release create v1.0.0 --repo "$REPO" --title "v1.0.0" --notes "$notes"
+        ok "release v1.0.0 created"
+      fi
+    fi
+  else
+    warn "tag v1.0.0 not found locally; skipping release"
+  fi
+else
+  warn "gh is missing or not authenticated. Manual steps:"
+  cat <<MANUAL
+  1. brew install gh && gh auth login   (then re-run this script), or in the GitHub UI:
+  2. Settings > Branches > add protection rules for 'main' and 'develop':
+       require a pull request (0 approvals), require status checks: ${CHECKS[*]},
+       block force pushes, block deletions, do not enforce for admins.
+  3. Releases > Draft a new release > tag v1.0.0, paste the [1.0.0] section of CHANGELOG.md.
+MANUAL
+fi
+
+[ "$DRY" -eq 1 ] && echo "${BOLD}dry-run finished; nothing was changed.${RESET}"
+echo "${GREEN}Done.${RESET}"
