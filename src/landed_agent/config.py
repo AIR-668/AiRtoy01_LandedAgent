@@ -291,7 +291,8 @@ def env_file_path() -> Path:
 
     Default ``<project_root>/.env``. The ``LANDED_ENV_FILE`` environment variable (only from the
     shell, never from a dotenv file) points at a file kept elsewhere, e.g. a key file outside the
-    repository that only the user can read; the CLI reads it so the agent never handles a key.
+    repository that only the user can read. Name it ``*.env``: the guard hook then blocks agents
+    from reading it and only allows ``LANDED_ENV_FILE=<file> uv run landed …``.
     """
     override = os.environ.get("LANDED_ENV_FILE", "").strip()
     if override:
