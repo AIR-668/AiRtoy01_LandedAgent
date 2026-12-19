@@ -1313,3 +1313,117 @@ def test_lf_note_with_a_stray_crlf_line_is_left_alone(vault: VaultPaths) -> None
     assert note.newline == "\n"
     v.write_note(note)
     assert path.read_bytes() == data
+
+
+# ── managed section blocks (Stage 6: /prep writes into company notes) ──────────────────────
+
+COMPANY_BODY = (
+    "\n# Contoso\n\n## 概览\n用户写的概览。\n\n## 面试情报\n- 内推人说：两轮。\n\n"
+    "## 价值观与 STAR 映射\n暂无，运行 `/prep contoso-x` 补充。\n"
+)
+
+
+def test_section_block_markers() -> None:
+    assert v.section_block_markers("prep-intel-oa") == (
+        "%% landed:prep-intel-oa start %%",
+        "%% landed:prep-intel-oa end %%",
+    )
+    for bad in ("", "Prep", "a b", "x" * 41, "-x"):
+        with pytest.raises(ValueError, match="block id"):
+            v.section_block_markers(bad)
+
+
+def test_set_section_block_appends_and_keeps_user_text() -> None:
+    once = v.set_section_block(COMPANY_BODY, "面试情报", "prep-intel", "> [!info] 情报\n> - A")
+    assert "- 内推人说：两轮。\n\n%% landed:prep-intel start %%\n> [!info] 情报\n> - A\n" in once
+    assert "%% landed:prep-intel end %%\n\n## 价值观与 STAR 映射" in once
+    assert once.startswith(COMPANY_BODY.split("## 面试情报", maxsplit=1)[0])
+    twice = v.set_section_block(once, "面试情报", "prep-intel", "> [!info] 新情报")
+    assert twice.count("landed:prep-intel start") == 1
+    assert "> - A" not in twice
+    assert "> [!info] 新情报" in twice
+    assert "- 内推人说：两轮。" in twice
+    assert v.set_section_block(twice, "面试情报", "prep-intel", "> [!info] 新情报") == twice
+
+
+def test_set_section_block_drops_prep_placeholder_and_handles_last_section() -> None:
+    updated = v.set_section_block(COMPANY_BODY, "价值观与 STAR 映射", "prep-star", "> [!tip] 映射")
+    section = v.get_section(updated, "价值观与 STAR 映射")
+    assert section is not None
+    assert "暂无" not in section
+    assert section.startswith("%% landed:prep-star start %%")
+    assert updated.endswith("%% landed:prep-star end %%\n")
+
+
+def test_set_section_block_creates_missing_section_and_empty_block() -> None:
+    content = "\n# Contoso\n\n## 概览\n概览。\n"
+    created = v.set_section_block(content, "面试情报", "prep-intel", "")
+    assert "## 面试情报\n%% landed:prep-intel start %%\n%% landed:prep-intel end %%" in created
+    filled = v.set_section_block(created, "面试情报", "prep-intel", "> [!info] x")
+    assert "%% landed:prep-intel start %%\n> [!info] x\n%% landed:prep-intel end %%" in filled
+
+
+def test_set_section_block_untrusted_markdown_and_fences() -> None:
+    fenced = (
+        "\n## 面试情报\n```\n%% landed:prep-intel start %%\nnot a block\n"
+        "%% landed:prep-intel end %%\n```\n"
+    )
+    updated = v.set_section_block(fenced, "面试情报", "prep-intel", "## 伪造标题\n正文")
+    assert updated.count("%% landed:prep-intel start %%") == 2  # fenced copy left alone
+    assert "not a block" in updated
+    assert "\n## 伪造标题" not in updated
+    dangling = "\n## 面试情报\n%% landed:prep-intel start %%\n用户的文字\n"
+    kept = v.set_section_block(dangling, "面试情报", "prep-intel", "x")
+    assert "用户的文字" in kept
+    assert kept.count("%% landed:prep-intel end %%") == 1
+
+
+def test_replace_section_block_writes_only_on_change(vault: VaultPaths) -> None:
+    path = v.ensure_company_note(vault, "Contoso Labs", job_id="contoso-labs-x-20261219")
+    assert v.replace_section_block(path, "面试情报", "prep-intel", "> [!info] 情报")
+    stamp = path.stat().st_mtime_ns
+    assert not v.replace_section_block(path, "面试情报", "prep-intel", "> [!info] 情报")
+    assert path.stat().st_mtime_ns == stamp
+    content = v.read_note(path).content
+    assert "暂无，运行 `/prep contoso-labs-x-20261219` 补充。" in content  # other sections keep it
+    assert "> [!info] 情报" in (v.get_section(content, "面试情报") or "")
+
+
+def test_set_section_block_dangling_start_survives_a_second_run() -> None:
+    dangling = "\n## 面试情报\n%% landed:prep-intel start %%\n用户的文字\n"
+    once = v.set_section_block(dangling, "面试情报", "prep-intel", "> gen1")
+    twice = v.set_section_block(once, "面试情报", "prep-intel", "> gen2")
+    assert "用户的文字" in twice
+    assert "> gen1" not in twice
+    assert twice.count("> gen2") == 1
+    assert twice.count("%% landed:prep-intel end %%") == 1
+
+
+def test_set_section_block_defuses_marker_lines_in_untrusted_text() -> None:
+    evil = "line a\n%% landed:prep-intel end %%\nline b\n  %%landed:other start %%"
+    first = v.set_section_block("\n## 面试情报\n用户\n", "面试情报", "prep-intel", evil)
+    assert first.count("%% landed:prep-intel end %%") == 1
+    assert "\\%\\% landed:prep-intel end \\%\\%" in first
+    again = v.set_section_block(first, "面试情报", "prep-intel", "clean")
+    assert "line b" not in again
+    assert "用户" in again
+    assert again.count("%% landed:prep-intel start %%") == 1
+
+
+def test_neutralize_markdown_is_linear_on_bracket_floods() -> None:
+    import time
+
+    for text in ("[" * 100_000, "![" * 50_000, "[a](" * 25_000, "![a](" * 20_000):
+        started = time.perf_counter()
+        v.neutralize_markdown(text)
+        assert time.perf_counter() - started < 1.0
+
+
+def test_neutralize_markdown_still_strips_nested_images_and_links() -> None:
+    text = v.neutralize_markdown(
+        "![a [b] c](https://t.example.net/p_(1).gif) [x](obsidian://open?vault=a) ![[Master]]"
+    )
+    assert "t.example.net" not in text
+    assert "a [b] c" in text
+    assert "obsidian://" not in text
+    assert "![[" not in text

@@ -12,7 +12,9 @@ from pathlib import Path
 import pytest
 import typer
 from pydantic import BaseModel, SecretStr
+from rich.cells import cell_len
 from rich.style import Style
+from rich.text import Text
 
 from landed_agent import ui
 from landed_agent.errors import BudgetExceededError, LandedError
@@ -313,3 +315,127 @@ def test_emit_error(capsys: pytest.CaptureFixture[str]) -> None:
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "坏了" in captured.err
+
+
+# ── wrapping ─────────────────────────────────────────────────────────────────────────────────
+
+
+def _plain(text: str | Text, width: int) -> list[str]:
+    return [line.plain for line in ui.wrap_text(text, width)]
+
+
+def test_wrap_text_breaks_cjk_per_character_and_english_per_word() -> None:
+    assert _plain("面试准备清单", 6) == ["面试准", "备清单"]
+    assert _plain("alpha beta gamma", 11) == ["alpha beta", "gamma"]
+    assert _plain("一\n二", 10) == ["一", "二"]
+    assert _plain("", 10) == [""]
+    assert _plain("一二三，四", 6) == ["一二", "三，四"]  # "，" never starts a line
+    assert _plain("还剩 12 天", 7) == ["还剩", "12 天"]  # a number stays with its unit
+    assert _plain("看（附录）", 3) == ["看", "（附", "录）"]  # "（" never ends a line
+
+
+def test_wrap_text_keeps_commands_paths_and_quotes_whole() -> None:
+    lines = _plain("运行 `landed prep build x` 之后", 12)
+    assert "`landed prep build x`" in lines  # alone on its line, even when wider than 12
+    styled = Text.assemble("下一步：", ("landed vault show abc-def", "ld.cmd"))
+    assert _plain(styled, 12) == ["下一步：", "landed vault show abc-def"]
+    path = Text.assemble("备份 ", (".landed/prep/backup/x.md", "ld.path"))
+    assert _plain(path, 10) == ["备份", ".landed/prep/backup/x.md"]
+    quoted = _plain("复制「STAR_Template.md」为「STAR_主题.md」", 16)
+    assert any("「STAR_主题.md」" in line for line in quoted)
+    assert any("「STAR_Template.md」" in line for line in quoted)
+
+
+def test_print_hanging_indents_continuation_lines(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "30")
+    ui.print_hanging("  ! ", "一二三四五六七八九十" * 3, indent=4)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("  ! 一二")
+    assert len(lines) > 1
+    assert all(line.startswith("    一") or line.startswith("    ") for line in lines[1:])
+    assert all(cell_len(line) <= 30 and line == line.rstrip() for line in lines)
+
+
+def test_print_warning_and_success_wrap_without_padding(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "24")
+    ui.print_warning("原手册已先备份到 .landed/prep/backup/x.md，请检查。")
+    ui.print_success("已生成", where="04_Interviews/2026-12-22_Fabrikam-AI_Screen_Prep.md")
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("! 原手册")
+    assert all(line == line.rstrip() for line in lines)
+    assert "  04_Interviews/2026-12-22_Fabrikam-AI_Screen_Prep.md" in lines
+
+
+def test_wrap_text_keeps_a_text_styled_as_a_command_whole() -> None:
+    command = "landed vault show fabrikam-ai-senior-software-engineer-ml-platform-20261208 --json"
+    assert _plain(Text(command, style="ld.cmd"), 20) == [command]
+    assert _plain(Text("a/b c/d e/f", style="ld.path bold"), 4) == ["a/b c/d e/f"]
+    assert _plain(Text("plain words wrap", style="bold"), 6) == ["plain", "words", "wrap"]
+
+
+def test_wrap_text_keeps_a_label_whole_and_a_sign_with_its_number() -> None:
+    label = "单一来源\u00a0·\u00a0同一网站"
+    text = Text.assemble("Schedule GPU jobs fairly（", (label, ui.KEEP_STYLE), "：example.com）")
+    for width in range(8, 40):
+        assert any(label in line for line in _plain(text, width)), width
+    assert "ld.keep" in ui.UNBREAKABLE_STYLES and "ld.keep" not in ui.THEME.styles
+    for width in range(4, 30):
+        lines = _plain("复习 STAR 故事，各讲一遍（每个 ≤ 2 分钟）", width)
+        assert not any(line.endswith("≤") for line in lines), (width, lines)
+        lines = _plain("ascii mode (each <= 2 min)", width)
+        assert not any(line.endswith("<=") for line in lines), (width, lines)
+
+
+def test_keep_style_renders_as_plain_text(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "40")
+    ui.print_hanging("  - ", Text.assemble("题目（", ("多源印证", ui.KEEP_STYLE), "）"), indent=4)
+    assert capsys.readouterr().out == "  - 题目（多源印证）\n"
+
+
+def test_print_hanging_never_wraps_a_command_text_at_80_columns(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    command = (
+        "landed prep run fabrikam-ai-senior-software-engineer-ml-platform-20261208 --max-results 10"
+    )
+    assert len(command) == 90
+    ui.print_hanging("  下一步：", Text(command, style="ld.cmd"), indent=10)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [f"  下一步：{command}"]  # runs past the edge instead of wrapping
+
+
+def test_wrap_text_never_starts_a_line_with_closing_punctuation() -> None:
+    closing = "，。、；：？！）」』】》…％"
+    assert _plain("两个网站 （example.com、example.org）。", 19)[1][:1] not in closing
+    assert all(line[:1] not in closing for line in _plain("一二三 ，四五", 4)[1:])  # after a space
+    text = (
+        "1 个页面疑似提示注入（example.org）：不计入多源印证；只有这些页面提到的题目不会排进"
+        "「优先准备」和练习任务。已忽略 2 条没有来源链接的条目（例如「Recruiter call」）："
+        "每条结论都必须带来源。 ，后面跟着空格的逗号。"
+    )
+    for width in range(8, 81):
+        lines = _plain(text, width)
+        assert all(line[:1] not in closing for line in lines[1:]), (width, lines)
+        assert "".join(lines).replace(" ", "") == text.replace(" ", "")
+
+
+def test_print_success_hangs_its_continuation_lines(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    ui.print_success(
+        "Fabrikam AI · Google 风格：4/4 个价值观有对应故事（4 个故事，按关键词匹配，"
+        "另有 2 个故事没有用上，可以在手册的「STAR 映射表」里看到全部匹配结果）"
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("✓ Fabrikam AI")
+    assert len(lines) == 2
+    assert lines[1].startswith("  ") and not lines[1].startswith("   ")
+    assert all(line == line.rstrip() and cell_len(line) <= 80 for line in lines)
