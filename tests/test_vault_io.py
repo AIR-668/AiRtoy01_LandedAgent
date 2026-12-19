@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import re
 import shutil
 import stat
 from datetime import date, datetime
@@ -1010,11 +1011,54 @@ def test_quote_jd_quotes_every_line() -> None:
         "> [!quote]- 原始 JD",
         "> > 已经是引用",
         ">",
-        "> ```",
+        "> \\`\\`\\`",
         "> ## 不是标题",
         "> end ## 也不是",
     ]
     assert v._quote_jd(" \n\n") == ""
+
+
+def test_quote_jd_neutralises_fences_links_and_templates() -> None:
+    """Regression (security review B1): nothing in a JD may run or load inside the callout."""
+    jd = (
+        "> ~~~dataviewjs\n> dv.paragraph('PWNED')\n> ~~~\n"
+        "- ~~~js\n1. ```dataviewjs\nInline `$= dv.current()` and `= this.file.name`\n"
+        "![x][r]\n![alt]\n[r]: https://tracker.example.com/p.gif\n"
+        "[o]: obsidian://open?vault=Landed\n[run][o] obsidian://open and file:///etc/passwd\n"
+        "<% tp.file.title %> tier:: A [[Master_Resume]] ![[Master_Resume]]\n"
+        "[ok](https://example.com) [bad](obsidian://x) <javascript:alert(1)> <img src=x>\n"
+        "<!-- landed:ats:start --> javascript:alert(1) ~~strike~~"
+    )
+    quoted = v._quote_jd(jd)
+    body = quoted.split("\n", 1)[1]
+    assert "~~~" not in body and "```" not in body
+    assert not re.search(r"(?<!\\)`", body)  # every backtick is escaped
+    assert "\\~\\~\\~dataviewjs" in body and "dv.paragraph('PWNED')" in body  # kept as text
+    assert "obsidian://" not in body and "file://" not in body
+    assert "obsidian\\://open" in body and "javascript\\:alert" in body
+    assert "[o]:" not in body and "[r]: https://tracker.example.com/p.gif" in body
+    assert "![" not in body and "<img" not in body and "<!--" not in body
+    assert "<%" not in body and "&lt;% tp.file.title %>" in body
+    assert "tier:\\: A" in body and "\\[\\[Master_Resume]]" in body
+    assert "[ok](https://example.com) bad" in body and "(obsidian" not in body  # label only
+    assert "~~strike~~" in body  # strikethrough (2 tildes) is harmless and kept
+    assert all(line.startswith(">") for line in quoted.split("\n"))
+
+
+def test_new_job_jd_file_is_neutralised(vault: VaultPaths) -> None:
+    job = JobNote(
+        job_id=v.make_job_id("Northwind Traders", "SRE", date(2026, 12, 19)),
+        company="Northwind Traders",
+        role="SRE",
+    )
+    path = v.create_job_note(
+        vault,
+        job,
+        jd_markdown="> ~~~dataviewjs\n> dv.paragraph(1)\n> ~~~",
+        today=date(2026, 12, 19),
+    )
+    jd = v.get_section(v.read_note(path).content, v.SECTION_JD) or ""
+    assert "~~~" not in jd and "\\~\\~\\~dataviewjs" in jd
 
 
 # ── review fixes: company names, exclusive creation, paths outside the vault ───────────────
