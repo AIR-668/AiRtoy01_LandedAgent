@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import os
 import sys
 from collections import Counter
 from datetime import date
@@ -54,13 +53,13 @@ from landed_agent.gmail_client import (
     load_messages,
     mask_email,
 )
+from landed_agent.runtime import HEADLESS_ENV, is_headless
 from landed_agent.schemas import JobStatus
 
 __all__ = ["HEADLESS_ENV", "WIDE_LAYOUT_COLUMNS", "gmail_app", "setup_app"]
 
 logger = logging.getLogger(__name__)
 
-HEADLESS_ENV = "LANDED_HEADLESS"
 #: Below this terminal width the sync result uses two lines per job instead of a table.
 WIDE_LAYOUT_COLUMNS = 100
 _NEXT = "下一步："
@@ -119,7 +118,7 @@ def _level_text(level: str, message: str) -> Text:
 
 
 def _headless() -> bool:
-    return os.environ.get(HEADLESS_ENV, "").strip() == "1"
+    return is_headless()
 
 
 def _transition_text(old: JobStatus, new: JobStatus) -> Text:
@@ -275,7 +274,7 @@ def _account_hint(settings: Settings) -> _AccountCheck:
 def _headless_error(action: str = "进行 Gmail 授权") -> ConfirmationRequired:
     return ConfirmationRequired(
         f"无人值守（定时任务）模式下不能{action}。",
-        why=f"这一步需要你本人在场确认；{HEADLESS_ENV}=1 时不会执行。",
+        why=f"这一步需要你本人在场确认；设置了 {HEADLESS_ENV}（无人值守运行）时不会执行。",
         fix=f"在你自己的终端里运行 `{SETUP_COMMAND}`（不要设置 {HEADLESS_ENV}）。",
         code="headless_not_allowed",
         title="需要你本人操作",

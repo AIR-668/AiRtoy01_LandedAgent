@@ -74,3 +74,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 - Headless allow-list used `Write(path)`, which Claude Code never matches; now `Edit(path)`.
 - WeasyPrint's missing-pango banner no longer corrupts `--json` output.
+- `landed setup gmail` and `gmail sync --apply-fixture` treated only `LANDED_HEADLESS=1` as
+  unattended. They now share `landed_agent.runtime.is_headless()` with the guard hook: any value
+  except empty / `0` / `false` / `no` / `off` counts.
