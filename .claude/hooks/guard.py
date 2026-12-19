@@ -185,7 +185,10 @@ def check_bash_master(command: str) -> None:
     """
     if master_edit_allowed() or not MASTER_RE.search(command):
         return
-    git_message = bool(GIT_WRITE_MSG_RE.match(command))
+    # Commit/tag messages may mention the file next to "open(" etc.; exempt them only when the
+    # whole command is that single git call (no chained commands outside quotes).
+    unquoted = QUOTED_RE.sub("''", command)
+    git_message = bool(GIT_WRITE_MSG_RE.match(command)) and not SHELL_META_RE.search(unquoted)
     if not git_message:
         for line in command.splitlines():
             if MASTER_RE.search(line) and SCRIPT_WRITE_RE.search(line):

@@ -210,6 +210,7 @@ def test_master_resume_cannot_be_edited_by_file_tools(repo: Path, tool: str) -> 
         f"sudo cp /tmp/x {MASTER}",
         f"python3 -c \"open('{MASTER}','w').write('x')\"",
         f"python3 - <<'PY'\nfrom pathlib import Path\nPath('{MASTER}').write_text('x')\nPY",
+        f"git commit --allow-empty -m x; python3 -c \"open('{MASTER}','w').write('x')\"",
     ],
 )
 def test_master_resume_cannot_be_written_from_bash(repo: Path, command: str) -> None:
