@@ -55,6 +55,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   user's notes, ticks and own sections and backs up an edited doc; `landed intel search | fetch`,
   `landed prep star | build | run`, `/prep` and the read-only `intel-researcher`; example
   Tailspin Payments company note and prep doc.
+- Ops layer (Stage 8 part A): notifications to macOS, Slack, Feishu, Discord and Telegram as plain
+  text with mentions escaped, `Retry-After` handling and no webhook URL in any output
+  (`landed notify test`); the daily brief as a launchd LaunchAgent (`landed schedule install |
+  uninstall | status`, user-run only); `landed doctor`, a full self-check with one fix per problem;
+  `/setup-check`. `NOTIFY_CHANNELS=none` (or empty) turns notifications off.
 
 ### Security
 - Guard hook blocks remote branch deletion, mirror/prune pushes, mutating GitHub API calls,
@@ -87,6 +92,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Guard hook: file tools never write the application state, the intel cache or the databases;
   secret files are refused in any letter case; every path key of a tool call is checked;
   `apply resolve` always asks, with its own wording.
+- Scheduled runs: the launchd and cron examples set `LANDED_HEADLESS=1`; the headless settings
+  fail closed when the hook errors, deny reading key files and shell tools such as `cat` or
+  `env`, never allow `intel` and let file tools write only `vault/.landed/prep/` and
+  `vault/.landed/scout/`; `schedule install` refuses a template that runs anything but
+  `scripts/run_daily.sh`. `.mcp.json.example` reads keys from the environment (`${VAR}`).
 
 ### Fixed
 - Headless allow-list used `Write(path)`, which Claude Code never matches; now `Edit(path)`.
