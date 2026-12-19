@@ -1,0 +1,27 @@
+name: ✨ Feature request
+description: Suggest a new capability or workflow
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What job-search task is painful today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [scout, tailor, apply, sync-gmail, prep, morning-brief, vault/obsidian, excel, cli, other]
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety / privacy considerations
+      description: Does this touch email, applications, money or personal data?

@@ -1,0 +1,35 @@
+name: 🎨 UX feedback
+description: Something works but feels confusing, ugly or slow (场景 / 期望 / 实际 / 截图)
+labels: [ux-feedback]
+body:
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface / 界面
+      options: [Obsidian dashboard, Obsidian notes, Kanban board, Résumé PDF, Excel tracker, Terminal output, Notification, Documentation]
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 场景 / Scenario
+      description: What were you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望 / Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际 / Actual
+    validations:
+      required: true
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: 截图 / Screenshot
+      description: Drag an image here. Blur any personal data first.
