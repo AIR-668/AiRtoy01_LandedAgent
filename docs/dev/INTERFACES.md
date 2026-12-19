@@ -1010,3 +1010,111 @@ left open:
 - `doctor.py`: `run_checks(settings) -> list[Check(name, ok, level, detail, fix)]`.
 - CLI: `landed notify test [--channel]` · `landed vault board` · `landed brief run [--skip-gmail --skip-scout --notify]`
   · `landed schedule install|uninstall|status [--time 08:00]` · `landed doctor`.
+
+### Stage 8 part A — notifier, scheduler, doctor: as built (deviations from the contract above)
+
+- **`notifier.py`.** `Notification(title, lines=[], url=None, level="info", link_text="打开详情")`
+  (extra `link_text`, DESIGN_SYSTEM §8.5): text is collapsed to one line and clipped (title ≤ 40,
+  ≤ 5 lines of ≤ 60); `url` must be `http(s)://` or `obsidian://`. `ChannelResult(channel, ok,
+  status: sent|failed|not_configured|unsupported, detail, fix, attempts)` — `detail` never holds a
+  URL, token or message text. `send(notification, *, settings, channels=None, http=None,
+  runner=None, sleep=time.sleep)` (extra `runner` = osascript runner, `sleep` = retry wait; both for
+  tests). Pure payload builders `slack_payload` / `feishu_payload` / `discord_payload` /
+  `telegram_payload(n, chat_id)` / `macos_command(n)`, plus `obsidian_url(paths, file)`,
+  `normalize_channels`, `discord_color(level)` (= the level token's light fg, no new color values).
+  Untrusted text: Slack header + bullets are `plain_text` (link line is our own mrkdwn), fallback
+  `text` escapes `& < >`; Feishu `post` text nodes with `<at` broken; Discord `allowed_mentions:
+  {"parse": []}` + backslash-escaped markdown; Telegram `parse_mode=HTML` with `& < >` escaped;
+  macOS text only as `osascript … -- <body> <subtitle>` argv. `obsidian://` links are clickable
+  only on Slack; Feishu / Discord / Telegram show `打开…：<vault path>（在 Obsidian 中打开）`.
+  Retries: 3 attempts for transport errors, 429, 5xx and Feishu code 11232; 10 s timeout.
+- **`scheduler.py`.** `install(*, at="08:00", repo=None, agents_dir=None, runner=None, uid=None,
+  sleep=…) -> ScheduleChange(action, status)`, `uninstall(...) -> ScheduleChange`, `status(...) ->
+  ScheduleStatus(plist_path, supported, installed, loaded, time, repo, expected_repo, repo_matches,
+  log_dir, last_log, last_run_at, last_exit_code, next_run_at, problem)`; `render_plist(*, repo,
+  hour, minute, template=None) -> bytes` (plistlib; refuses a template whose `ProgramArguments` are
+  not `/bin/bash <repo>/scripts/run_daily.sh`; forces `EnvironmentVariables.LANDED_HEADLESS=1`);
+  `parse_time("HH:MM")`. launchctl: `print` (exit status only), `bootout gui/<uid>/<label>`,
+  `enable`, `bootstrap gui/<uid> <plist>` (one retry). Patch points for tests:
+  `scheduler.run_launchctl`, `scheduler.default_agents_dir`, `scheduler.launchd_available`.
+- **`doctor.py`.** `Check(key, group, name, ok, level, detail, fix)` (extra `key`, `group` ∈ Core /
+  Data / Credentials / Browser / Automation; `level` ∈ success / info / warning / error; `ok` is
+  True for success and info; every non-success check has a `fix`). `run_checks(settings, *,
+  probes=None, today=None, root=None)`; `Probes` (which, has_module, cdp_listening, renderers,
+  schedule, python_version, platform_name) is the injection point; `summarize(checks)`.
+- **CLI (`cli_ops.py`).** `notify test` exits 1 (`notify_failed`, results in `error.details`) when
+  any channel did not deliver; `schedule install|uninstall` exit 5 (`headless_not_allowed`) under
+  `LANDED_HEADLESS=1`; `doctor` exits 1 when any check is an error and then prints
+  `{"ok": false, "checks", "summary", "error"}` (checks stay top-level). Registration:
+  `app.add_typer(cli_ops.notify_app, name="notify")`, `app.add_typer(cli_ops.schedule_app,
+  name="schedule")`, `app.command("doctor", help=cli_ops.DOCTOR_HELP)(cli_ops.doctor_command)`.
+- **`scripts/run_daily.sh`.** The `--allowedTools`-style allow-list is `permissions.allow` in
+  `scripts/headless.settings.json` (with `--restricted`, `--tools Bash,Read,Write`, dontAsk and an
+  explicit deny list for every apply / chrome / setup / schedule spelling); no `--allowedTools`
+  flag. Extra arguments are limited to `--skip-gmail --skip-scout --no-notify`; `--timeout` must be
+  a positive integer; exit 124 on timeout (TERM, then KILL after 15 s); lock: see round 2
+  below; `LANDED_DAILY_LOG_DIR` / `LANDED_DAILY_LOCK_FILE` override the paths.
+- **Review round 1 (2026-12-19) changes.** Supersedes the matching points above.
+  - `notifier`: retries only what was not sent (`ConnectError` / `ConnectTimeout` / `PoolTimeout`)
+    and HTTP 429 (and Feishu 11232), honouring `Retry-After` / Telegram `parameters.retry_after`
+    up to `RETRY_AFTER_MAX_S` = 30 s; 5xx, read timeouts and protocol errors are not retried (no
+    duplicate messages). A proxy setting httpx cannot use (`ALL_PROXY=socks5://` without
+    `socksio`, unknown scheme) gives every webhook channel a failed `ChannelResult` (proxy URL
+    never shown); macOS is still sent. Clipping shortens the longest ` · ` segment of a line; a
+    title keeps its head and its end (the conclusion) — callers keep job titles out of the title.
+    `obsidian://` links: Slack gets an mrkdwn link (clickability unverified), other channels the
+    text 「…（在 Obsidian 中）」 (no vault path). New exports: `CHANNEL_LABELS` (macOS / 飞书 /
+    Slack / Discord / Telegram), `WHERE_TO_GET`, `configuration_problem(settings, channel) ->
+    ChannelResult | None` (offline check, used by doctor). Delivery failures log at INFO.
+  - `config`: `NOTIFY_CHANNELS=` (empty), `none` or `off` mean `[]` (notifications off); a missing
+    line keeps the default `["macos"]`.
+  - `scheduler`: `InvalidTimeError` (`invalid_time`, exit 2) from `parse_time`; `expected_plist(repo,
+    hour, minute) -> dict` is the only plist ever written — `render_plist` refuses a template with
+    any other key, program, environment variable or value. `status().problem` is set when the
+    installed plist differs from `expected_plist` at its own time. A hanging or failing launchctl
+    becomes `ExternalServiceError` (`launchctl_failed`); see round 2 for what `install` restores.
+    `next_run_at` is computed in the system zone (DST-safe). `DAILY_PATH` = `/usr/bin:/bin:/usr/sbin:
+    /sbin` + the directories `run_daily.sh` appends; `HEADLESS_ENV = "LANDED_HEADLESS"`.
+  - `doctor`: `Check(..., hint=None)`; `fix` is one copyable shell command run from the repository
+    root (paths relative or `"$HOME"/…`, `shlex.quote`d), the explanation is `hint`. `Probes` gained
+    `daily_which` (lookup on `DAILY_PATH`). `summarize` adds `optional` (i count) and `next_hint`;
+    `passed` counts ✓ only. Public helpers `schedule_check(status, *, root=None)`, `run_outcome(code)`,
+    `shell_path(path, root)`. An unopenable usage DB is an error check (the DB is never created).
+  - CLI: `schedule status --json` adds `level`, `summary`, `fix`, `hint` (same level as doctor's
+    定时晨报 check). `cli_ops.is_headless()` = `submit_guard.is_headless` (anything but
+    `''/0/false/no/off`), the same rule as the guard hook; `run_daily.sh` sets `1`.
+  - `scripts/headless.settings.json`: no `intel` allow rule (an outbound fetch channel); denies
+    the built-in read-only shell commands (`cat`, `grep`, `find`, `env`, …) and reads of
+    `.mcp.json`, `**/*.env`, `**/client_secret*.json`; the guard hook has `"onFailure": "block"`.
+- **Review round 2 (2026-12-19) changes.** Supersedes the matching points above.
+  - `scheduler.install`: writes the new plist **before** stopping the old agent (a write error is
+    `ConfigError` `schedule_write_failed` and changes nothing), then `bootout` + `enable` +
+    `bootstrap` (one retry). On a launchctl failure the previous plist is put back and, when the
+    old agent was loaded, bootstrapped again; `ExternalServiceError.details["restored"]` says
+    whether the old schedule is running again. `ScheduleStatus.last_skipped` (reason) is set when
+    the newest daily log ends with run_daily.sh's `<timestamp> skipped (…)` line; only lines that
+    start with run_daily.sh's timestamp are parsed (`finished with exit code N` / `skipped (…)`).
+  - `scripts/run_daily.sh` lock: a kernel lock (flock(2)) on fd 9 of `logs/daily/.daily.lock`,
+    taken with `/usr/bin/lockf -s -t 0 9` (macOS) or `flock -n 9`; it disappears when the run
+    ends, is killed or the machine reboots (no stale lock, no pid reuse). claude runs with fd 9
+    closed. A run that finds the lock taken logs `skipped (another run is in progress)` or, when
+    the holder (`<pid> <epoch>` in the file) is older than `TIMEOUT_S + GRACE_S + 60`,
+    `skipped (previous run has held the lock for more than Ns: pid P)` and exits 0 (a live lock
+    is never broken). No lock tool / lock error and a missing claude log `finished with exit
+    code 1` / `127`.
+  - `doctor`: the usage DB is read without writing (no migration; `immutable=1`, or `mode=ro`
+    when a `-wal` exists); no `llm_usage` table = $0; a path that is not a regular file is an
+    error. New public `spent_today(db_path, day)`, `HINT_MAX_CELLS = 56` (every hint fits after
+    `修复：` at 80 columns and holds no command), `Probes.developer_tools`, and a `python3` check
+    (Automation: the guard hook needs it; macOS's `/usr/bin/python3` stub without the command
+    line tools is an error). `.mcp.json` literal secrets are also found in `args` and in a `url`
+    (password or a secret-named query parameter); only server names are reported. A skipped
+    daily run is a 定时晨报 warning. Dates in details are `YYYY-MM-DD HH:MM`.
+  - `notifier`: a broken `SSL_CERT_FILE` / `SSL_CERT_DIR` is reported as a certificate setting
+    (not a proxy); a `Retry-After` / `retry_after` that is not a finite number counts as absent.
+  - CLI: every doctor row prints its own command and hint (no 「同上」); `下一步（<first item>等 N
+    项）：<command>` holds only the command; a `cd <repository>` line is printed under the legend
+    (and before 下一步 elsewhere) when the shell is not in the repository root. `notify test`
+    prints the result line first; on failure (exit 1, no second error block) 下一步 is the rerun
+    command with 「按上面每个渠道的「修复」处理后重新运行」 under it; `--json` keeps raising
+    `notify_failed` with every result in `error.details.results`.
