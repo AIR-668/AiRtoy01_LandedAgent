@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -173,3 +174,36 @@ def test_weasyprint_probe_keeps_stdout_clean(
     out = capsys.readouterr()
     assert out.out == ""
     assert out.err == ""
+
+
+@pytest.mark.pdf
+@pytest.mark.skipif(not engine._chromium_ok(), reason="Playwright Chromium not installed")
+def test_chromium_render_stays_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remote and file:// references are aborted; only inlined data: URIs may load."""
+    seen: list[tuple[str, str]] = []
+    original = engine._offline_route
+
+    def spy(route: Any) -> None:
+        url = route.request.url
+        allowed = url.split(":", 1)[0].lower() in engine._ALLOWED_SCHEMES
+        seen.append(("allowed" if allowed else "blocked", url))
+        original(route)
+
+    monkeypatch.setattr(engine, "_offline_route", spy)
+    secret = tmp_path / "secret.css"
+    secret.write_text("body{color:red}", encoding="utf-8")
+    html = (
+        "<html><head>"
+        '<link rel="stylesheet" href="https://tracker.example.com/x.css">'
+        f'<link rel="stylesheet" href="{secret.as_uri()}">'
+        "</head><body><p>Avery</p>"
+        '<img src="https://tracker.example.com/pixel.png"><script>document.title="js"</script>'
+        "</body></html>"
+    )
+    out = tmp_path / "offline.pdf"
+    engine._write_pdf_chromium(html, out)
+    assert out.read_bytes()[:4] == b"%PDF"
+    blocked = {url for verdict, url in seen if verdict == "blocked"}
+    assert "https://tracker.example.com/x.css" in blocked
+    assert "https://tracker.example.com/pixel.png" in blocked
+    assert all(verdict == "blocked" for verdict, _ in seen)

@@ -169,10 +169,26 @@ def _pick_renderer(requested: str) -> Renderer:
     )
 
 
+# Fonts and CSS are inlined, so rendering never needs anything but ``data:`` URIs. Blocking every
+# other scheme keeps a résumé build offline even if a template or a user string ever carried a
+# remote or file:// reference.
+_ALLOWED_SCHEMES = frozenset({"data"})
+
+
 def _write_pdf_weasyprint(html: str, out: Path) -> None:
     from weasyprint import HTML  # noqa: PLC0415 - optional dependency
+    from weasyprint.urls import URLFetcher  # noqa: PLC0415 - optional dependency
 
-    HTML(string=html, base_url=str(TEMPLATE_DIR)).write_pdf(str(out))
+    fetcher = URLFetcher(allowed_protocols=_ALLOWED_SCHEMES, allow_redirects=False)
+    HTML(string=html, base_url=str(TEMPLATE_DIR), url_fetcher=fetcher).write_pdf(str(out))
+
+
+def _offline_route(route: Any) -> None:
+    if route.request.url.split(":", 1)[0].lower() in _ALLOWED_SCHEMES:
+        route.continue_()
+    else:
+        logger.debug("Blocked a résumé render request to %s", route.request.url[:80])
+        route.abort()
 
 
 def _write_pdf_chromium(html: str, out: Path) -> None:
@@ -181,7 +197,9 @@ def _write_pdf_chromium(html: str, out: Path) -> None:
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
-            page = browser.new_page()
+            context = browser.new_context(offline=True, java_script_enabled=False)
+            context.route("**/*", _offline_route)
+            page = context.new_page()
             page.set_content(html, wait_until="load")
             page.emulate_media(media="print")
             page.pdf(path=str(out), prefer_css_page_size=True, print_background=True)
