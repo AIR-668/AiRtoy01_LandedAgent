@@ -997,6 +997,380 @@ left open:
   (interactive prompt when stdin is a TTY, otherwise exits 5 with the review packet) ·
   `landed apply submit <ref> --nonce N` · `landed apply abort <ref>`.
 
+### Stage 7 — apply: as built
+
+Deviations from / additions to the contract above (all backwards-compatible):
+
+- **submit_guard**: extra `ApplyStateError` (exit 1), `SubmitBlockedError` (`ConfirmationRequired`,
+  exit 5, codes `submit_blocked` / `nonce_invalid` / `nonce_used` / `nonce_expired` /
+  `no_review_packet` / `page_not_found` / `no_submit_button` / `already_applied`),
+  `HeadlessApplyError` (exit 5, `headless_not_allowed`), `is_headless()` (any value but
+  `""/0/false/no/off` counts). `HARD_REASONS` = CAPTCHA, LOGIN_REQUIRED, ACCOUNT_CREATION,
+  UNKNOWN_REQUIRED_FIELD: `decide("submit")` is refused while one is open (only a page re-check
+  `resolve()`s them); OPEN_QUESTION / UPLOAD_FAILED are acknowledged by the human's decision.
+  `require_review()` may take zero reasons (pause without a final button; never approvable).
+  `auto` skips FINAL_SUBMIT only when the review's reasons were exactly {FINAL_SUBMIT} and no
+  CAPTCHA was ever seen. `to_dict()/from_dict()` persist the guard between `start` and `submit`;
+  an approval is never restored.
+- **form_filler**: `click_submit(page, guard, *, route_guard=None, button=None) -> SubmitClick`
+  (raises unless `guard.can_submit()`). Second guard layer `SubmitRouteGuard` (Python-side flag:
+  aborts non-GET navigations; `strict` aborts every non-GET request while an LLM agent drives) and
+  `install_submit_guard(context) -> InstalledGuard` (init script + route; `release()` removes both
+  so the human can use the page between `start` and `submit`). `FillReport` also has
+  `account_creation_detected`, `captcha_kind`, `resume_field`, `skipped`, `controls`,
+  `review_reasons()`. Values the human typed (or changed) are never overwritten; consent boxes,
+  cover-letter files and ambiguous questions are left to the human. Also `scan_form`,
+  `unfilled_required_fields`, `resume_attached`, `page_text`, `looks_confirmed`,
+  `detect_confirmation`, `disarm_submit`. Limitation: multi-step "Next" buttons are blocked while
+  automation is attached — the human clicks them, then runs `apply start` again.
+- **auto_applier**: `preflight(settings, ref, *, store=None, probe=None, engine=None)` returns
+  failed checks in `ApplyPlan.checks` (never raises for them); an earlier confirmed or unconfirmed
+  `/apply` submit also fails it. `start_application(…, *, connector,
+  engine, answers, use_drafts, reload, llm, use_llm, store, probe, now, nonce_ttl)`: reuses the
+  open tab; `use_drafts` types exactly the previous packet's drafts; `answers` = open-question key
+  → text. Files: `vault/.landed/apply/<job_id>/packet.json` (no nonce, masked values, URLs without
+  query), `review.png`, `session.json` (SHA-256 of `job_id:nonce`, expiry 30 min, used flag,
+  guard state), `after_submit.png` (unconfirmed). `submit_application(…, *, nonce, decided_by=
+  "human"|"auto", connector, store, now, confirm_timeout_s, poll_s)`: burns the nonce first,
+  re-checks CAPTCHA / login / required fields / résumé, then clicks; receipt =
+  `99_Attachments/Receipts/<job_id>/receipt.png` + `receipt.txt` (redacted page text), `receipt`
+  link, `set_status(Applied, source="apply")`, `DedupStore.mark_applied` (written first), Excel
+  (failures after the click become `warnings`; a new `start` burns the previous nonce at once). An unconfirmed submit is cleared only by `resolve_application` (round 2); `abort_application` refuses it.
+  Drafts: `draft_open_answers(questions, *, bank, jd_text, company, role, llm=None)` — LLM output
+  is accepted only if it cites existing fact ids and adds no number; otherwise (or on any LLM
+  error) Master Résumé lines are quoted verbatim. Engines: `FormEngine` protocol,
+  `PlaywrightEngine` (the only engine reachable in v1.0), `BrowserUseEngine(settings, *, runner,
+  ledger, max_steps=25, timeout_s=300)` — kept in the code but **disabled** (see the review round
+  below). Chrome helpers: `cdp_url`, `check_loopback`, `probe_cdp`, `find_chrome`,
+  `chrome_command`, `chrome_status`, `launch_chrome`, `cdp_connector`.
+- **CLI** (`cli_apply.chrome_app` / `apply_app`): `apply start <ref> [--engine E] [--answer
+  KEY=TEXT …] [--use-drafts] [--reload] [--no-llm]`; non-TTY / `--json` → exit 5,
+  `error.code="review_required"`, `error.details.packet` (with `nonce`). TTY → review panel + 1
+  提交 / 2 修改 / 3 放弃（默认）. `apply submit` → exit 0 only for SUBMITTED; exit 5
+  `submit_unconfirmed` / `review_required` otherwise (`error.details.result`). With
+  `APPLY_MODE=auto` and `packet.auto_submit_ready`, `start` submits directly.
+- **Review round 1 + security review (2026-12-19) changes.** Supersedes the matching points above.
+  - **browser-use is disabled in v1.0.** `--engine browser-use` and `APPLY_ENGINE=browser-use` fail
+    preflight / `start` with `ConfigError` (`config_error`, exit 1, `details.engine`, what
+    「这个填表引擎暂不可用」); `engine_disabled_error()`, `ENGINE_DISABLED_WHAT/WHY/FIX`. No flag
+    re-enables it; only a Python caller passing an engine object reaches `BrowserUseEngine`
+    (`use_vision=False`, no EEO answers in the task, `BROWSER_USE_SETUP_LOGGING=false` /
+    `ANONYMIZED_TELEMETRY=false` set before the import). Preflight never imports `browser_use`.
+  - **Who decides.** The nonce proves that a fresh review exists for this tab and page; it is not
+    a human decision. The human decision is the Claude Code permission prompt that the guard hook
+    raises for every `landed … apply … submit` (and for `apply start` without `--json` or with an
+    env / `--env-file` / `LANDED_ENV_FILE` prefix). In a terminal it is the 「1 提交」 choice.
+  - **Auto mode** only from the user's own env file: `effective_mode(settings) -> (mode, warning)`
+    returns `assist` plus a warning when `APPLY_MODE` (any case) is in `os.environ`. Auto also
+    refuses the example profile. `submit_application(decided_by="auto")` raises
+    `auto_not_enabled` / `profile_example` (exit 5) otherwise. The auto path's JSON is
+    `{"result": ApplyResult, "auto_submitted": true}`.
+  - **Nonce single use** is an `O_CREAT | O_EXCL` marker `used-<first 32 hex of nonce_sha256>`
+    (0600) next to `session.json`; it is burned after the hash and expiry checks and by `apply abort` and by a new
+    `start`. A second `submit` → `nonce_used`.
+  - **Tab identity.** `session.json` stores the reviewed tab's CDP `targetId` (`tab_id`) and
+    `page_key` (SHA-256 of `dedup_store.normalize_url(url)` without the fragment); the raw query is
+    never stored (`apply_url` / `page_url` without query). `submit` acts only on that tab:
+    `page_not_found` (tab closed) / `page_changed` (another URL, including another query) → exit 5,
+    nothing clicked. `start` reuses the reviewed tab on the same host, else a tab with the same
+    `page_key`, else opens a new one; `--reload` reloads that tab. `page_key(url)`,
+    `display_url(url)` (query values masked) are public.
+  - **Submit click.** A trial click (`locator.click(trial=True)`) runs before
+    `guard.begin_submit()`; if it fails the guard is unchanged (`submit_blocked`). An exception
+    during the real click raises `form_filler.SubmitOutcomeUnknownError` (`ExternalServiceError`)
+    and the session is recorded as `SUBMITTED_UNCONFIRMED` (`after_submit.png` + timeline entry),
+    never as aborted. The `SUBMITTING → ABORTED` edge is gone; `apply abort` refuses a
+    `SUBMITTING` or `SUBMITTED_UNCONFIRMED` session (round 2: only `apply resolve` clears it).
+    Preflight treats a stuck `SUBMITTING` like an unconfirmed submit.
+  - **Confirmation** needs a confirmation phrase on a page that changed, or new confirmation
+    words in the URL path / fragment (`_CONFIRM_URL_WORDS`); a query string alone never confirms.
+  - **Fields.** `match_key` returns `None` for prose questions, "How did you hear about us?" /
+    referral-source questions (unless a `screening` answer matches) and long textarea labels, and
+    marks negated or foreign-country yes/no questions as ambiguous (left to the human, OPEN_QUESTION).
+    A bare `State` / `Province` matches only the anchored label form. Pre-selected radios / selects
+    and human ticks are kept. Only the primary form is filled (résumé input +3, matched fields
+    +1); re-checks and the submit button search are limited to the forms we marked
+    (`data-landed-filled` / `data-landed-resume`). Refs are per-frame random prefixes; lookups
+    search every frame. The résumé input is a labelled one, or the only non-cover, non-photo file
+    input that accepts PDF (`accepts_pdf`); a non-PDF `accept` → issue `file_type`.
+    `UPLOAD_FAILED` only when the page has a résumé input (`FillReport.resume_input`). Masking:
+    `mask_value(key, value, *, input_type)` masks e-mail / tel by input type and runs `redact()`.
+  - **Guard layers.** The JS flag only protects against our own automation clicking a submit by
+    accident; it is not a defence against the page. `install_submit_guard` also calls
+    `Network.enable` + `Network.setBypassServiceWorker` on every driven page (existing and new
+    tabs), collects each form's `action` and blocks GET navigations to it (except the page's own
+    URL); blocked navigations are fulfilled with HTTP 204 so the form stays on screen.
+  - **Chrome / CDP.** `probe_cdp` ignores proxy env vars (`trust_env=False`); `cdp_connector`
+    connects to the probed `webSocketDebuggerUrl` only after `check_loopback` and a same-port check.
+    `verify_profile(profile_dir, info, port)` compares `<CHROME_PROFILE_DIR>/DevToolsActivePort`
+    with the probe; `ChromeStatus.ours` (`True` / `False` = impostor, refused by `chrome launch`
+    and preflight / `None` = cannot verify, warning) and `problem`. Profile paths are compared
+    with `realpath` + case-folding (also in `scripts/launch_chrome.sh`).
+  - **Files.** `vault/.landed/apply/` and `<job_id>/` are 0700; packet, session, screenshots,
+    evidence and `receipt.png` / `receipt.txt` are 0600 (atomic write + directory fsync).
+    Screenshots mask e-mail / tel / password inputs. `_write_bytes` stays private until it moves
+    to `vault_io`.
+  - **Drafts.** Every LLM draft is checked with the deterministic `fact_audit` rules against its
+    cited facts (`audit_draft(text, fact_ids, bank) -> list[str]`); any violation → the verbatim
+    Master Résumé template. LLM drafts are fact-checked rewrites, not quotes.
+  - **Packet** adds `page_hint`, `open_answers` (`OpenAnswer(key, label, text, source)` — the full
+    redacted text that will be submitted), `resume_input`, `profile_example`; `FillReport.ambiguous`.
+  - **Headless.** `apply start / submit / preflight` and `chrome launch` refuse `LANDED_HEADLESS`
+    (exit 5); `apply abort` (only stops) and `chrome status` (read-only) work headless.
+  - **CLI.** A non-TTY human run prints the review and 「这个窗口不能交互确认…」 (exit 5).
+    In a terminal: Ctrl+C → `apply abort` + 「已取消，没有做任何修改」 (exit 130; `typer.prompt`
+    raises `typer.Abort`, typer vendors its own click); a refused submit or a page that needs
+    more goes back to the page re-check. Paths are OSC 8 `file://` links when the file exists.
+    `.claude/commands/apply.md` pre-approves only `apply preflight / start / abort`,
+    `chrome status` and `vault show` (all with `--json`); `apply submit`, `apply resolve` and
+    `chrome launch` always reach the permission prompt. `vault set-status` is pre-approved by the
+    project's `vault:*` group rule, so `/apply` must never use it to record an application.
+- **Review round 2 (2026-12-19) changes.** Supersedes the matching points above.
+  - **Auto mode never submits unreviewed answers.** `packet.auto_submit_ready` is False whenever
+    `--answer` / `--use-drafts` typed anything (`open_answers` with `source` `answer` / `draft`);
+    such runs end at `apply submit`, with a packet warning. `submit_application(decided_by="auto")`
+    also re-reads `packet.json` and refuses with `auto_not_ready` unless the saved packet says
+    `auto_submit_ready`.
+  - **Interrupts after the click.** `click_submit(…, on_armed=callback)` calls the callback right
+    after `guard.begin_submit()` and before the real click; `submit_application` uses it to write
+    `SUBMITTING` to `session.json` atomically (a failing write → `require_review` +
+    `SubmitBlockedError`, nothing clicked). While a submit runs, SIGTERM / SIGHUP raise
+    `SystemExit(128 + signum)` (main thread; ignored signals stay ignored; old handlers restored),
+    so `finally` blocks run. Any `BaseException` after the click (Ctrl+C, SIGTERM, cancellation)
+    → `SUBMITTED_UNCONFIRMED` + timeline line (or Applied if the confirmation page was already
+    seen), then the interrupt is re-raised. The CLI never turns it into 「已取消」: it prints the
+    unconfirmed message (exit 5), using `pending_unconfirmed(settings, ref) -> ApplyResult | None`.
+  - **`apply resolve <ref> --submitted|--not-submitted`** (`resolve_application(settings, ref, *,
+    submitted, now=None, store=None) -> ResolveResult(job_id, resolved, submitted, state, status,
+    note, archived, applied_date, excel_updated, warnings)`): the user's answer after checking
+    the site. `--submitted` → `set_status(Applied, source="apply")` (from Tailored), dedup store,
+    Excel; `--not-submitted` → timeline line. Both archive the session as
+    `session.unconfirmed.<UTC stamp>.json` (with `resolved` / `resolved_at`) and burn the nonce;
+    nothing pending → `resolved: false`, no change. Refused headless. Neither flag → usage error
+    (exit 2). Not pre-approved (it does not match `apply abort:*`). `abort_application` raises
+    `ConfirmationRequired(code="submit_unconfirmed", exit 5)` for SUBMITTING /
+    SUBMITTED_UNCONFIRMED; preflight's `unconfirmed` fix and `_unconfirmed_error` name
+    `resolve_fix(job_id)`. `unconfirmed_error(job_id)` is public.
+  - **Example profile** blocks every submit (human too): `example_profile_error()` →
+    `SubmitBlockedError(code="profile_example", exit 5)` before the nonce is touched; `start`
+    still runs. The review shows 「1 提交（暂不可用：申请资料还是示例）」 and the fix; the JSON
+    packet error has no 提交 branch. Preflight's check is labelled 资料内容 (投递资料 is the
+    profile row) and its warning carries the fix; every plan warning is `"<detail>。<fix>"`.
+  - **Field matching.** `match_key` → ambiguous (`(None, True)`) for citizenship, nationality,
+    birth (country / city / date), passport, emergency contact / next of kin, previous / former /
+    prior employer / company / title, references, spouse / parent / guardian, "the country where
+    this job is located", and negations (`unwilling`, `unable`, `not willing`, `do not`,
+    `refuse`, `decline`, …). A single checkbox takes only a yes/no key; a yes/no radio / select
+    question never takes a text key (`(None, False)`). `State of residence` → `state`.
+  - **Untrusted text.** `form_filler.clean_text(text, *, keep_newlines=False)` removes terminal
+    escapes (CSI, OSC incl. OSC 8, DCS/SOS/PM/APC, 8-bit C1 forms) and every other C0 / C1
+    control character; `_build_controls` cleans every page string (label, near, name, id,
+    placeholder, autocomplete, accept, file name, value, options), and so do
+    `find_submit_button` and `page_text`; LLM draft text is cleaned too. The CLI scrubs every
+    packet / result string again before rendering.
+  - **Page limits.** `fit_text(text, limit, ok) -> str` cuts at a line or sentence end only
+    (never inside a word or number) and keeps the longest cut that `ok` accepts: LLM drafts are
+    re-checked with the full fact check, template drafts may not gain a number; nothing whole
+    fits → empty text and a note (an LLM draft then falls back to the template).
+  - **Tab reuse.** `_tab_fit(tab_url, apply_url, known)`: the previous tab is reused only when it
+    shows the apply URL, the last reviewed page or a page below the apply URL's path (`same`), or
+    the same host and first path segment (`nearby`, reused with a packet warning naming the
+    page); another company on a shared host (Greenhouse, Lever) or the same path with another
+    query → a tab with exactly the apply URL, or a new tab (the human's tab is left alone).
+  - **Screenshots** also mask password inputs and any text input / textarea whose value looks
+    like an e-mail address or a phone number (7+ digits), via a temporary `data-landed-pii`
+    attribute removed after the shot.
+  - **Errors.** `preflight_error(plan) -> LandedError` is shared by `apply preflight` and
+    `apply start`: headless → `headless_not_allowed`; an engine other than playwright (any
+    spelling: `Browser_Use`, ` browser-use `) → `config_error` with `details.engine`
+    (`engine_disabled_error()` / `unknown_engine_error(engine)`); otherwise `preflight_failed`
+    with every check in `details.checks` (and the plan in `details.plan`). Known gap:
+    `APPLY_ENGINE=browser_use` (underscore) is rejected earlier by `config.Settings` validation
+    (generic `config_error` without `details.engine`). `launch_chrome` headless names
+    `landed chrome launch` (`headless_error(job_id, *, command=None)`). The engine branch in
+    `start_application` is kept for a `FormEngine` object passed from Python (tests, a later
+    engine); no CLI or config path reaches it.
+  - **Review screen.** Approved drafts are labelled 「草稿（摘录母版简历原句，你已同意填入）」 /
+    「草稿（LLM 根据母版简历改写，你已同意填入）」 (`OpenAnswer.ref` / `method`; `FieldSource` adds
+    `draft`); page values are 「浏览器里的现有值」. A typed answer longer than 40 cells shows
+    「全文见下方「将提交的回答」」 in the fields table. Every packet warning is a numbered line of the
+    panel's 注意 row. Panel labels never shrink (`min_width`); values wider than the column are
+    folded inside the border; `LANDED_ASCII=1` → `box.ASCII`, `->`, `...`. Headings 待你回答 /
+    将提交的回答 are indented like the tables. Without a TTY: no 「选 2 / 选 3」; the panel says
+    「没有提交。放弃：`uv run landed apply abort <id>`」 and the command is printed whole below. With
+    hard blockers the JSON `what` starts with 「需要你先在 Chrome 里处理：」 and the fix has no 提交
+    branch. Preflight 修复 lines wrap under their text.
+  - **Trust model (residual risk).** The guard hook reads only the Bash command line. Code the
+    agent writes to a file and then runs (a script, a test, `python -c`) could import the
+    submitter or drive the Chrome debugging port without any prompt. Mitigations are policy, not
+    enforcement: CLAUDE.md §6.7 and `.claude/commands/apply.md` forbid writing, editing or running
+    such code, `/apply`'s allowed tools are only the five read/stop commands, and
+    `bash scripts/launch_chrome.sh` / `chrome launch` need the user's approval.
+- **Review round 3 (2026-12-19) changes.** Supersedes the matching points above.
+  - **Auto mode and open questions.** `auto_submit_ready` is False whenever the page has any open
+    question (`report.open_questions` not empty), however it was answered (`--answer`,
+    `--use-drafts`, or text an earlier run typed that reads back from the page);
+    `submit_application(decided_by="auto")` also refuses (`auto_not_ready`) a saved packet with
+    `open_questions`. A box whose value still matches our fill marker (`filled_marker ==
+    _marker(value)`) is reported with source `answer`, never `page`.
+  - **Progress.** `apply start` / `apply submit` (and the terminal review's 提交 / re-check, and
+    an auto submit) show a transient `ui.get_console(stderr=True).status(...)` spinner:
+    「正在打开申请页面并填写…」 / 「正在提交，等待招聘网站的确认页面（最多 20 秒）…请不要按 Ctrl+C 或关闭
+    窗口」. None with `--json`; Rich draws nothing when stderr is not a terminal; `LANDED_ASCII=1`
+    → the `line` spinner and `...`. `CONFIRM_TIMEOUT_S` is public.
+  - **Recording is held against signals.** `_signals_blocked()` covers saving the outcome and
+    the whole `_record_submitted` / `_record_not_confirmed` (and `_record_interrupted`, and
+    resolve's vault writes): main thread only, `signal.pthread_sigmask(SIG_BLOCK, {SIGTERM,
+    SIGHUP, SIGINT})` plus a handler that remembers a signal another thread took; afterwards the
+    mask and handlers are restored and each remembered signal is raised again once. kill -9
+    cannot be held: the session is then SUBMITTED with the job still Tailored.
+  - **`apply resolve --submitted` finishes a cut-off confirmed submit.** A SUBMITTED session
+    whose job is Tailored → the saved receipt (`99_Attachments/Receipts/<id>/receipt.png`, if
+    any) is linked, `set_status(Applied, source="apply")` with its timeline line, dedup store,
+    Excel; the session stays (it still blocks a re-apply). Idempotent: not Tailored any more →
+    `resolved: false`, nothing changes. `--not-submitted` on a SUBMITTED session →
+    `already_submitted` (exit 5). `ResolveResult` adds `receipt_png` and `evidence_png`
+    (`after_submit.png` for an unconfirmed submit; `null` when none was taken). Notes say the
+    status once: 「已记为 Applied（你确认已经投递）」 / 「已记为 Applied（补全了投递记录：…）」.
+    `--submitted` and `--not-submitted` are two separate flags: both or neither → exit 2.
+  - **`already_submitted_error(job_id, status, *, verb)`** (public, exit 5) is raised by `abort`,
+    `submit` and `resolve --not-submitted` on a SUBMITTED session; when the job is still
+    Tailored its fix is `landed apply resolve <id> --submitted`. `submit_application` now checks
+    the session state before the nonce: SUBMITTING / SUBMITTED_UNCONFIRMED →
+    `submit_unconfirmed`, SUBMITTED → `already_submitted`. `submitted_result(settings, ref) ->
+    ApplyResult | None` reads a SUBMITTED session back (the CLI shows it after a Ctrl+C that came
+    once the confirmation page was seen). No fix text suggests `vault set-status` any more:
+    resolve for a session, `/sync-gmail` after a manual submit (`no_submit_button`).
+  - **Interrupted before the click.** `_record_interrupted` stores `interrupted` and
+    `clicked_button` in the session; `ApplyResult.interrupted` is new. An interrupt before
+    `click_submit` returned (e.g. between `begin_submit()` and the end of `on_armed`) stays
+    SUBMITTED_UNCONFIRMED (safe side) but the timeline says 「/apply 提交时被中断，不确定有没有点下
+    提交按钮（可能已经送出）」, never 「已在 /apply 点击提交」 (after the click returned: 「…但没有看到确认
+    页面（等待时被中断）」). A new submit first deletes an old
+    `after_submit.png`, so a resolved attempt's screenshot never passes as this one's.
+  - **Field matching.** `country` is anchored like `state` (`Country`, `Country of residence`,
+    `Country / Region`, `Location (Country)`, `国家/地区`; a `name` / `id` that is exactly a
+    country field). Ambiguous: origin, home country, the country / location / office of the job
+    or role, another person's or a second phone / e-mail / name (supervisor, manager, recruiter,
+    hiring, referrer, alternate, secondary, …), last employer / company / title, a
+    work-authorisation question about "your country of residence" or "the location of this
+    role", and the yes/no words `against`, `out of the question`, `other than`, `except`,
+    `excluding`, `besides`, `apart from`.
+  - **`clean_text`** also drops every Unicode format character (category `Cf`: bidi overrides /
+    isolates, zero-width characters, BOM); U+2028 / U+2029 become a newline with
+    `keep_newlines`, a space otherwise.
+  - **Tab reuse.** `_tab_fit` returns only `same` / `other`: a sibling path (another LinkedIn
+    posting, another Workday tenant, `/jobs/222` vs `/jobs/111`) is someone else's tab. The old
+    tab is reused only for the exact apply URL, the last reviewed page or a page below the apply
+    path; otherwise a tab with exactly the apply URL or a new tab is used, the old tab is left
+    alone, and the packet warns which page it shows.
+  - **Human output.** An unconfirmed submit (the screen, preflight, a refused `start` / `abort`)
+    prints 「只有你能判断结果：确认后运行对应的一条命令」 and two rows, 已投递 / 没有投递, one whole
+    `landed apply resolve …` command each, once (no 「然后」 row); the preflight row has no 修复
+    line then, and `preflight_error` names the unconfirmed check first. JSON keeps
+    `resolve_fix(job_id)`, which now ends 「只在用户说出结果后运行（会弹出权限确认）」. Under
+    `LANDED_ASCII=1` every apply error's title / what / why / fix is passed through the ASCII
+    fallback (`→` → `->`, `…` → `...`). After Ctrl+C during a submit: 「Ctrl+C 不能撤回已经点下的
+    提交；不要再提交一次，以免重复投递」 and a 截图 row (or 「没有截图（提交被中断）」); before any click:
+    「已停止，没有点击提交…」 (exit 130). Preflight with the example profile: 「! 可以试填，但还不能
+    提交：申请资料还是示例」, a vault-relative path and `landed apply start <job_id>`. The review's
+    注意 drops the example-profile warning (「你现在要做」 has it), the 来源 cell says
+    「草稿（已同意）」, a disabled 「1 提交」 always names why, the no-TTY panel says 「见下方命令」
+    and the commands below use `landed …`; the example profile's path is printed whole below the
+    panel (申请资料 row), the panel says 「路径见下方」. Error rows are aligned with 下一步. Resolve output has no 旧记录 line.
+  - **Guard.** File tools cannot write under `vault/.landed/apply/` (coordinator's `guard.py`);
+    `bash scripts/launch_chrome.sh` is no longer pre-approved. `/apply` says both.
+- **Review round 4 (2026-12-19) changes.** Supersedes the matching points above.
+  - **No `--out` into workflow state.** `cli_resume._check_output` (`resume facts`, `preview`,
+    `build`) refuses an `--out` that resolves (symlinks followed; case, Unicode normalisation and
+    the same directory reached another way count too) into `vault/.landed/apply/` or
+    `vault/.landed/intel/`: exit 2, `code == "path_not_allowed"` (`OutputPathError`), nothing
+    written. `vault/.landed/facts.json` and other `.landed/` paths still work.
+  - **A damaged session fails closed.** `_load_session` raises `ApplyStateCorruptError` (exit 1,
+    `code == "apply_state_corrupt"`, `details.{job_id, reason, path}`; `reason` ∈ `unreadable`,
+    `not_json`, `not_a_session`, `wrong_job`, `no_state`, `unknown_state`, `bad_guard`) for
+    anything that isn't a session /apply wrote for this job, instead of reading it as "no
+    session". Preflight shows it as the blocking check `session_corrupt` (listed first, like
+    `unconfirmed`; `RESOLVE_CHECKS = {"unconfirmed", "session_corrupt"}`); `start` refuses
+    (`preflight_failed`), `abort` and `submit` raise it. Its fix is `resolve_fix`: the user
+    checks the site / mailbox, then `apply resolve`. `resolve` treats it as an unconfirmed
+    submit (state `null`): `--submitted` → Applied, dedup, Excel; `--not-submitted` → timeline
+    line, a new start is possible. The damaged file is kept as `session.corrupt.<stamp>.json`
+    (named in the archive's `corrupt_session` and in a warning).
+  - **`resolve_fix`** names the agent's form, like `review_required`: `uv run landed --json apply
+    resolve <id> --submitted` / `--not-submitted` (the terminal still shows `landed …` rows).
+  - **`ResolveResult`** adds `company` and `role`. `--not-submitted`'s note is
+    「已记下这次没有投递」 (下一步 names `landed apply start <id>`).
+  - **`_signals_blocked`** restores each handler in its own `try`, then lifts the mask (always,
+    in a `finally`), then raises the remembered signals. An exception from the body that a
+    waiting signal is about to replace is logged first (`ERROR`, exception type and signal
+    names only).
+  - **Field matching.** Ambiguous as well: a spouse's / parent's employer, another person's
+    work (`manager`, `supervisor`, … with `current_company` / `current_title`; an example after
+    「e.g.」 doesn't count), where the applicant would like to work (`City you would like to work
+    in`, `Preferred city`, `Desired location`, for city / state / country / location / postal
+    code). `Phone country code`, `Phone extension`, `Area code` get no key (not the phone
+    number; `Phone number (with country code)` still is). A trailing `(required)` / `(optional)`
+    is ignored by the anchored labels (`Country (required)` → `country`).
+  - **CLI.** The terminal review's re-check spinner says 「正在重新检查表单…」; no space after
+    「（路径见下方）」.
+- **Review round 5 (2026-12-19) changes.** Supersedes the matching points above.
+  - **`landed_agent.protected_paths`** (new) holds the `--out` rule: `PROTECTED_STATE = ("apply",
+    "intel")`, `OutputPathError` (exit 2, `path_not_allowed`), `resolve_out(path)` (a symlink
+    loop → `OutputPathError`, never a traceback), `is_inside(path, folder)` and
+    `check_not_protected(path, vault)`. Used by `cli_resume._check_output` (`resume facts` /
+    `preview` / `build`) and `scout._check_out` (`scout score --out`, and its sibling scores
+    file).
+  - **`_load_session`** also fails closed on a `session.json` that is not a regular file
+    (`unreadable`), JSON Python refuses (a 5,000-digit number, 200,000 nested brackets →
+    `not_json`), a non-string `guard.state` (`unknown_state`) and any known field of the wrong
+    type (`bad_field`: e.g. `nonce_used` not a bool, `nonce_sha256` not 64 hex digits, reasons not
+    a list of strings, history entries not objects). Unknown extra fields are ignored.
+  - **Proof of a submit wins over a damaged session.** On a damaged session `apply resolve`
+    first looks for proof: `99_Attachments/Receipts/<id>/receipt.png`, a status past Tailored,
+    or the dedup store. With proof, `--not-submitted` → `already_submitted` (exit 5) and nothing
+    is cleared; `--submitted` → `_finish_submitted` (Applied, receipt link, dedup, Excel; a no-op
+    with `resolved: false` when already past Tailored) and the damaged file is moved to
+    `session.corrupt.<stamp>.json` (`archived`). Without proof the round-4 behaviour holds.
+    Moving the damaged file aside happens after the answer is recorded; if it fails →
+    `VaultError` `apply_state_not_cleared` (「结果已经记下…」), and re-running the same resolve is
+    safe.
+  - **JSON fixes use `AGENT_CLI = "uv run landed --json"`** for every `apply resolve` hint
+    (`resolve_fix`, the preflight `submitted` check, `already_submitted`, the vault-failure
+    warning); the terminal (`cli_apply._asc`) shows them as `landed apply …`. Paths in
+    `apply_state_corrupt` (`details.path`, `why`) and the 另存为 warning are shown as written
+    inside the vault (a symlink is not followed).
+  - **Field matching.** A trailing `(required)` / `(optional)` / 必填 / 选填 is stripped once in
+    `match_key`, before both the key match and the refusals (`Phone country code (required)`,
+    `Phone Extension (optional)` get no key). The example clause (「e.g. …」) is ignored only for
+    `current_company` / `current_title`; contact fields keep their whole text (`Phone number,
+    e.g. your supervisor's direct line` → ambiguous).
+- **Review round 6 (2026-12-19) changes.** Supersedes the matching points above.
+  - **The receipts folder is protected too.** `protected_folders(vault)` lists
+    `.landed/apply/`, `.landed/intel/` and `VaultPaths.receipts` (`99_Attachments/Receipts/`);
+    `check_not_protected` refuses `--out` into any of them (exit 2, `path_not_allowed`; for
+    receipts 「不能把生成的文件写进 vault/99_Attachments/Receipts/」, why: written only by
+    `/apply`). Applies to `resume facts` / `preview` / `build` and `scout score`. File tools are
+    denied writes there by the guard hook.
+  - **Only a receipt `/apply` wrote counts** (`auto_applier._verified_receipt`): `receipt.png`
+    and `receipt.txt` must both be regular files (`lstat`, no symlink) in a real folder, and the
+    first 4 KiB of the text must hold the line `job_id: <id>` that `_record_submitted` writes.
+    Anything else is ignored — never proof of a submit, never linked to the note, never
+    returned as `receipt_png` / `receipt_txt` — and a warning names its vault path
+    (「`vault/99_Attachments/Receipts/<id>/receipt.png` 不是 /apply 存档的回执…」). Used by the
+    damaged-session proof, `_finish_submitted` and `submitted_result`.
+  - **Status proof** is `Applied`, `OA`, `Screen`, `Onsite` or `Offer` only. A damaged session
+    on a Discovered / Rejected / Ghosted job (no receipt, no dedup record) takes the normal
+    path: `--not-submitted` writes the timeline line and moves the damaged file aside.
+  - **The proof is named.** `_submit_proof` returns what proves the submit (存档的投递回执 /
+    岗位状态 X / 去重库的投递记录); `already_submitted.why` and the Applied timeline note name it
+    instead of claiming a confirmation page (`already_submitted_error(..., why=)`,
+    `_finish_submitted(..., reason=)`).
+  - **A damaged session on a job already recorded** → `resolved: false`, `state: null`,
+    `archived` set, and `note` 「这份申请已经记为 <status>，投递记录没有改：只把损坏的投递进度
+    另存为 `<path>`」 (the 另存为 warning is not repeated). The terminal prints that
+    note and every warning for `resolved: false` too.
+
 ## 9. Stage 8 — experience layer
 
 - `notifier.py`: `Notification(title, lines, url, level)`; channels `macos` (osascript), `slack`, `feishu`,
