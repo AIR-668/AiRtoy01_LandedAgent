@@ -1,8 +1,8 @@
 """Logging configuration with PII / secret redaction.
 
 Every handler installed by :func:`configure_logging` carries a :class:`RedactingFilter`, so log
-lines never contain email addresses, phone numbers, API keys, tokens or webhook URLs, no matter
-which library emitted them.
+lines never contain email addresses, phone numbers, US SSNs, messenger accounts (WeChat, QQ,
+Telegram), API keys, tokens or webhook URLs, no matter which library emitted them.
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ __all__ = [
 
 EMAIL = "<email>"
 PHONE = "<phone>"
+SSN = "<ssn>"
+HANDLE = "<handle>"
 SECRET = "<secret>"  # noqa: S105 - placeholder text, not a credential
 
 _URL_TAIL = r"[^\s\"'<>)\]]+"
@@ -86,6 +88,60 @@ _PHONE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(_NOT_BEFORE + r"[2-9]\d{9}(?![\w:.,])", re.ASCII),
 )
 _IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}", re.ASCII)
+# US Social Security numbers: AAA-GG-SSSS without the never-issued 000 / 666 / 9xx areas, 00
+# groups or 0000 serials. Dates (2026-12-19) are 4-2-2 and never match.
+_SSN_RE = re.compile(
+    r"(?<![\w+.$-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\w-]|[.,]\d)", re.ASCII
+)
+# A 7-digit local number (555-0123, 555 0123): the exchange starts with 2–9 and the two groups
+# are split by one dash or space. Not glued to a word, an amount (¥ $ € £), a version, a job ID,
+# a path or "hh:" of a time; not followed by more digits of a date, a time or a percentage.
+_LOCAL_PHONE_RE = re.compile(
+    r"(?<![\w+.$¥€£#/-])(?<!\d:)[2-9]\d{2}[ -]\d{4}(?![\w:%/]|[.,-]\d)", re.ASCII
+)
+# ... unless it reads as a range (the second group has no leading 0 and is larger than the first)
+# with a unit after it or a salary word before it: "300-5000元", "800-1500 美元", "300-5000 per
+# month", "503 2048 bytes", "501-1000 employees", "501-1000人", "月薪 800-1500", "salary: 300-5000".
+# One-character units count only when they touch the number (a touching k / w never matches
+# _LOCAL_PHONE_RE at all; 万 / 千 / 人 here), so "555-2345 K. Lee", "555-2345 万先生" and
+# "555-2345人力资源部" stay phone numbers; no time words (hours, days) or "pay", which sit next to
+# phone numbers on contact lines.
+_UNIT_AFTER = re.compile(
+    r"(?:[万千]|人(?![\u4e00-\u9fff])|人(?:以上|以下|左右|规模|团队))"
+    r"|[ \t]?(?:[元块刀円]|美元|美金|欧元|英镑|港币|港元|日元|人民币|字节"
+    r"|/(?:月|年|天|周|小时)|(?i:/(?:h|hr|mo|month|yr|year|day|week)(?![A-Za-z]))"
+    r"|(?i:usd|rmb|cny|hkd|eur|gbp|jpy|dollars?|yuan|per|a\s+(?:month|year)|bytes?|kb|mb|gb"
+    r"|employees?)(?![A-Za-z]))"
+)
+_SALARY_BEFORE = re.compile(
+    r"(?:薪资|薪水|月薪|年薪|底薪|时薪|日薪|工资|预算"
+    r"|(?i:salary|wages?|compensation|budget|pay\s+(?:range|band)))[ \t]*[:：]?[ \t]*\Z"
+)
+_LOCAL_GROUPS = re.compile(r"(\d{3})[ -](\d{4})", re.ASCII)
+
+
+# Messenger accounts. The label stays ("微信：<handle>"); only the account is replaced.
+_HANDLE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # WeChat internal IDs, anywhere.
+    re.compile(r"(?<![A-Za-z0-9_])wxid_[A-Za-z0-9_-]{4,}"),
+    # 微信：xxx / 微信号: xxx / WeChat ID: xxx / VX：xxx (the account starts with an ASCII
+    # letter or digit, so "微信：同手机号" is left alone).
+    re.compile(
+        r"(?P<label>(?:微信号?|(?<![A-Za-z])(?:WeChat|Weixin|VX|WX)(?:\s*ID)?)\s*[：:]\s*)"
+        r"[A-Za-z0-9][-_A-Za-z0-9]{3,40}",
+        re.IGNORECASE,
+    ),
+    # QQ：12345678 / QQ号 12345678 / QQ群：… (5–11 digits, so "QQ 2026" stays a year).
+    # (\s*(?:[：:]\s*)? rather than \s*[：:]?\s*: two adjacent \s* backtrack quadratically.)
+    re.compile(r"(?P<label>(?<![A-Za-z])QQ(?:号|群)?\s*(?:[：:]\s*)?)[1-9]\d{4,10}(?!\d)"),
+    # Telegram: an @handle right after 「Telegram」 / 「TG」 / 「电报」, and t.me links.
+    re.compile(
+        r"(?P<label>(?<![A-Za-z])(?:Telegram|TG|电报)(?:\s*(?:ID|账号|号))?\s*(?:[：:]\s*)?)"
+        r"@[A-Za-z][A-Za-z0-9_]{3,31}(?![A-Za-z0-9_])",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?<![\w.])t\.me/(?:\+|joinchat/)?[A-Za-z0-9_-]{5,}"),
+)
 
 _MIN_PHONE_DIGITS = 10
 _MAX_PHONE_DIGITS = 15
@@ -99,6 +155,25 @@ def _phone_sub(match: re.Match[str]) -> str:
     if _MIN_PHONE_DIGITS <= digits <= _MAX_PHONE_DIGITS and not _IPV4.fullmatch(candidate):
         return PHONE
     return candidate
+
+
+def _local_phone_sub(match: re.Match[str]) -> str:
+    """``<phone>`` unless the 3+4 digits are a range with a unit or a salary word next to it."""
+    groups = _LOCAL_GROUPS.fullmatch(match.group(0))
+    low, high = (groups.group(1), groups.group(2)) if groups else ("", "0")
+    is_range = not high.startswith("0") and int(high) > int(low or 0)
+    text = match.string
+    if is_range and (
+        _UNIT_AFTER.match(text, match.end())
+        or _SALARY_BEFORE.search(text, max(0, match.start() - 16), match.start())
+    ):
+        return match.group(0)
+    return PHONE
+
+
+def _handle_sub(match: re.Match[str]) -> str:
+    label = match.groupdict().get("label") or ""
+    return f"{label}{HANDLE}"
 
 
 def register_secrets(*values: str | None) -> None:
@@ -132,11 +207,16 @@ def _register_settings_secrets() -> None:
 
 
 def redact(text: str) -> str:
-    """Replace emails, phone numbers and keys/tokens in ``text`` with placeholders.
+    """Replace emails, phone numbers, IDs, messenger accounts and keys/tokens with placeholders.
 
-    Emails become ``<email>``, phone numbers ``<phone>``; registered secret values (see
+    Emails become ``<email>``; phone numbers (international, North American, Chinese mobile,
+    European, 7-digit local such as ``555-0123``) ``<phone>``; US SSNs ``<ssn>``; WeChat
+    (``wxid_…``, ``微信：…``), QQ (``QQ：…``) and Telegram (``@handle`` after 「Telegram」 / 「TG」,
+    ``t.me/…``) accounts ``<handle>`` (the label is kept). Registered secret values (see
     :func:`register_secrets`) and every secret family (OpenAI, GitHub, Slack, Telegram, Google,
-    Tavily, ``Bearer`` tokens, Slack/Discord/Feishu webhook URLs) become ``<secret>``.
+    Tavily, ``Bearer`` tokens, Slack/Discord/Feishu webhook URLs) become ``<secret>``. Dates,
+    times, versions, job IDs, amounts and ranges with a unit or a salary word (``300-5000元``,
+    ``月薪 800-1500``, ``503 2048 bytes``) are left alone. Every pattern runs in linear time.
     """
     if not text:
         return text
@@ -146,9 +226,12 @@ def redact(text: str) -> str:
         text = pattern.sub(SECRET, text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} {SECRET}", text)
     text = _EMAIL_RE.sub(EMAIL, text)
+    for pattern in _HANDLE_PATTERNS:
+        text = pattern.sub(_handle_sub, text)
+    text = _SSN_RE.sub(SSN, text)
     for pattern in _PHONE_PATTERNS:
         text = pattern.sub(_phone_sub, text)
-    return text
+    return _LOCAL_PHONE_RE.sub(_local_phone_sub, text)
 
 
 class RedactingFilter(logging.Filter):
