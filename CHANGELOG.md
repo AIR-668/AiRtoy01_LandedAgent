@@ -38,6 +38,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   OFL fonts, WeasyPrint or Chromium); fit-to-one-page loop, text-layer check, PNG preview; ATS
   keyword coverage Before → After; `landed resume facts | audit | build | ats | preview |
   templates`; `/tailor` command with the read-only `resume-auditor` reviewer.
+- Job radar: `Job_Preferences.md` loader; python-jobspy scraping with per-site rate limits,
+  retries and a circuit breaker; blacklist / level / salary filters; dedupe; skill / visa /
+  salary scoring with tiers and sponsorship hard stops (OpenAI batch or Claude packet); A/B job
+  and company notes; `landed scout run | score | ingest` and `/scout`.
+- `LANDED_ENV_FILE`: read settings (keys) from a file outside the repository.
 
 ### Security
 - Guard hook blocks remote branch deletion, mirror/prune pushes, mutating GitHub API calls,
@@ -47,6 +52,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Agents cannot edit `Master_Resume.md`; résumé outputs never land in `01_Profile_Base/`;
   rebuilding a sent résumé needs `--replace` and keeps the old PDF; résumé rendering is offline
   with JavaScript disabled; JD keywords cannot break the note's ATS block.
+- Archived JDs are neutralised (code fences, image references, non-http link definitions,
+  Templater tags) so a posting cannot run Dataview JS in the vault; `scout score --out` only
+  writes new `.json` files outside the notes; `*.env` key files are guarded.
 
 ### Fixed
 - Headless allow-list used `Write(path)`, which Claude Code never matches; now `Edit(path)`.
