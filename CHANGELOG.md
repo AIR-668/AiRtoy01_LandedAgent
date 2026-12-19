@@ -43,6 +43,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   salary scoring with tiers and sponsorship hard stops (OpenAI batch or Claude packet); A/B job
   and company notes; `landed scout run | score | ingest` and `/scout`.
 - `LANDED_ENV_FILE`: read settings (keys) from a file outside the repository.
+- Read-only Gmail sync (Milestone 2): guided OAuth (`landed setup gmail`), metadata-only reads,
+  local rules + classifier (deadlines, interview dates, platforms, durations), strong-evidence job
+  matching through the status state machine, a 待人工确认 callout in the daily briefing,
+  `landed gmail status | sync | classify` and `/sync-gmail`; USER_GUIDE draft (Gmail chapter).
 
 ### Security
 - Guard hook blocks remote branch deletion, mirror/prune pushes, mutating GitHub API calls,
@@ -55,6 +59,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Archived JDs are neutralised (code fences, image references, non-http link definitions,
   Templater tags) so a posting cannot run Dataview JS in the vault; `scout score --out` only
   writes new `.json` files outside the notes; `*.env` key files are guarded.
+- Gmail: scope is exactly `gmail.readonly`, tokens are written with mode 600 and broader or
+  scope-less tokens are refused; an e-mail can change a status only on strong evidence; model-only
+  verdicts never change a status; subjects cannot become Dataview queries; fixture writes are
+  refused in headless runs.
 
 ### Fixed
 - Headless allow-list used `Write(path)`, which Claude Code never matches; now `Edit(path)`.

@@ -7,9 +7,9 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 5 — /sync-gmail 邮件状态机 |
-| 当前分支 | `feature/gmail-client` / `feature/email-classifier` / `feature/sync-gmail-command` |
-| 最新 tag | `v1.0.0-alpha.2`（本地） |
+| 当前 Stage | Stage 6 — /prep 面经情报 + STAR 映射 |
+| 当前分支 | `feature/intel-scraper` / `feature/star-matching` / `feature/prep-command` |
+| 最新 tag | `v1.0.0-alpha.3`（本地，Milestone 2） |
 | 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
 
 ## Stage 简报
@@ -21,6 +21,7 @@
 | 2 | ✅ 完成 | 2026-12-19 | vault 读写（字节级往返、原子/独占写、时间线幂等、JD 引用归档、防正文注入）、状态机、SQLite 去重库（URL 规范化 + 指纹、无 URL 岗位不冲突）、Excel 追踪表（条件格式、数据条、漏斗图、防公式注入）；`landed vault …` / `landed export excel`；覆盖率 93–100% |
 | 3 | ✅ 完成 | 2026-12-19 | Fact Bank（稳定 ID、数字/日期/专有名词）、确定性 fact_audit（44 种对抗式编造 100% 拦截）、两套简历模板（modern_clean / compact_pro，内嵌字体、离线渲染）、单页适配、ATS 前后对比、`landed resume …` 与 `/tailor` + 只读 `resume-auditor`；虚构候选人端到端：审计通过 → 1 页 PDF → 笔记/状态/Excel 全部更新（[预览](assets/tailor_demo_litware.png)） |
 | 4 | ✅ 完成 | 2026-12-19 | `Job_Preferences.md` 校验、jobspy 抓取（每站限速/重试/熔断、单站失败不影响其他站）、黑名单/职级/薪资过滤、去重、三维评分 + tier（OpenAI 批量或 Claude 评分包）、签证硬性否决、A/B 自动建笔记 + 公司笔记；JD 归档防 DataviewJS/Templater 注入；**真实运行**：LinkedIn 5 个岗位、OpenAI 评分 $0.0018、2 篇 B 级笔记 |
+| 5 | ✅ 完成 | 2026-12-19 | 只读 Gmail（仅 `gmail.readonly`，只调 messages.list/get，token 600）、本地规则 + 分类器（模型判断不能单独改状态）、强证据匹配（线程 / 公司域名 / 招聘系统 + 公司全称 + 岗位）才改状态，其余进晨报「待人工确认」并在之后重新核对；防 Dataview 注入；`landed setup gmail` 引导授权；安全审查发现的「只凭公司名就改错岗位」已修复。真实同步待 `credentials.json` |
 
 ## 关键决策
 
@@ -42,6 +43,8 @@
 | 2026-12-19 | 密钥文件放仓库外、以 `.env` 结尾，用 `LANDED_ENV_FILE=<文件> uv run landed …` 交给 CLI 读取 | Agent 与 shell 都不持有密钥值；guard hook 禁止直接读取 |
 | 2026-12-19 | 所有写入笔记的 JD 文本经 `neutralize_markdown`（转义代码围栏、删除图片引用/非 http 链接定义、禁用 Templater） | Obsidian 的 Dataview JS 会执行 JD 里的代码块，抓来的岗位是不可信数据 |
 | 2026-12-19 | 需要签证担保时，JD 明确拒绝担保或签证分 = 1 → 强制 Skip（不改分数） | 用户无法接受的岗位不应占用 A/B 名额 |
+| 2026-12-19 | 邮件只有在强证据下才改岗位状态；只凭公司名、只凭模型判断、日期早于岗位、非法跳转一律进「待人工确认」 | 审查中「tick the box」把 Box 岗位改成 Rejected、newsletter 把 Apple 的 Offer 改成 Rejected |
+| 2026-12-19 | `gmail sync --fixture` 默认只预览；`--apply-fixture` 在 headless 下拒绝 | 防止无人值守时用伪造的 fixture 篡改状态 |
 
 ## 需要我手动做
 
@@ -71,6 +74,8 @@
 | 1 | 无法推送到 GitHub（403） | 无 PR、无远程 CI、无分支保护、无 Release | 本地 `--no-ff` 合并 + `scripts/ci_local.sh` 作为合并门禁；`scripts/publish_to_github.sh` 事后补推 | 待推送后创建 |
 | 2 | fact_audit 的已知边界：母版里没有的小写普通词、与日常词同形的品牌名只给 warning；「计数名词」按词重叠判断；派生比例（如 4200→18000 写成「4×」）会被接受 | 极少数措辞需人工判断 | `/tailor` 把每条 warning 交给只读 `resume-auditor` 复审 | — |
 | 3 | guard hook 对 Bash 修改母版是「绊线」而非沙箱（glob、编码路径可绕过） | 恶意脚本理论上可改母版 | 文件工具完全禁止 + CLI 拒绝写 `01_Profile_Base/`；`/tailor` 只预批准 `Edit(./vault/.landed/tailored/**)` | — |
+| 4 | `-category:promotions` 查询词与 `CATEGORY_PROMOTIONS` 标签名来自 Gmail 公开文档惯例，未在本地库源码中核实 | 推广邮件可能未被排除（只会多扫描，不会改错状态） | 真实同步时核对 `gmail status` / 扫描数 | — |
+| 5 | Testing 状态的 OAuth 应用刷新令牌 7 天过期 | 每周需重新授权 | `landed gmail status` 提示；见 USER_GUIDE「Gmail 授权」 | — |
 
 ---
 
@@ -169,16 +174,16 @@
 ### Stage 5：`/sync-gmail` 邮件状态机
 
 **分支**：`feature/gmail-client`、`feature/email-classifier`、`feature/sync-gmail-command`
-- [ ] `gmail_client.py`：OAuth 本地授权（`landed setup gmail` 引导命令，带清晰步骤提示）、token 刷新、只读检索（时间窗口 + `02_Jobs/` 公司域名/名称生成查询），只取必要字段（发件人、主题、日期、摘要片段、message_id、thread_id）
-- [ ] 本地规则预过滤（发件域名、ATS 平台域名 greenhouse/lever/workday/ashby 等、关键词），只把疑似求职邮件交给分类器
-- [ ] `email_classifier.py`：确认信 / OA 邀请 / 面试邀约 / 拒信 / 猎头直联 / 其他；抽取截止日期、平台、时长；规则优先，模糊时用 LLM；输出置信度
-- [ ] 匹配邮件到岗位（公司 + 职位 + thread_id），走状态机更新 `status`、`last_email_date`、`next_deadline`、`gmail_thread_id`、时间线；按 message_id 幂等
-- [ ] 无法匹配或低置信度的邮件写入当日 `05_Daily_Briefings/` 的「待人工确认」区块，不改状态
-- [ ] `.claude/commands/sync-gmail.md`：同步 → 更新笔记 → 导出 Excel → 对新的 OA/面试邀请**自动执行 `/prep`**
-- [ ] `.mcp.json.example`：可选的 Gmail MCP（只读）与 Tavily/Exa MCP 配置模板
-- [ ] 在 `docs/USER_GUIDE.md` 草稿中写好 Google Cloud 创建 Desktop OAuth Client 的分步说明（只勾 `gmail.readonly`）
-- [ ] 单测：假邮件 fixture 覆盖每个分类、日期抽取、幂等、无法匹配分支
-- [ ] `security-reviewer`：scope 只读、token 文件权限 600、日志不含正文
+- [x] `gmail_client.py`：OAuth 本地授权（`landed setup gmail` 引导命令，带清晰步骤提示）、token 刷新、只读检索（时间窗口 + `02_Jobs/` 公司域名/名称生成查询），只取必要字段（发件人、主题、日期、摘要片段、message_id、thread_id）
+- [x] 本地规则预过滤（发件域名、ATS 平台域名 greenhouse/lever/workday/ashby 等、关键词），只把疑似求职邮件交给分类器
+- [x] `email_classifier.py`：确认信 / OA 邀请 / 面试邀约 / 拒信 / 猎头直联 / 其他；抽取截止日期、平台、时长；规则优先，模糊时用 LLM；输出置信度
+- [x] 匹配邮件到岗位（公司 + 职位 + thread_id），走状态机更新 `status`、`last_email_date`、`next_deadline`、`gmail_thread_id`、时间线；按 message_id 幂等
+- [x] 无法匹配或低置信度的邮件写入当日 `05_Daily_Briefings/` 的「待人工确认」区块，不改状态
+- [x] `.claude/commands/sync-gmail.md`：同步 → 更新笔记 → 导出 Excel → 对新的 OA/面试邀请**自动执行 `/prep`**
+- [x] `.mcp.json.example`：可选的 Gmail MCP（只读）与 Tavily/Exa MCP 配置模板
+- [x] 在 `docs/USER_GUIDE.md` 草稿中写好 Google Cloud 创建 Desktop OAuth Client 的分步说明（只勾 `gmail.readonly`）
+- [x] 单测：假邮件 fixture 覆盖每个分类、日期抽取、幂等、无法匹配分支
+- [x] `security-reviewer`：scope 只读、token 文件权限 600、日志不含正文
 
 **验收**：fixture 全通过；若 `credentials.json` 已存在，真实同步过去 14 天并核对结果，否则登记「待凭证验证」。
 
