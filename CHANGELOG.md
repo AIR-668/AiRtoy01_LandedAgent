@@ -47,6 +47,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   local rules + classifier (deadlines, interview dates, platforms, durations), strong-evidence job
   matching through the status state machine, a 待人工确认 callout in the daily briefing,
   `landed gmail status | sync | classify` and `/sync-gmail`; USER_GUIDE draft (Gmail chapter).
+- Interview prep (`/prep`): Tavily / Exa behind one search interface (results recorded by SHA-256
+  in SQLite, migration v3); crawl4ai fetching with robots.txt, a 7-day cache, cleaned Markdown and
+  flags for pages that try to give instructions; STAR stories matched to company values with gaps
+  and hints taken only from the story text; the 备战手册 prep doc (date and countdown, today's tasks,
+  priorities, sourced intel labelled strong / medium / weak, a Tasks review plan) that keeps the
+  user's notes, ticks and own sections and backs up an edited doc; `landed intel search | fetch`,
+  `landed prep star | build | run`, `/prep` and the read-only `intel-researcher`; example
+  Tailspin Payments company note and prep doc.
 
 ### Security
 - Guard hook blocks remote branch deletion, mirror/prune pushes, mutating GitHub API calls,
@@ -70,6 +78,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   `publish_to_github.sh` prompt); slash commands list only the commands they use; headless runs
   read only `vault/` and `.claude/commands/`, write only `vault/.landed/`, reject unquoted globs,
   treat `LANDED_HEADLESS` like the CLI does and deny malformed hook input.
+- `/prep`: `intel search --out` writes only under `vault/.landed/intel/search/`; `intel fetch
+  --from` accepts only results that `intel search` wrote; recorded pages (`--fixture`,
+  `--fixture-dir`, `prep build --offline`) never fall back to the network, must live outside the
+  vault (also when the path differs only in letter case), use their own cache, mark the doc and
+  are refused in headless runs, which write only `vault/.landed/prep/` and `vault/.landed/scout/`;
+  `star_hints` in a summary are ignored and suspicious sources never count as corroboration.
+- Guard hook: file tools never write the application state, the intel cache or the databases;
+  secret files are refused in any letter case; every path key of a tool call is checked;
+  `apply resolve` always asks, with its own wording.
 
 ### Fixed
 - Headless allow-list used `Write(path)`, which Claude Code never matches; now `Edit(path)`.
@@ -77,3 +94,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `landed setup gmail` and `gmail sync --apply-fixture` treated only `LANDED_HEADLESS=1` as
   unattended. They now share `landed_agent.runtime.is_headless()` with the guard hook: any value
   except empty / `0` / `false` / `no` / `off` counts.
+- Company names from job sites no longer carry backticks, `%` or invisible characters into file
+  names and wikilinks.

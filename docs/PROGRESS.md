@@ -7,9 +7,9 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 6 — /prep 面经情报 + STAR 映射 |
-| 当前分支 | `feature/intel-scraper` / `feature/star-matching` / `feature/prep-command` |
-| 最新 tag | `v1.0.0-alpha.3`（本地，Milestone 2） |
+| 当前 Stage | Stage 7 / 8 并行（审查修复中）；Stage 6 已合入 develop |
+| 当前分支 | `develop`；待建 `feature/apply-command`、`feature/ops-layer`、`feature/morning-brief` |
+| 最新 tag | `v1.0.0-beta.1`（本地，Stage 6） |
 | 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
 
 ## Stage 简报
@@ -22,6 +22,7 @@
 | 3 | ✅ 完成 | 2026-12-19 | Fact Bank（稳定 ID、数字/日期/专有名词）、确定性 fact_audit（44 种对抗式编造 100% 拦截）、两套简历模板（modern_clean / compact_pro，内嵌字体、离线渲染）、单页适配、ATS 前后对比、`landed resume …` 与 `/tailor` + 只读 `resume-auditor`；虚构候选人端到端：审计通过 → 1 页 PDF → 笔记/状态/Excel 全部更新（[预览](assets/tailor_demo_litware.png)） |
 | 4 | ✅ 完成 | 2026-12-19 | `Job_Preferences.md` 校验、jobspy 抓取（每站限速/重试/熔断、单站失败不影响其他站）、黑名单/职级/薪资过滤、去重、三维评分 + tier（OpenAI 批量或 Claude 评分包）、签证硬性否决、A/B 自动建笔记 + 公司笔记；JD 归档防 DataviewJS/Templater 注入；**真实运行**：LinkedIn 5 个岗位、OpenAI 评分 $0.0018、2 篇 B 级笔记 |
 | 5 | ✅ 完成 | 2026-12-19 | 只读 Gmail（仅 `gmail.readonly`，只调 messages.list/get，token 600）、本地规则 + 分类器（模型判断不能单独改状态）、强证据匹配（线程 / 公司域名 / 招聘系统 + 公司全称 + 岗位）才改状态，其余进晨报「待人工确认」并在之后重新核对；防 Dataview 注入；`landed setup gmail` 引导授权；安全审查发现的「只凭公司名就改错岗位」已修复。真实同步待 `credentials.json` |
+| 6 | ✅ 完成 | 2026-12-19 | 面经情报：Tavily / Exa 统一检索（结果的 SHA-256 记在 SQLite，只有 CLI 自己写的结果才能拿去抓取）、crawl4ai 抓取（遵守 robots.txt、7 天缓存、清洗网页并标记可疑指令）、STAR 只从你 vault 里的故事挑选并列出缺口、备战手册（时间与倒计时、今天要做、优先准备、带来源和强 / 中 / 弱标注的情报、Tasks 复习计划，重建时保留你的笔记和勾选）；`landed intel …` / `landed prep …`、`/prep` + 只读 `intel-researcher`；安全审查 6 轮的问题全部修复（含用大小写不同的 vault 路径绕过录制页限制）。真实检索待搜索 Key |
 
 ## 关键决策
 
@@ -31,7 +32,7 @@
 | 2026-12-19 | 不自动执行 Homebrew 安装 | 按 ROADMAP Stage 0 约定，Homebrew/系统依赖列入「需要我手动做」 |
 | 2026-12-19 | 简历渲染增加 Playwright Chromium 降级 | 本机无 pango，WeasyPrint 无法加载；同一套 HTML/CSS 两种渲染器 |
 | 2026-12-19 | Kanban 看板为自动生成的派生视图；看板/总控台过滤用 `tier != "Skip"`（DESIGN.md 示例里的 `status != "Skip"` 是笔误）；Tier B 文案为「常规投递」 | 状态只在 frontmatter 修改，避免双向同步；铁律 4 不暗示自动投递 |
-| 2026-12-19 | `APPLY_ENGINE=playwright`（确定性填表）为默认，browser-use 为可选 | browser-use 1.0 以本机用户身份执行 LLM 生成的 Python，存在提示注入风险 |
+| 2026-12-19 | `APPLY_ENGINE=playwright`（确定性填表）为默认，browser-use 为可选（已被下方「v1.0 完全停用 browser-use」取代） | browser-use 1.0 以本机用户身份执行 LLM 生成的 Python，存在提示注入风险 |
 | 2026-12-19 | 测试中的假密钥在运行时拼接 | 本机有企业级 Block Secrets pre-commit/pre-push hook，CI 也跑 gitleaks |
 | 2026-12-19 | 定时任务用 `claude --restricted` + 专用 `scripts/headless.settings.json`；guard hook 在 `LANDED_HEADLESS=1` 下只放行单条只读 `landed --json` 命令 | 安全审查发现 `--allowedTools` 只能追加权限，开发者白名单会泄漏进无人值守运行 |
 | 2026-12-19 | guard hook 额外拦截删除远程分支/`--mirror`/`--prune`、修改型 `gh api`、`--no-verify`、`git clean -x`、对 `vault/` 的 rm/find/mv | 铁律 7：不可逆操作先问用户；隐私门禁只在 git hook 里，不能被跳过 |
@@ -45,6 +46,13 @@
 | 2026-12-19 | 需要签证担保时，JD 明确拒绝担保或签证分 = 1 → 强制 Skip（不改分数） | 用户无法接受的岗位不应占用 A/B 名额 |
 | 2026-12-19 | 邮件只有在强证据下才改岗位状态；只凭公司名、只凭模型判断、日期早于岗位、非法跳转一律进「待人工确认」 | 审查中「tick the box」把 Box 岗位改成 Rejected、newsletter 把 Apple 的 Offer 改成 Rejected |
 | 2026-12-19 | `gmail sync --fixture` 默认只预览；`--apply-fixture` 在 headless 下拒绝 | 防止无人值守时用伪造的 fixture 篡改状态 |
+| 2026-12-19 | `landed setup gmail` / `gmail status --check-account` 显示打码后的授权账号（只调 `users.getProfile`，仍是 `gmail.readonly`） | 授权到错的邮箱时能立刻发现；令牌失效时 `ready=false` |
+| 2026-12-19 | **偏离 ROADMAP**：v1.0 完全停用 browser-use（`APPLY_ENGINE=browser_use` 报错，不提供环境变量重新开启），投递只用 Playwright 确定性填表 + 人工最终提交 | 安全审查证明 browser-use 的 LLM 动作可以绕过 `submit_guard` 直接点击提交；铁律 4 优先于「智能填表」 |
+| 2026-12-19 | guard hook：任何同时出现 `landed` 与 `apply` 的 Bash 命令都弹出权限确认，只有 `uv run landed --json apply preflight\|start\|abort …` 这一种精确写法例外；提及 `submit_application` 也确认；提交信息含 `$(`/反引号不再豁免；无人值守时异常输入一律拒绝 | 审查找到 `$'submit'`、变量、xargs、`bash -c`、eval、`python -c` 等 13 种绕过「只匹配 submit 单词」的方法；改为白名单后都会到用户面前 |
+| 2026-12-19 | 项目 `.claude/settings.json` 把 `Bash(uv:*)` / `Bash(uvx:*)` 收窄为 `uv sync`、`uv lock`、`uv run pytest\|ruff\|mypy\|pre-commit\|pip-audit\|landed`，并为 `apply submit` 加 ask 规则 | 原规则等于预批准任意 `uv run python -c …`；收窄后其余命令交给权限确认 |
+| 2026-12-19 | `/prep` 的 `intel-researcher` 不再有 Bash；`--out` 只能写 `vault/.landed/intel/`，`--from`/`--summary` 只读 `vault/.landed/` | 安全审查证明 `intel search --out` 能覆盖 `Master_Resume.md`；网页内容是不可信数据 |
+| 2026-12-19 | `/prep` 的 STAR 提示只根据你 vault 里的故事原文生成，汇总文件里的 `star_hints` 一律忽略 | 安全审查：逐词校验仍能放过编造的头衔、公司名和中文数字（铁律 1） |
+| 2026-12-19 | `--fixture` / `--fixture-dir` 只读录制数据，绝不回退到联网抓取，无人值守运行时禁用；`intel fetch --from` 只接受 `intel search` 用真实搜索服务写出、且 SHA-256 记在 SQLite 里的结果文件；无人值守运行只能写 `vault/.landed/prep/` | 安全审查：Agent 写一个结果文件就能让 CLI 不经确认去抓任意网址（可用来外传数据） |
 
 ## 需要我手动做
 
@@ -54,8 +62,18 @@
    完成后运行 `bash scripts/publish_to_github.sh` 一次性推送所有分支和 tag、设置分支保护、创建 Release。
 2. **安装 Homebrew 依赖**：`brew install gh pango`（gh：PR / 分支保护 / Release；pango：WeasyPrint 渲染，未安装时自动用 Chromium 渲染）。gitleaks 已由我下载官方 release（校验 SHA-256）安装到 `~/.local/bin/gitleaks`，无需再装。
 
-3. **在 Obsidian 里看一眼示例 vault**：用 Obsidian 打开 `vault/`（`bash scripts/setup.sh` 已生成），在「设置 → 第三方插件」安装并启用 Dataview、Kanban、Tasks，在「外观 → CSS 代码片段」启用 `landed`；打开 `00_Dashboard/🎯 求职总控台.md` 确认 KPI 卡片和表格正常显示（我无法操作 Obsidian 图形界面）。
+3. **在 Obsidian 里看一眼示例 vault**：用 Obsidian 打开 `vault/`（`bash scripts/setup.sh` 已生成），在「设置 → 第三方插件」安装并启用 Dataview、Kanban、Tasks，在「外观 → CSS 代码片段」启用 `landed`；打开 `00_Dashboard/🎯 求职总控台.md` 确认 KPI 卡片和表格正常显示（我无法操作 Obsidian 图形界面）。另外请逐项确认下面这些（`docs/assets/` 里的 PNG 只是静态预览，不是 Obsidian 实际截图）：
+   - 「设置 → 外观」里关掉「显示行内标题」，否则总控台和晨报的标题会重复一次（Obsidian 文档没写这个设置在配置文件里的键名，所以模板没替你关）；
+   - 总控台和晨报顶部的属性（Properties）区块已经被 CSS 隐藏；
+   - 「设置 → 社区插件 → Dataview」里打开「Enable JavaScript Queries」，总控台的表格才能显示，表格里的链接可以点；
+   - 总控台「今日待办」和「待人工确认」两个 Tasks 查询能列出任务，在查询结果里直接勾选可以生效；
+   - 投递进度看板：Rejected / Ghosted 两列默认折叠，卡片上的日期标签显示正常，第一列是「ℹ️ 只读看板」；
+   - 默认主题和 Minimal 主题、浅色和深色各看一次；
+   - 截 3 张真实截图（总控台、看板、晨报）发给我，替换 README 里的静态预览。
 4. **试跑一次每日任务**：`bash scripts/run_daily.sh`（需已登录 Claude Code）。确认 `/morning-brief` 在 `--restricted` 模式下能加载项目命令；若不能，把日志 `logs/daily/<日期>.log` 发给我（日志已脱敏）。
+5. **连接你自己的 Gmail（只读）**，详细步骤见 `docs/USER_GUIDE.md`「Gmail 授权」：
+   ① 在 Google Cloud 创建项目并启用 Gmail API；② OAuth 同意屏幕选「外部」并保持「测试」状态，把**你自己的求职 Gmail 账号**加为测试用户，范围只勾 `gmail.readonly`；③ 创建「桌面应用」OAuth 客户端，下载 JSON，改名为 `credentials.json` 放进仓库根目录；④ 在你自己的终端运行 `uv run landed setup gmail`，用这个账号登录；⑤ 终端会显示打码后的授权账号（如 `ch…ee@example.com`），确认无误后运行 `uv run landed gmail sync --dry-run`。测试状态的应用刷新令牌 7 天过期，过期后重新运行 `uv run landed setup gmail`。
+6. **Google Calendar / Drive 是否接入（待你决定）**：ROADMAP / DESIGN 没有这两项，目前没有实现，列为 v1.0 之后的可选功能。我的建议是只申请只读权限：Calendar 用 `calendar.readonly`（读取面试日程，给 `/prep` 倒计时用）；Drive 用 `drive.readonly`，或者只能访问本应用自己文件的 `drive.file`。接入时需要在同一个 Google Cloud 项目里启用对应 API，并重新授权一次。**任何写权限（例如自动创建日历事件）都要你明确同意后才会加**。请告诉我要不要接入、用哪种权限。
 
 ## 待凭证验证
 
@@ -66,6 +84,10 @@
 | 1 | OpenAI 岗位评分（`/scout --backend openai`） | `OPENAI_API_KEY` | `LANDED_ENV_FILE=<密钥文件> uv run landed --json scout run --limit 5 --backend openai` | ✅ 2026-12-19 真实运行（临时 vault）：1 次调用 `gpt-6-luna`，8,697 / 1,919 tokens，$0.0018，已记入 `llm_usage`；5 个岗位评出 B 2 · C 3，2 篇笔记入库 |
 | 2 | 真实招聘网站抓取（python-jobspy） | 无（遵守各站服务条款） | 同上 | 🟡 LinkedIn ✅（5 条，字段完整）；`--limit 5` 只跑了 1 次查询，Indeed / Google 待你首次正式运行 `landed scout run` 时确认 |
 | 3 | Gmail 只读同步（`/sync-gmail`） | `credentials.json`（Google Cloud Desktop OAuth Client，只勾 `gmail.readonly`） | `uv run landed setup gmail` → `uv run landed gmail sync --days 14 --dry-run` → 核对后去掉 `--dry-run` | ⏳ 未提供凭证；离线 fixture 全部通过（12 封假邮件覆盖每个分类）。步骤见 `docs/USER_GUIDE.md`「Gmail 授权」 |
+| 4 | 面经搜索（`/prep`：Tavily / Exa + crawl4ai 抓取） | `TAVILY_API_KEY` 或 `EXA_API_KEY`（写进同一个密钥文件） | `LANDED_ENV_FILE=<密钥文件> uv run landed --json prep run <job_id> --stage Screen`（一键：搜索 → 抓取 → 汇总 → 备战手册） | ⏳ 未提供密钥；离线 fixture 与 MockTransport 全部通过。没有密钥时 `/prep` 只用 STAR 映射和用户自己的资料 |
+| 5 | 半自动投递（`/apply`：真实招聘网站 + 你自己的 Chrome） | 无密钥；需要 `bash scripts/launch_chrome.sh` 打开专用 Chrome 并登录招聘网站 | `uv run landed --json apply preflight <job_id>` → `apply start` → 你核对表单后说「提交」 | ⏳ 只在本地 fixture 表单上验证；真实网站的表单结构、验证码、登录墙待你第一次投递时确认 |
+| 6 | 通知渠道（飞书 / Slack / Discord / Telegram） | 对应的 webhook / bot token | `LANDED_ENV_FILE=<密钥文件> uv run landed notify test --channel slack` | ⏳ 未提供；macOS 系统通知不需要密钥。测试全部用 MockTransport |
+| 7 | 每日定时晨报（launchd） | 无（需已登录 Claude Code） | `uv run landed schedule install --time 08:00` → 第二天 `uv run landed schedule status` | ⏳ 安装/卸载只在假 launchctl 上测试过；我没有在你的系统里安装 LaunchAgent |
 
 ## 已知问题
 
@@ -76,6 +98,18 @@
 | 3 | guard hook 对 Bash 修改母版是「绊线」而非沙箱（glob、编码路径可绕过） | 恶意脚本理论上可改母版 | 文件工具完全禁止 + CLI 拒绝写 `01_Profile_Base/`；`/tailor` 只预批准 `Edit(./vault/.landed/tailored/**)` | — |
 | 4 | `-category:promotions` 查询词与 `CATEGORY_PROMOTIONS` 标签名来自 Gmail 公开文档惯例，未在本地库源码中核实 | 推广邮件可能未被排除（只会多扫描，不会改错状态） | 真实同步时核对 `gmail status` / 扫描数 | — |
 | 5 | Testing 状态的 OAuth 应用刷新令牌 7 天过期 | 每周需重新授权 | `landed gmail status` 提示；见 USER_GUIDE「Gmail 授权」 | — |
+| 6 | 项目 `.claude/settings.json` 仍预批准 `Bash(uv run landed:*)`，交互使用时大部分 `landed` 子命令不弹窗 | 网页 / 邮件里的提示注入理论上能诱导执行未经确认的只读或写 vault 的命令 | `Bash(uv:*)` 已收窄（见关键决策）；`apply` 相关命令一律由 guard hook 弹窗确认；无人值守运行用独立的 `headless.settings.json`（只读白名单 + 显式禁止 apply / intel） | — |
+| 7 | Stage 8 开发在跑审查探针时向 `hooks.slack.com` 发出过 1 次真实 HTTPS POST（探针里的假 webhook，返回 404 `no_team`，没有任何数据送达） | 无（不是测试代码；测试全部注入 MockTransport） | 之后只运行读过且使用 MockTransport / 假 launchctl 的探针；审查任务的提示里明确禁止真实请求 | — |
+| 8 | `schemas.clean_company_name` / `vault_io.filename_part` 保留反引号和 `%`，来自招聘网站的公司名可能把行内代码带进文件名和 wikilink | Obsidian 里显示为代码样式（Dataview `$=` 理论上可执行） | ✅ Stage 6 已修复：`clean_company_name` 去掉反引号、`%` 和不可见字符，`prep build --company` 和 `vault new-job` 都有测试 | — |
+| 9 | guard hook 对 `apply submit` 的确认是「绊线」：先用 Write 写一个脚本再运行、或用解释器拼接字符串（`'sub'+'mit'`、`importlib`）能绕过 hook 的确认 | 只有在 `bypassPermissions` / `acceptEdits` 这类不弹窗的模式下，才可能不经你确认就提交 | 这些命令都不在预批准列表里，默认模式会正常弹出权限确认；`apply submit` 还要求 30 分钟内一次性的 nonce；USER_GUIDE 提醒用 `/apply` 时不要开启跳过权限的模式；Stage 9 评估「nonce 只显示给人、由你输入」 | — |
+| 10 | `logging_setup.redact` 认不出 7 位本地电话、SSN 和即时通讯账号 | 日志里理论上可能留下这类个人信息（`/prep` 自己会丢掉含这些内容的行，备战手册不受影响） | Stage 9 把这几种格式加进 `redact`，并补测试 | — |
+| 11 | Stage 8B 开发做演示时，临时 vault 里放了示例的 `Job_Preferences.md`，`brief run` 没加 `--skip-scout`，于是真实抓取了一次公开招聘网站（LinkedIn 返回 429）。用的是虚构的示例偏好，没有发出任何个人数据 | 无（是演示，不是测试；测试全部注入假的 runner） | 审查和演示一律加 `--skip-gmail --skip-scout`；USER_GUIDE 写明：vault 里有 `Job_Preferences.md` 时，`brief run` 会联网抓取 | — |
+| 12 | 新建岗位笔记时，招聘网站上的岗位名原样写进笔记的 H1（`vault_io.py`，Stage 2 起就是这样），HTML 和 Dataview 行内查询（`` `= …` ``）会在 Obsidian 里生效 | 恶意招聘页理论上能在你的岗位笔记里显示 HTML 或跑一条 Dataview 查询（Dataview 默认不开 JS） | Stage 9 把 H1 改用与看板相同的安全转义，并补测试 | — |
+| 13 | `gmail_client.py`、`scout.py`、`scraper_jobs.py` 的修复提示里还提到 `tests/fixtures` | 用户可能看到开发用的离线数据路径 | 晨报会过滤这类行；Stage 9 统一改掉，并加一条扫描所有模块的测试 | — |
+| 14 | `/prep` 抓取网页时，crawl4ai 检查 robots.txt 的请求和网页的重定向不经过 `request_guard` | 恶意页面理论上能让程序向本机或内网地址发一次 GET（拿不到返回内容） | 已在 `prep.md`、INTERFACES 和 LIBRARY_APIS §3 写明；后续可自己抓 robots.txt 并且不跟随重定向 | — |
+| 15 | （已接受的风险）项目预批准了 `uv run pytest`。如果先用 Write 往 `tests/` 写一个文件，再运行 pytest，就能执行任意 Python 代码，包括驱动浏览器或调用提交函数 | 只有 CLAUDE.md §6.7 的规则在约束（不写、不运行驱动浏览器或提交的代码）；默认权限模式下 Write 会先弹窗问你 | 用 `/apply` 时不要开启 `acceptEdits` 或跳过权限的模式；USER_GUIDE 写明这一点 | — |
+| 16 | （已接受的风险）`APPLY_MODE=auto` 时，可以不经你逐次确认就提交 | 设计如此：只能在你自己的密钥 / `.env` 文件里打开（Agent 不能写 `.env`），表单里只要有没人确认过的回答就不会自动提交，也从不自动提交开放式回答 | 默认是 `assist`；USER_GUIDE 说明 auto 模式的边界 | — |
+| 17 | （已接受的风险）`apply submit` / `apply resolve` 的权限弹窗只有在你读过聊天里的完整审核内容后才有保护作用 | 习惯性点「允许」会让确认失去意义 | `/apply` 每次都把公司、岗位、网站、简历文件和每条回答完整列出来，弹窗的说明写清这一步会做什么 | — |
 
 ---
 
@@ -191,14 +225,14 @@
 
 ### Stage 6：`/prep` 面经情报 + STAR 映射
 
-**分支**：`feature/intel-scraper`、`feature/star-matching`、`feature/prep-command`
-- [ ] `search_client.py`：Tavily/Exa 统一接口（Claude Code 中也可直接用对应 MCP）；查询组合「公司 + 岗位 + 面经 / interview questions / system design / OA」
-- [ ] `scraper_intel.py`：确认 `crawl4ai` 当前 API；抓取并清洗为 Markdown；7 天缓存；记录来源与抓取日期
-- [ ] STAR 故事结构化：解析 `STAR_Stories/*.md`（S/T/A/R + 标签 + 适用能力）
-- [ ] `star_matcher.py`：公司价值观（如 Amazon LP）↔ STAR 故事映射（关键词 + 可选 embedding），输出映射表和缺口（哪些价值观没有对应故事，并建议补写方向）
-- [ ] 产品 subagent `.claude/agents/intel-researcher.md`（只读 + 搜索/抓取 CLI；每条信息标注来源 URL 与时间，区分「多源印证」与「单一来源」）
-- [ ] `.claude/commands/prep.md`：搜索 → 抓取 → 汇总高频 Coding / System Design / BQ 题 → STAR 映射 → 生成 `04_Interviews/<date>_<Company>_<Stage>_Prep.md`（含 Tasks 插件格式的倒计时复习计划，视觉按 DESIGN_SYSTEM：callout 分区、清晰目录）→ 更新 `03_Companies/<Company>.md` → 回写岗位笔记 `prep_doc`
-- [ ] 单测：假网页清洗、缓存命中、STAR 映射与缺口
+**分支**：`feature/intel-scraper`、`feature/star-matching`、`feature/prep-command`（实际合并为一个分支 `feature/prep-command`：三部分共用 guard 和 CLI，分开合并会互相依赖）
+- [x] `search_client.py`：Tavily/Exa 统一接口（Claude Code 中也可直接用对应 MCP）；查询组合「公司 + 岗位 + 面经 / interview questions / system design / OA」
+- [x] `scraper_intel.py`：确认 `crawl4ai` 当前 API；抓取并清洗为 Markdown；7 天缓存；记录来源与抓取日期
+- [x] STAR 故事结构化：解析 `STAR_Stories/*.md`（S/T/A/R + 标签 + 适用能力）
+- [x] `star_matcher.py`：公司价值观（如 Amazon LP）↔ STAR 故事映射（关键词 + 可选 embedding），输出映射表和缺口（哪些价值观没有对应故事，并建议补写方向）
+- [x] 产品 subagent `.claude/agents/intel-researcher.md`（只读 + 搜索/抓取 CLI；每条信息标注来源 URL 与时间，区分「多源印证」与「单一来源」）
+- [x] `.claude/commands/prep.md`：搜索 → 抓取 → 汇总高频 Coding / System Design / BQ 题 → STAR 映射 → 生成 `04_Interviews/<date>_<Company>_<Stage>_Prep.md`（含 Tasks 插件格式的倒计时复习计划，视觉按 DESIGN_SYSTEM：callout 分区、清晰目录）→ 更新 `03_Companies/<Company>.md` → 回写岗位笔记 `prep_doc`
+- [x] 单测：假网页清洗、缓存命中、STAR 映射与缺口
 
 **验收**：fixture 下生成完整 prep 文档，所有结论带来源链接，在 Obsidian 中显示美观；有搜索 Key 时对一家真实公司跑一次。
 
