@@ -605,3 +605,49 @@ Read with WebFetch / downloaded sources on 2026-12-19. Nothing here was run insi
 - **markdown-it-py 4.4.0** (installed source): `MarkdownIt(config="commonmark", options_update=None, *, renderer_cls=RendererHTML)`; `.enable(["table", "strikethrough"])`; `.render(src)`, `.renderInline(src)`. With `{"breaks": True}` a single newline renders as `<br />\n` (`xhtmlOut` is on in the commonmark preset; verified), matching Obsidian's default (strict line breaks off).
 - **Playwright 1.66.1** (installed, `inspect.signature`): `Browser.new_context(*, viewport=…, device_scale_factor=…, offline=…, …)` (the script opens every page in an `offline=True` context), `BrowserContext.new_page()`, `BrowserContext.close()`, `Page.route(url, handler)` (the script also aborts every request: `route.abort()`), `Page.set_content(html, *, timeout=None, wait_until=None)`, `Page.wait_for_selector(selector, *, timeout=…)`, `Page.screenshot(*, path=…, full_page=…)`.
 - CSS system colours `Canvas` / `CanvasText` follow `color-scheme: light | dark` and `color-mix(in srgb, …)` (CSS Color 4/5, Chromium) - used so the preview adds no colour values of its own; the result is an approximation of Obsidian's default theme, not the theme itself.
+
+## 19. Chrome remote debugging: `DevToolsActivePort`, `lsof`, `ps` (Stage 9, verified 2026-12-19)
+
+**Finding: Chrome writes `<user-data-dir>/DevToolsActivePort` only for `--remote-debugging-port=0`.** The fixed `CHROME_CDP_PORT` that `landed chrome launch` uses never gets one.
+
+Chromium source (`main`):
+- **`chrome/browser/devtools/remote_debugging_server.cc`, `RemoteDebuggingServer::GetInstance`.** `base::FilePath output_dir;` is set only inside `if (*port == 0) {` (comment: "The client requested an ephemeral port. Must write the selected port to a well-known location in the profile directory to bootstrap the connection process"), via `base::PathService::Get(chrome::DIR_USER_DATA, &output_dir)`. It is then passed to `StartHttpServer(std::make_unique<TCPServerSocketFactory>(*port), output_dir, …)`. For any other port `output_dir` stays empty. The approval mode (`StartHttpServerInApprovalModeIfEnabled`, the chrome://inspect "allow remote debugging" pref) always passes `DIR_USER_DATA`; `/apply` does not use it.
+- **`content/browser/devtools/devtools_http_handler.cc`, `StartServerOnHandlerThread`.** It writes the file only under `if (!output_directory.empty()) {`, as `"%d\n%s"` (port, then the browser target path `/devtools/browser/<id>`), with `base::ImportantFileWriter::WriteFileAtomically`. The write is a temp file plus rename, so a symlink at the target is replaced, not followed.
+
+Reproduced with the Playwright test Chromium (Google Chrome for Testing 161.0.8219.4, macOS):
+- `--remote-debugging-port=<fixed> --remote-debugging-address=127.0.0.1 --user-data-dir=<tmp>`: no `DevToolsActivePort` appears; `/json/version` answers.
+- `--remote-debugging-port=0`: the file holds `55350\n/devtools/browser/b3c3d899-…`.
+
+So the job-search Chrome is now identified by the process that holds the port (`auto_applier.listening_commands` / `verify_profile`, and `ours()` in `scripts/launch_chrome.sh`):
+- **`lsof`** (macOS lsof 4.91 man page; https://lsof.readthedocs.io/en/latest/manpage/):
+  - We run `-nP -iTCP:<port> -sTCP:LISTEN -Fpn`.
+  - `-i` takes `[46][protocol][@hostname|hostaddr][:service|port]`. "to list only network files with TCP state LISTEN, use: -iTCP -sTCP:LISTEN".
+  - In `-F` output, `p` is "process ID (always selected)", `f` is "file descriptor (always selected)", and `n` is "file name, comment, Internet address" (e.g. `n127.0.0.1:9222`, `n*:9222`, `n[::1]:9222`).
+  - "Lsof returns a one (1) if any error was detected", including when nothing was found.
+  - When lsof is built with `HASSECURITY`, "The non-root user may list only open files of processes with the same user IDentification number". A process owned by another user is then invisible, which we read as "cannot tell".
+- **`ps`**: we run `ps -ww -o command= -p <pid>`.
+  - macOS `ps(1)`: "If the -w option is specified more than once, ps will use as many columns as necessary without regard for your window size".
+  - procps (https://man7.org/linux/man-pages/man1/ps.1.html): "Use this option twice for unlimited width"; `args` (alias `command`) is "A command with all its arguments as a string … The column contents may include spaces".
+  - The arguments are joined with spaces, so a `--user-data-dir` path containing spaces is ambiguous. It is resolved as the longest space-cut prefix that is an existing directory.
+  - Reproduced: the Chromium browser process is the PID `lsof` reports for the port, and its `ps` line carries `--remote-debugging-port=<port> … --user-data-dir=<dir> …` as launched.
+  - **Locale (reproduced on macOS 27.2.1):**
+    - Under the C locale (`env -i PATH=/usr/bin:/bin`), macOS `ps` vis-escapes non-ASCII: `--user-data-dir=/tmp/s9-probe/求职 profile` shows as `…/M-fM-1M^BM-hM^AM^L profile`.
+    - With `LC_ALL=en_US.UTF-8` it shows `…/求职 profile`.
+    - So `ps` always runs with a UTF-8 locale (`C.UTF-8` off macOS).
+    - On Linux `/proc/<pid>/cmdline` (NUL-separated argv, no locale) is read first.
+  - On macOS the `ps` command column starts with the executable path, which can differ from `argv[0]` (e.g. Python.framework). Only the switches are compared.
+- **Chromium switches** (`base/command_line.cc`, `main`):
+  - On POSIX, `kSwitchPrefixes` is `{"--", "-"}`.
+  - `AppendSwitchNative` strips the prefix and stores the value with `InsertOrAssign(switches_, key, …)`, so the last value of a repeated switch wins.
+  - `AppendSwitchesAndArguments` stops parsing switches at the terminator `--`: `parse_switches &= (arg != kSwitchTerminator)`.
+  - The check follows all three rules. It looks only before ` -- `, accepts both prefixes, and takes the last value.
+- **Why not an ephemeral port** (option "launch with `--remote-debugging-port=0` and read the file"):
+  - `content/child/runtime_features.cc` (`main`) sets the automation flag for port 0 only. Code: `if (base::StringToInt(port_str, &port) && port == 0) { WebRuntimeFeatures::EnableAutomationControlled(true); }`. Comment: "If the caller provides a specific port number, this is more likely for attaching a debugger, so we should leave EnableAutomationControlled unset to ensure the browser behaves as it does when not under automation control".
+  - In the same table, `switches::kEnableAutomation`, `kHeadless` and `kRemoteDebuggingPipe` also set `EnableAutomationControlled`.
+  - `third_party/blink/renderer/core/frame/navigator.cc` reads that flag: `bool Navigator::webdriver() const { if (RuntimeEnabledFeatures::AutomationControlledEnabled()) return true; … }`.
+  - So with port 0 every job site would see `navigator.webdriver === true`, as for a ChromeDriver session. The fixed port keeps the job-search Chrome a normal browser.
+- **Not used either:** `Browser.getBrowserCommandLine` (`Browser.pdl`: "Returns the command line switches for the browser process if, and only if --enable-automation is on the commandline"). `--enable-automation` sets the same automation flag.
+- **Limit:**
+  - A program of the same user can fake its argv, just as it could fake the file. That attacker is out of scope (it could read the profile directly).
+  - The check catches the realistic case: another browser or tool on the port.
+  - Not run against every Chrome channel or on Linux. On Linux, `lsof` may be missing; the answer is then "cannot tell" (`ours: null`), which is refused (fail closed): nothing is filled or submitted until lsof is installed.

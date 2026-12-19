@@ -108,16 +108,6 @@ def test_daily_workflow_end_to_end(
         chrome.reset(site)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Contract mismatch: verify_profile() expects <CHROME_PROFILE_DIR>/DevToolsActivePort, "
-        "but Chrome writes it only for an ephemeral --remote-debugging-port=0; on the fixed "
-        "CHROME_CDP_PORT `landed chrome launch` uses it is never written, so the job-search "
-        "Chrome is never confirmed as ours (`ours: null`, a chrome_profile warning in every "
-        "`apply preflight`)."
-    ),
-)
 def test_e2e_apply_preflight_confirms_the_job_search_chrome(
     chrome: CdpChrome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -241,8 +231,10 @@ def _apply(
     assert plan["resume_pdf"] == f"99_Attachments/Resumes/{pdf.name}"
     checks = {c["key"]: c for c in plan["checks"]}
     assert {"status", "dedup", "apply_url", "resume", "audit", "profile", "chrome"} <= set(checks)
-    # chrome_profile (is it *our* Chrome?) is the known mismatch: see the xfail test above
-    assert all(c["ok"] for key, c in checks.items() if key != "chrome_profile"), checks
+    # the Chrome on the port is confirmed as ours by its process, so there is no chrome_profile
+    # problem (it only appears, as an error, when ownership cannot be confirmed)
+    assert "chrome_profile" not in checks, checks
+    assert all(c["ok"] for c in checks.values()), checks
 
     result, body = run_cli(
         "apply", "start", job_id, "--no-llm", "--answer", "question_why_us=I build payment APIs."

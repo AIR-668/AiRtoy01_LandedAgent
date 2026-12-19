@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from landed_agent import vault_io
+from landed_agent import auto_applier, vault_io
 from landed_agent.auto_applier import cdp_connector as real_cdp_connector
 from landed_agent.config import VaultPaths, get_settings, reset_settings_cache
 from landed_agent.schemas import JobStatus
@@ -122,6 +122,29 @@ def write_receipt(
         header = ["Landed Agent 投递回执", f"job_id: {txt_job_id or job_id}", "", "---", ""]
         (folder / "receipt.txt").write_text("\n".join(header) + "确认页\n", encoding="utf-8")
     return png
+
+
+#: The applier's real lsof + ps inspection, captured before any test replaces it.
+real_listening_commands = auto_applier.listening_commands
+
+
+def no_process_inspection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unit tests never run lsof / ps: the process on the CDP port is reported as the
+    job-search Chrome of the current settings (``--user-data-dir=<CHROME_PROFILE_DIR>``, which
+    :func:`make_apply_vault` creates). Tests inject other owners where they need them; the
+    tests on the test Chromium put :data:`real_listening_commands` back."""
+
+    def job_search_chrome(port: int) -> list[str]:
+        profile = get_settings().chrome_profile_dir
+        return [f"/x/Chrome --remote-debugging-port={port} --user-data-dir={profile}"]
+
+    monkeypatch.setattr(auto_applier, "listening_commands", job_search_chrome)
+
+
+def can_inspect_processes() -> bool:
+    """``lsof`` and ``ps`` exist (the process check on the test Chromium needs both)."""
+    tool = auto_applier._system_tool
+    return bool(tool("lsof", auto_applier._LSOF_PATHS) and tool("ps", auto_applier._PS_PATHS))
 
 
 def chromium_executable() -> str | None:
@@ -309,6 +332,7 @@ def make_apply_vault(
     if cdp_port is not None:
         monkeypatch.setenv("CHROME_CDP_PORT", str(cdp_port))
     reset_settings_cache()
+    get_settings().chrome_profile_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     vault = get_settings().paths
     pdf = write_pdf(vault.resumes / RESUME_NAME)
     link = f"[[{pdf.relative_to(vault.root).as_posix()}]]"
