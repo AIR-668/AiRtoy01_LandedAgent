@@ -7,8 +7,8 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 1 — 工程地基 |
-| 当前分支 | `feature/project-scaffold` |
+| 当前 Stage | Stage 2 — 数据层 |
+| 当前分支 | `feature/vault-io` / `feature/dedup-store` / `feature/excel-exporter` |
 | 最新 tag | — |
 | 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
 
@@ -17,7 +17,8 @@
 | Stage | 状态 | 完成日期 | 简报 |
 | :--- | :--- | :--- | :--- |
 | 0 | ✅ 完成 | 2026-12-19 | 规范、7 个开发 subagent、guard hook、REFERENCES、DESIGN_SYSTEM、ADR 0001–0004、接口契约全部就绪；远程推送受限（403） |
-| 1 | 🚧 进行中 | — | — |
+| 1 | ✅ 完成 | 2026-12-19 | 核心包（错误三段式、配置打码、设计令牌 UI、日志脱敏、SQLite 迁移、LLM 预算原子预留）、隐私门禁 + 加固 guard hook、CI（SHA 固定）、受限 headless 日跑、示例 vault；全新 clone 验收通过（453 测试），假 Key 提交被阻断 |
+| 2 | 🚧 进行中 | — | — |
 
 ## 关键决策
 
@@ -29,6 +30,10 @@
 | 2026-12-19 | Kanban 看板为自动生成的派生视图；看板/总控台过滤用 `tier != "Skip"`（DESIGN.md 示例里的 `status != "Skip"` 是笔误）；Tier B 文案为「常规投递」 | 状态只在 frontmatter 修改，避免双向同步；铁律 4 不暗示自动投递 |
 | 2026-12-19 | `APPLY_ENGINE=playwright`（确定性填表）为默认，browser-use 为可选 | browser-use 1.0 以本机用户身份执行 LLM 生成的 Python，存在提示注入风险 |
 | 2026-12-19 | 测试中的假密钥在运行时拼接 | 本机有企业级 Block Secrets pre-commit/pre-push hook，CI 也跑 gitleaks |
+| 2026-12-19 | 定时任务用 `claude --restricted` + 专用 `scripts/headless.settings.json`；guard hook 在 `LANDED_HEADLESS=1` 下只放行单条只读 `landed --json` 命令 | 安全审查发现 `--allowedTools` 只能追加权限，开发者白名单会泄漏进无人值守运行 |
+| 2026-12-19 | guard hook 额外拦截删除远程分支/`--mirror`/`--prune`、修改型 `gh api`、`--no-verify`、`git clean -x`、对 `vault/` 的 rm/find/mv | 铁律 7：不可逆操作先问用户；隐私门禁只在 git hook 里，不能被跳过 |
+| 2026-12-19 | LLM 预算在 SQLite `BEGIN IMMEDIATE` 内先预留最坏估算再调用，失败调用按估算记账 | 代码审查证明「先查后调」在并发下可超支 3.5×，且失败调用被记为 $0 |
+| 2026-12-19 | 每个分支在临时 git worktree 中提交与合并 | 主工作区同时有多个 subagent 在写不同 Stage 的文件，worktree 保证每个提交只含本分支内容 |
 
 ## 需要我手动做
 
@@ -36,7 +41,7 @@
    - 在 GitHub `AIR-668/AIR01_LandedAgent → Settings → Collaborators` 把 另一个 GitHub 账号 加为协作者（Write）；或
    - 用 `AIR-668` 身份登录：`gh auth login`（需先装 gh），然后 `gh auth setup-git`。
    完成后运行 `bash scripts/publish_to_github.sh` 一次性推送所有分支和 tag、设置分支保护、创建 Release。
-2. **安装 Homebrew 依赖**：`brew install gh pango gitleaks`（gh：PR/分支保护/Release；pango：WeasyPrint 渲染；gitleaks：本地密钥扫描）。
+2. **安装 Homebrew 依赖**：`brew install gh pango`（gh：PR / 分支保护 / Release；pango：WeasyPrint 渲染，未安装时自动用 Chromium 渲染）。gitleaks 已由我下载官方 release（校验 SHA-256）安装到 `~/.local/bin/gitleaks`，无需再装。
 
 ## 待凭证验证
 
@@ -76,19 +81,19 @@
 ### Stage 1：工程地基（依赖、配置、CLI、CI、防泄露、Vault 模板）
 
 **分支**：`feature/project-scaffold`、`feature/vault-template`、`feature/ci-and-hooks`
-- [ ] `pyproject.toml`（uv，`version = "1.0.0a0"`）：运行依赖 `pydantic`、`pydantic-settings`、`typer`、`rich`、`python-frontmatter`、`jinja2`、`openpyxl`、`pypdf`、`tenacity`、`httpx`；可选依赖组 `[scout]`、`[resume]`（weasyprint）、`[intel]`（crawl4ai）、`[apply]`（browser-use、playwright）、`[gmail]`、`[llm]`（openai）、`[all]`；开发组 `ruff`、`mypy`、`pytest`、`pytest-cov`、`pre-commit`
-- [ ] `config.py`：`pydantic-settings` 读 `.env`，统一管理 vault 路径与子目录、DB 路径、CDP 端口、预算；`landed config show`（密钥打码显示）
-- [ ] `cli.py`：`typer` 主入口 `landed`，按模块注册子命令组；`[project.scripts] landed = "landed_agent.cli:app"`；全局 `--json`、`--verbose`；终端样式遵循 DESIGN_SYSTEM（`rich` 表格、状态色、进度条、清晰的成功/警告/错误样式）
-- [ ] 错误体验：所有异常转为友好提示——**说明发生了什么、为什么、下一步怎么做**（例如「未找到 Gmail 授权文件 → 请按 USER_GUIDE 第 4 节创建，或运行 `landed setup gmail`」），不把 Python traceback 直接丢给用户（`--verbose` 时才显示）
-- [ ] `llm.py`：OpenAI 封装 + token/费用记账 + 每日预算护栏（未配置 Key 时优雅降级，返回明确错误码）
-- [ ] `logging_setup.py`：统一日志格式，PII 脱敏过滤器（邮箱、手机号、Key 正则）
-- [ ] `vault_template/`：完整目录（00–05、99），`01_Profile_Base/` 三个 `.example` 文件、`STAR_Stories/STAR_Template.md`、`02_Jobs/_Job_Template.md`；`.obsidian/` 预置推荐插件清单（dataview、obsidian-kanban、obsidian-tasks-plugin）、`appearance.json` 与 CSS snippet 占位（Stage 8 精修）。示例数据用一位明显虚构的候选人，内容完整真实可信，方便我第一眼就看懂怎么填
-- [ ] `scripts/setup.sh`：检查/安装 uv → `uv sync --all-extras` → `uv run playwright install chromium` → `vault_template/` 复制为 `vault/`（**不覆盖已有文件**）→ `.env.example` 复制为 `.env`（不存在时）→ 安装 pre-commit；`set -euo pipefail`，可重复执行，每步彩色输出 ✓/✗ 与修复提示
-- [ ] `.pre-commit-config.yaml`：ruff、ruff-format、`gitleaks`、本地 hook `scripts/check_privacy.py`（阻断暂存区中的 `vault/` 路径、真实邮箱/手机号正则、`sk-` 等 Key 特征；对 `vault_template/` 中明显虚构的示例数据设白名单）
-- [ ] `.github/workflows/ci.yml`：push/PR 到 develop、main 时跑 ruff、mypy、pytest（Python 3.11 / 3.12）和 gitleaks
-- [ ] 单测：config、隐私检查（正反例）、预算护栏（mock）、CLI 错误提示
+- [x] `pyproject.toml`（uv，`version = "1.0.0a0"`）：运行依赖 `pydantic`、`pydantic-settings`、`typer`、`rich`、`python-frontmatter`、`jinja2`、`openpyxl`、`pypdf`、`tenacity`、`httpx`；可选依赖组 `[scout]`、`[resume]`（weasyprint）、`[intel]`（crawl4ai）、`[apply]`（browser-use、playwright）、`[gmail]`、`[llm]`（openai）、`[all]`；开发组 `ruff`、`mypy`、`pytest`、`pytest-cov`、`pre-commit`
+- [x] `config.py`：`pydantic-settings` 读 `.env`，统一管理 vault 路径与子目录、DB 路径、CDP 端口、预算；`landed config show`（密钥打码显示）
+- [x] `cli.py`：`typer` 主入口 `landed`，按模块注册子命令组；`[project.scripts] landed = "landed_agent.cli:app"`；全局 `--json`、`--verbose`；终端样式遵循 DESIGN_SYSTEM（`rich` 表格、状态色、进度条、清晰的成功/警告/错误样式）
+- [x] 错误体验：所有异常转为友好提示——**说明发生了什么、为什么、下一步怎么做**（例如「未找到 Gmail 授权文件 → 请按 USER_GUIDE 第 4 节创建，或运行 `landed setup gmail`」），不把 Python traceback 直接丢给用户（`--verbose` 时才显示）
+- [x] `llm.py`：OpenAI 封装 + token/费用记账 + 每日预算护栏（未配置 Key 时优雅降级，返回明确错误码）
+- [x] `logging_setup.py`：统一日志格式，PII 脱敏过滤器（邮箱、手机号、Key 正则）
+- [x] `vault_template/`：完整目录（00–05、99），`01_Profile_Base/` 三个 `.example` 文件、`STAR_Stories/STAR_Template.md`、`02_Jobs/_Job_Template.md`；`.obsidian/` 预置推荐插件清单（dataview、obsidian-kanban、obsidian-tasks-plugin）、`appearance.json` 与 CSS snippet 占位（Stage 8 精修）。示例数据用一位明显虚构的候选人，内容完整真实可信，方便我第一眼就看懂怎么填
+- [x] `scripts/setup.sh`：检查/安装 uv → `uv sync --all-extras` → `uv run playwright install chromium` → `vault_template/` 复制为 `vault/`（**不覆盖已有文件**）→ `.env.example` 复制为 `.env`（不存在时）→ 安装 pre-commit；`set -euo pipefail`，可重复执行，每步彩色输出 ✓/✗ 与修复提示
+- [x] `.pre-commit-config.yaml`：ruff、ruff-format、`gitleaks`、本地 hook `scripts/check_privacy.py`（阻断暂存区中的 `vault/` 路径、真实邮箱/手机号正则、`sk-` 等 Key 特征；对 `vault_template/` 中明显虚构的示例数据设白名单）
+- [x] `.github/workflows/ci.yml`：push/PR 到 develop、main 时跑 ruff、mypy、pytest（Python 3.11 / 3.12）和 gitleaks
+- [x] 单测：config、隐私检查（正反例）、预算护栏（mock）、CLI 错误提示
 
-**验收**：全新 clone 后 `bash scripts/setup.sh && uv run landed --help && uv run pytest` 全部通过；CI 绿灯；暂存含假 Key 的文件时 commit 被阻断。
+**验收**（✅ 2026-12-19：本地 clone `develop` → setup.sh 全绿、`landed --help`、453 passed；暂存含假 Key 文件被 Landed privacy gate 阻断；CI 以 `scripts/ci_worktree.sh` 本地等价执行，GitHub Actions 待推送后运行）：全新 clone 后 `bash scripts/setup.sh && uv run landed --help && uv run pytest` 全部通过；CI 绿灯；暂存含假 Key 的文件时 commit 被阻断。
 
 ### Stage 2：数据层（Vault 读写、去重库、Excel 导出）
 
