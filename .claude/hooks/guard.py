@@ -99,6 +99,14 @@ HEADLESS_ALLOWED_RE = re.compile(
     r"export excel|vault show|vault list|vault board|notify \w+)(?:\s|$)"
 )
 SHELL_META_RE = re.compile(r"[;&|`<>\n]|\$\(")
+# Iron rule 4: the final Submit of an application needs a human. `landed apply submit` (or any
+# script reaching submit_application) always goes to a permission prompt the user answers,
+# whatever the allow rules say; headless runs are denied before this check.
+APPLY_SUBMIT_CODE_RE = re.compile(r"\bsubmit_application\s*\(")  # a script calling the submitter
+APPLY_SUBMIT_MESSAGE = (
+    "This submits a real job application (iron rule 4). Approve only if you, the user, said "
+    "「提交」 for exactly this job after reviewing the filled form."
+)
 # Inside double quotes bash still expands $(…), `…` and ${…}; headless commands never need them.
 HEADLESS_RAW_META_RE = re.compile(r"[$`\\\n\r]")
 
@@ -270,6 +278,50 @@ def references_secret(command: str) -> bool:
     return False
 
 
+def is_apply_submit(command: str) -> bool:
+    """True for ``landed … apply … submit`` (any flags/wrappers) or code calling the submitter.
+
+    A lone ``git commit`` / ``git tag`` only carries a message, so its text is not inspected.
+    """
+    unquoted = QUOTED_RE.sub("''", command)
+    if GIT_WRITE_MSG_RE.match(command) and not SHELL_META_RE.search(unquoted):
+        return False
+    if APPLY_SUBMIT_CODE_RE.search(command):
+        return True
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        tokens = command.split()
+    seen_landed = seen_apply = False
+    for token in tokens:
+        if token in CONTROL_TOKENS:
+            seen_landed = seen_apply = False
+            continue
+        name = os.path.basename(token)
+        if name in {"landed", "landed_agent", "landed_agent.cli"}:
+            seen_landed, seen_apply = True, False
+        elif seen_landed and token == "apply":
+            seen_apply = True
+        elif seen_apply and token == "submit":
+            return True
+    return False
+
+
+def ask(reason: str) -> None:
+    """Send this call to the user's permission prompt (PreToolUse ``permissionDecision: ask``)."""
+    output = {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "ask",
+            "permissionDecisionReason": reason,
+        }
+    }
+    sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
+    sys.exit(0)
+
+
 def check_bash(command: str, cwd: str) -> None:
     if headless():
         check_bash_headless(command)
@@ -311,6 +363,10 @@ def check_bash(command: str, cwd: str) -> None:
                 "direct commits to '" + branch + "' are not allowed. "
                 "Create a feature/* (or release/*, hotfix/*) branch and merge with --no-ff."
             )
+    if is_apply_submit(command):
+        if headless():  # unreachable after check_bash_headless; kept as a second lock
+            deny("headless runs never submit applications (iron rule 4).")
+        ask(APPLY_SUBMIT_MESSAGE)
 
 
 def check_headless_write(path: str, cwd: str) -> None:

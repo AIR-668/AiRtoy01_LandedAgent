@@ -30,6 +30,10 @@
       "Bash(bash scripts/*)",
       "Bash(./scripts/*)"
     ],
+    "ask": [
+      "Bash(uv run landed --json apply submit:*)",
+      "Bash(uv run landed apply submit:*)"
+    ],
     "deny": [
       "Read(./.env)",
       "Read(./.env.local)",

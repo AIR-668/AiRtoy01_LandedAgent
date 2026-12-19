@@ -330,3 +330,53 @@ def test_key_file_may_be_handed_to_the_cli(repo: Path, command: str) -> None:
 )
 def test_key_file_cannot_be_read_from_bash(repo: Path, command: str) -> None:
     assert run_guard("Bash", {"command": command}, cwd=repo).returncode == 2
+
+
+APPLY_SUBMITS = [
+    "uv run landed --json apply submit acme-x --nonce 123",
+    "uv run --project . landed apply submit acme-x --nonce 1",
+    "uv run landed --json vault list && uv run landed apply submit x --nonce 1",
+    "cd /tmp && uv run --quiet landed --json apply submit x --nonce 1",
+    "/abs/.venv/bin/landed apply submit x --nonce 1",
+    "uv run python -m landed_agent apply submit x --nonce 1",
+    'uv run python -c "from landed_agent import auto_applier as a; a.submit_application(1)"',
+]
+NOT_APPLY_SUBMITS = [
+    "uv run landed --json apply start acme-x",
+    "uv run landed --json apply preflight acme-x",
+    "uv run landed --json apply abort acme-x",
+    "uv run pytest -q tests/test_auto_applier.py tests/test_submit_guard.py",
+    'git commit -m "feat(apply): landed apply submit calls submit_application(x)"',
+    "uv run landed --json vault list",
+]
+
+
+@pytest.mark.parametrize("command", APPLY_SUBMITS)
+def test_apply_submit_always_asks_the_user(repo: Path, command: str) -> None:
+    result = run_guard("Bash", {"command": command}, cwd=repo)
+    assert result.returncode == 0, result.stderr
+    decision = json.loads(result.stdout)["hookSpecificOutput"]
+    assert decision["hookEventName"] == "PreToolUse"
+    assert decision["permissionDecision"] == "ask"
+    assert "iron rule 4" in decision["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("command", APPLY_SUBMITS)
+def test_apply_submit_is_denied_when_headless(repo: Path, command: str) -> None:
+    assert run_guard("Bash", {"command": command}, cwd=repo, headless=True).returncode == 2
+
+
+@pytest.mark.parametrize("command", NOT_APPLY_SUBMITS)
+def test_other_commands_do_not_prompt(repo: Path, command: str) -> None:
+    result = run_guard("Bash", {"command": command}, cwd=repo)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+
+
+def test_project_settings_always_ask_before_apply_submit() -> None:
+    settings = json.loads((GUARD.parents[1] / "settings.json").read_text(encoding="utf-8"))
+    ask_rules = settings["permissions"]["ask"]
+    assert "Bash(uv run landed --json apply submit:*)" in ask_rules
+    assert "Bash(uv run landed apply submit:*)" in ask_rules
+    allow_rules = settings["permissions"]["allow"]
+    assert not any("apply" in rule for rule in allow_rules)
