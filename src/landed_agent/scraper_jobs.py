@@ -476,8 +476,8 @@ def _default_scrape_fn() -> ScrapeFn:
         raise ConfigError(
             "没有安装 python-jobspy，无法抓取岗位。",
             why="缺少可选依赖 `scout`（`python-jobspy` 包）。",
-            fix="运行 `uv sync --extra scout`（或 `uv sync --all-extras`）；只想试一遍流程可以用 "
-            "`landed scout run --dry-run --fixture tests/fixtures/scout/jobspy_rows.json`。",
+            fix="运行 `uv sync --extra scout`（或 `uv sync --all-extras`），"
+            "再用 `landed scout run --dry-run` 预览一次（不写笔记）。",
             code="missing_dependency",
             title="缺少抓取组件",
         ) from exc
@@ -839,7 +839,8 @@ def _file_error(path: Path, exc: Exception) -> LandedError:
         return LandedError(
             f"找不到文件 `{path}`。",
             why="路径可能写错了，或者文件已经被移动。",
-            fix="检查路径；示例数据在 `tests/fixtures/scout/jobspy_rows.json`。",
+            fix="检查路径是否写对；要抓取新岗位，运行 `landed scout run --dry-run` 预览"
+            "（搜索条件来自 `Job_Preferences.md`）。",
             code="file_not_found",
             title="找不到文件",
             details={"path": str(path)},

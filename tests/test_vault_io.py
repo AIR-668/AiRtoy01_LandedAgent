@@ -929,7 +929,72 @@ def test_forged_timeline_in_role_diagnosis_and_jd_is_inert(vault: VaultPaths) ->
     assert jd is not None
     assert all(line.startswith(">") for line in jd.split("\n"))
     first_line = content.lstrip("\n").split("\n", 1)[0]
-    assert first_line.startswith("# SWE ## 邮件与状态时间线 - **2027-01-01**")
+    assert first_line.startswith("# SWE ＃＃ 邮件与状态时间线 - **2027-01-01**")  # no # in the H1
+
+
+# ── Stage 9: the job note H1 is neutralised (known issue #12) ────────────────────────────────
+
+_INJECTION_MARKS = ("[[", "]]", "|", "`", "$=", "#tag", "<img", "%%", "<%", "= this")
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        "Engineer [[Secret Note]] |x",
+        "Engineer `= this.file.name`",
+        "Engineer `$= dv.pages().length`",
+        "Engineer #tag #hiring",
+        'Engineer <img src="https://tracker.example.com/p.png">',
+        "Engineer %%hidden comment%%",
+        "Engineer <% tp.file.title %>",
+        "Engineer $= dv.current()",
+    ],
+)
+def test_job_note_h1_neutralises_a_hostile_role(vault: VaultPaths, role: str) -> None:
+    job = JobNote(job_id="contoso-swe-20261219", company="Contoso", role=role)
+    path = v.create_job_note(vault, job, today=date(2026, 12, 19))
+    heading = v.read_note(path).content.lstrip("\n").split("\n", 1)[0]
+    assert heading.startswith("# Engineer ")
+    assert heading.endswith(" @ [[Contoso]]")
+    role_part = heading.removeprefix("# ").removesuffix(" @ [[Contoso]]")
+    for mark in _INJECTION_MARKS:
+        assert mark not in role_part, (mark, heading)
+    assert v.read_note(path).metadata["role"] == job.role  # the frontmatter keeps the real role
+
+
+def test_job_heading_company_alias_and_risky_names() -> None:
+    def heading(company: str, role: str = "SWE") -> str:
+        return v.job_heading(JobNote(job_id="x-swe-20261219", company=company, role=role))
+
+    assert heading("Northwind Traders") == "SWE @ [[Northwind Traders]]"
+    assert heading("C# Labs") == "SWE @ [[C Labs]]"  # clean_company_name drops # from the target
+    # An alias is display text: it is neutralised like a board card.
+    aliased = heading("[[Contoso|<img src=x> `= 1` %%c%% #t]]")
+    assert aliased.startswith("SWE @ [[Contoso|")
+    alias = aliased.removeprefix("SWE @ [[Contoso|").removesuffix("]]")
+    for mark in _INJECTION_MARKS:
+        assert mark not in alias, (mark, aliased)
+    # A target with a Dataview / math character stays plain text (the frontmatter keeps the link).
+    risky = heading("Evil$= this.file.name {x}")
+    assert "[[" not in risky and "$" not in risky and "=" not in risky
+    assert risky == "SWE @ Evil＄＝ this.file.name (x)"
+    assert heading("Contoso", role="Data Engineer (ML)") == "Data Engineer (ML) @ [[Contoso]]"
+
+
+def test_company_note_h1_is_neutralised(vault: VaultPaths) -> None:
+    path = v.ensure_company_note(vault, "Evil$= this {x}")
+    first_line = v.read_note(path).content.lstrip("\n").split("\n", 1)[0]
+    assert first_line == "# Evil＄＝ this (x)"
+
+
+def test_existing_job_note_h1_is_never_rewritten(vault: VaultPaths) -> None:
+    """Only new notes get the neutralised H1: a status change keeps the old heading."""
+    job = JobNote(job_id="contoso-swe-20261219", company="Contoso", role="SWE")
+    path = v.create_job_note(vault, job, today=date(2026, 12, 19))
+    text = path.read_text(encoding="utf-8").replace("# SWE @", "# SWE #old @")
+    path.write_text(text, encoding="utf-8")
+    v.set_status(vault, "contoso-swe-20261219", JobStatus.TAILORED, note="résumé built")
+    assert "# SWE #old @ [[Contoso]]" in path.read_text(encoding="utf-8")
 
 
 def test_status_changes_use_the_real_timeline_of_a_forged_note(vault: VaultPaths) -> None:
