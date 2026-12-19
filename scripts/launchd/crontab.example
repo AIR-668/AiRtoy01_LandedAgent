@@ -1,4 +1,4 @@
-# Landed Agent — daily morning brief at 08:00 (alternative to launchd).
+# Landed Agent — daily morning brief at 08:00 (alternative to launchd). Read-only: never applies.
 # Install with `crontab -e` and replace __REPO__ with the absolute repository path.
 # m h  dom mon dow  command
-0 8 * * * /bin/bash __REPO__/scripts/run_daily.sh >/dev/null 2>&1
+0 8 * * * LANDED_HEADLESS=1 /bin/bash __REPO__/scripts/run_daily.sh >/dev/null 2>&1
