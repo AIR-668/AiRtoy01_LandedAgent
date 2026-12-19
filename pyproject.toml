@@ -112,6 +112,7 @@ addopts = "-ra --strict-markers"
 testpaths = ["tests"]
 markers = [
   "browser: needs Playwright Chromium installed (skipped when unavailable)",
+  "e2e: the end-to-end rehearsal of the whole daily workflow (tests/test_e2e.py)",
   "pdf: needs a working PDF renderer (WeasyPrint or Playwright Chromium)",
   "slow: slower integration tests",
 ]

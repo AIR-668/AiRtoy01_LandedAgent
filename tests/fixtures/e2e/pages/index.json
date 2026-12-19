@@ -1,0 +1,7 @@
+{
+  "_comment": "URL -> recorded page (fictional) for the Stage 9 end-to-end rehearsal. Used by `--fixture-dir tests/fixtures/e2e/pages`.",
+  "pages": {
+    "https://www.example.com/interview-experiences/contoso-payments-backend-oa": "contoso_experience_example_com.md",
+    "https://forum.example.org/t/contoso-payments-senior-backend-oa-2026": "contoso_forum_example_org.md"
+  }
+}

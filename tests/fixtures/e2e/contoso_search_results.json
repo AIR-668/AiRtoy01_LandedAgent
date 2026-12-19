@@ -1,0 +1,20 @@
+{
+  "_comment": "Recorded (fictional) /prep search results for the Stage 9 end-to-end rehearsal (tests/test_e2e.py): the Contoso Payments job filed by `scout` from tests/fixtures/scout. Only example.com / example.org. The pages are in pages/ (index.json).",
+  "company": "Contoso Payments",
+  "results": [
+    {
+      "url": "https://www.example.com/interview-experiences/contoso-payments-backend-oa",
+      "title": "Contoso Payments senior backend OA experience (2026)",
+      "snippet": "A 90-minute HackerRank OA: two coding questions and one short design answer.",
+      "published": "2026-11-30",
+      "score": 0.91
+    },
+    {
+      "url": "https://forum.example.org/t/contoso-payments-senior-backend-oa-2026",
+      "title": "Contoso Payments Senior Backend Engineer OA thread",
+      "snippet": "Idempotency keys and a sliding-window rate limiter came up again.",
+      "published": "2026-12-07",
+      "score": 0.86
+    }
+  ]
+}
