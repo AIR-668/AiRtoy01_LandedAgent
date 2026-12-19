@@ -1,0 +1,613 @@
+"""``landed vault`` — validate, list, show, create and move job notes (INTERFACES §3 CLI).
+
+Registered in ``cli.py`` with ``app.add_typer(cli_vault.app, name="vault")``. Every command
+honours the global ``--json`` flag; errors are :class:`~landed_agent.errors.LandedError` subclasses
+rendered by the root group (``vault validate`` exits with 4 when a note is invalid).
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import typer
+from pydantic import ValidationError
+from rich.cells import cell_len
+from rich.console import Console
+from rich.measure import Measurement
+from rich.padding import Padding
+from rich.table import Table
+from rich.text import Text
+
+from landed_agent import ui, vault_io
+from landed_agent.config import VaultPaths, get_settings
+from landed_agent.config import today as config_today
+from landed_agent.dedup_store import DedupStore
+from landed_agent.errors import LandedError, SchemaValidationError
+from landed_agent.schemas import JobNote, JobRecord, JobStatus, Tier, clean_company_name
+from landed_agent.state_machine import can_transition
+from landed_agent.vault_io import ValidationIssue
+
+__all__ = ["app"]
+
+app = typer.Typer(
+    help="管理 vault 里的岗位笔记：校验、列表、详情、新建、改状态。Manage job notes in the vault.",
+    no_args_is_help=True,
+)
+
+_FIX = "修复："
+_NEXT = "下一步："
+_DATE_FORMATS = ["%Y-%m-%d"]
+
+
+# ── shared helpers ──────────────────────────────────────────────────────────────────────────
+
+
+def _rel(path: Path, vault: VaultPaths) -> str:
+    """``vault/02_Jobs/…`` (relative to the vault's parent) or the absolute path."""
+    try:
+        return (Path(vault.root.name) / path.resolve().relative_to(vault.root.resolve())).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _path_text(path: Path, vault: VaultPaths) -> Text:
+    text = Text(_rel(path, vault), style="ld.path")
+    if path.exists():
+        text.stylize(f"link {path.resolve().as_uri()}")
+    return text
+
+
+def _countdown(deadline: date, today: date) -> str:
+    days = (deadline - today).days
+    if days == 0:
+        return "今天截止"
+    if days == 1:
+        return "明天截止"
+    if days < 0:
+        return f"已逾期 {-days} 天"
+    return f"还剩 {days} 天"
+
+
+def _deadline_text(job: JobNote, today: date, *, label: bool = False) -> str:
+    if job.next_deadline is None:
+        return ""
+    shown = job.next_deadline.isoformat()
+    if label and job.next_deadline_label:
+        shown += f" {job.next_deadline_label}"
+    return f"{shown}（{_countdown(job.next_deadline, today)}）"
+
+
+def _label(job: JobNote) -> str:
+    return f"{job.company_name} · {job.role}"
+
+
+def _job_summary(record: JobRecord, vault: VaultPaths) -> dict[str, Any]:
+    job = record.job
+    return {
+        "job_id": job.job_id,
+        "company": job.company_name,
+        "role": job.role,
+        "status": job.status.value,
+        "tier": job.tier.value,
+        "match_score": job.match_score,
+        "location": job.location,
+        "source": job.source,
+        "discovered_date": job.discovered_date,
+        "applied_date": job.applied_date,
+        "next_deadline": job.next_deadline,
+        "next_deadline_label": job.next_deadline_label,
+        "path": _rel(record.path, vault),
+    }
+
+
+def _issue_json(issue: ValidationIssue, vault: VaultPaths) -> dict[str, str]:
+    return {
+        "path": _rel(issue.path, vault),
+        "field": issue.field,
+        "message": issue.message,
+        "fix": issue.fix,
+    }
+
+
+def _print_issues(issues: list[ValidationIssue], vault: VaultPaths, level: str) -> None:
+    console = ui.get_console()
+    token = ui.LEVEL_TOKENS[level]
+    for issue in issues:
+        console.print(
+            Text.assemble(
+                "  ",
+                (ui.glyph(token), token.rich_style),
+                " ",
+                _path_text(issue.path, vault),
+                (f" · {issue.field}", "ld.muted"),
+            )
+        )
+        console.print(Padding(Text(issue.message), (0, 0, 0, 4)))
+        console.print(Padding(Text.assemble((_FIX, "ld.muted"), issue.fix), (0, 0, 0, 4)))
+
+
+def _next_step(text: str) -> None:
+    ui.get_console().print(Padding(Text.assemble((_NEXT, "ld.muted"), text), (0, 0, 0, 2)))
+
+
+def _day(value: datetime | None) -> date:
+    return value.date() if value is not None else config_today()
+
+
+# ── validate ────────────────────────────────────────────────────────────────────────────────
+
+
+@app.command(
+    "validate",
+    help="校验全部岗位笔记和公司笔记（有错误时退出码为 4）。Validate job and company notes.",
+)
+def validate_command(ctx: typer.Context) -> None:
+    """Validate every job and company note; exit code 4 when any note is invalid."""
+    flags = ui.app_context(ctx)
+    vault = get_settings().paths
+    report = vault_io.validate_vault(vault)
+    data: dict[str, Any] = {
+        "checked": report.checked,
+        "errors": [_issue_json(issue, vault) for issue in report.errors],
+        "warnings": [_issue_json(issue, vault) for issue in report.warnings],
+    }
+    if report.ok:
+
+        def human() -> None:
+            extra = f"，{len(report.warnings)} 条提醒" if report.warnings else ""
+            ui.print_success(f"vault 校验通过：检查了 {report.checked} 篇笔记{extra}")
+            _print_issues(report.warnings, vault, "warning")
+
+        ui.emit({"ok": True, **data}, json_mode=flags.json, human=human)
+        return
+    if not flags.json:
+        _print_issues(report.errors, vault, "error")
+        _print_issues(report.warnings, vault, "warning")
+    files = len({issue.path for issue in report.errors})
+    where = "details.errors 里" if flags.json else "上面"
+    raise SchemaValidationError(
+        f"{files} 篇笔记共有 {len(report.errors)} 个问题（共检查 {report.checked} 篇）。",
+        why="格式不对的岗位笔记会被跳过：列表、导出和改状态都看不到它们。",
+        fix=f"按{where}每一条的「修复」修改笔记，然后重新运行 `landed vault validate`。",
+        title="vault 校验未通过",
+        details=data,
+    )
+
+
+# Columns of `vault list`: (header, kind). Dropped in this order when the terminal is too narrow
+# (DESIGN_SYSTEM §8.1): 评级 → 匹配分 → job_id; 公司 / 岗位 / 状态 / 截止日 always stay.
+_LIST_DROP_ORDER = ("评级", "匹配分", "job_id")
+_FLEX_MIN = {"公司": 10, "岗位": 16}
+_UNLIMITED = 10_000
+
+
+def _jobs_table(records: list[JobRecord], today: date, console: Console) -> tuple[Table, bool]:
+    """The `vault list` table fitted to the console; True when the job_id column was dropped."""
+    rows: list[dict[str, str | Text]] = [
+        {
+            "公司": record.job.company_name,
+            "岗位": record.job.role,
+            "评级": ui.tier_text(record.job.tier.value),
+            "匹配分": "" if record.job.match_score is None else str(record.job.match_score),
+            "状态": ui.status_text(record.job.status.value),
+            "截止/面试日": _deadline_text(record.job, today),
+            "job_id": record.job.job_id,
+        }
+        for record in records
+    ]
+    natural = {
+        name: max([cell_len(name)] + [cell_len(str(row[name])) for row in rows])
+        for name in _FLEX_MIN
+    }
+
+    def build(names: list[str], caps: dict[str, int]) -> Table:
+        table = ui.make_table(f"岗位（{len(records)}）")
+        for name in names:
+            if name in caps:
+                table.add_column(name, no_wrap=True, overflow="ellipsis", max_width=caps[name])
+            elif name == "job_id":
+                table.add_column(name, style="ld.muted", no_wrap=True)
+            else:
+                justify: Literal["left", "right"] = "right" if name == "匹配分" else "left"
+                table.add_column(name, no_wrap=True, justify=justify)
+        for row in rows:
+            table.add_row(*(row[name] for name in names))
+        return table
+
+    unlimited = console.options.update(width=_UNLIMITED)
+    columns = ["公司", "岗位", "评级", "匹配分", "状态", "截止/面试日", "job_id"]
+    spare = 0
+    for drop in (None, *_LIST_DROP_ORDER):
+        if drop is not None:
+            columns.remove(drop)
+        tight = build(columns, dict(_FLEX_MIN))
+        spare = console.width - Measurement.get(console, unlimited, tight).maximum
+        if spare >= 0:
+            break
+    spare = max(spare, 0)
+    grow_company = min(natural["公司"] - _FLEX_MIN["公司"], spare * 2 // 5)
+    grow_role = min(natural["岗位"] - _FLEX_MIN["岗位"], spare - max(grow_company, 0))
+    caps = {
+        "公司": _FLEX_MIN["公司"] + max(grow_company, 0),
+        "岗位": _FLEX_MIN["岗位"] + max(grow_role, 0),
+    }
+    return build(columns, caps), "job_id" not in columns
+
+
+# ── list ────────────────────────────────────────────────────────────────────────────────────
+
+
+@app.command("list", help="列出岗位，可按状态、评级筛选。List job notes.")
+def list_command(
+    ctx: typer.Context,
+    status: Annotated[
+        list[JobStatus] | None,
+        typer.Option(
+            "--status", "-s", case_sensitive=False, help="按状态筛选，可重复。Filter by status."
+        ),
+    ] = None,
+    tier: Annotated[
+        list[Tier] | None,
+        typer.Option(
+            "--tier", "-t", case_sensitive=False, help="按评级筛选，可重复。Filter by tier."
+        ),
+    ] = None,
+) -> None:
+    """List job notes (newest first), optionally filtered by status and tier."""
+    flags = ui.app_context(ctx)
+    settings = get_settings()
+    vault = settings.paths
+    records, invalid = vault_io.scan_jobs(vault)
+    shown = vault_io.filter_jobs(records, status=status, tier=tier)
+    shown.sort(key=lambda r: (r.job.discovered_date or date.min, r.path.name), reverse=True)
+    today = config_today(settings)
+    data = {
+        "count": len(shown),
+        "jobs": [_job_summary(record, vault) for record in shown],
+        "skipped_invalid": [_rel(path, vault) for path in invalid],
+    }
+
+    def human() -> None:
+        console = ui.get_console()
+        if not shown:
+            filtered = bool(status or tier)
+            console.print(
+                Text(
+                    "没有符合条件的岗位。" if filtered else "vault 里还没有岗位。", style="ld.muted"
+                )
+            )
+            _next_step(
+                "去掉筛选条件再试一次。"
+                if filtered
+                else "运行 `landed vault new-job --company … --role …` 新建一个，或用 /scout 搜索。"
+            )
+        else:
+            table, dropped_ids = _jobs_table(shown, today, console)
+            console.print(table)
+            console.print(
+                Text(f"共 {len(shown)} 个岗位，按发现日期从新到旧排列。", style="ld.muted")
+            )
+            if dropped_ids:
+                _next_step(
+                    "终端太窄，未显示 job_id；加宽终端或用 `landed --json vault list` 查看。"
+                )
+        if invalid:
+            ui.print_warning(
+                f"{len(invalid)} 篇笔记格式有误，没有列出。",
+                fix="运行 `landed vault validate` 查看原因。",
+            )
+
+    ui.emit(data, json_mode=flags.json, human=human)
+
+
+# ── show ────────────────────────────────────────────────────────────────────────────────────
+
+
+def _score_text(job: JobNote) -> str:
+    if job.match_score is None:
+        return ""
+    parts = [
+        f"{name} {value}"
+        for name, value in (
+            ("技能", job.score_skill),
+            ("签证", job.score_visa),
+            ("薪资", job.score_salary),
+        )
+        if value is not None
+    ]
+    return f"{job.match_score}（{' · '.join(parts)}）" if parts else str(job.match_score)
+
+
+@app.command("show", help="显示一个岗位的详情和时间线。Show one job note.")
+def show_command(
+    ctx: typer.Context,
+    ref: Annotated[str, typer.Argument(help="job_id、文件名或路径。Job ID, file name or path.")],
+) -> None:
+    """Show a job's frontmatter summary, its timeline and whether the JD is archived."""
+    flags = ui.app_context(ctx)
+    settings = get_settings()
+    vault = settings.paths
+    record = vault_io.find_job(vault, ref)
+    note = vault_io.read_note(record.path)
+    timeline = vault_io.timeline_entries(note.content)
+    jd_archived = bool(vault_io.get_section(note.content, vault_io.SECTION_JD))
+    has_diagnosis = bool(vault_io.get_section(note.content, vault_io.SECTION_DIAGNOSIS))
+    job = record.job
+    data = {
+        "job": job.to_frontmatter(),
+        "path": _rel(record.path, vault),
+        "timeline": [{"day": entry.day, "text": entry.text} for entry in timeline],
+        "jd_archived": jd_archived,
+        "has_diagnosis": has_diagnosis,
+    }
+
+    def human() -> None:
+        console = ui.get_console()
+        today = config_today(settings)
+        console.print(Text(f"{job.role} @ {job.company_name}", style="ld.title"))
+        grid = Table.grid(padding=(0, 2))
+        grid.add_column(style="ld.muted", no_wrap=True)
+        grid.add_column(overflow="fold")
+        rows: list[tuple[str, str | Text | None]] = [
+            ("job_id", job.job_id),
+            ("状态", ui.status_text(job.status.value)),
+            ("评级", ui.tier_text(job.tier.value)),
+            ("匹配分", _score_text(job)),
+            ("地点", job.location),
+            ("薪资", job.salary_range),
+            ("来源", job.source),
+            ("投递链接", job.apply_url),
+            ("发现日期", job.discovered_date.isoformat() if job.discovered_date else None),
+            ("投递日期", job.applied_date.isoformat() if job.applied_date else None),
+            ("最后邮件", job.last_email_date.isoformat() if job.last_email_date else None),
+            ("截止/面试日", _deadline_text(job, today, label=True)),
+            ("简历", job.resume_pdf),
+            ("面试准备", job.prep_doc),
+            ("笔记", _path_text(record.path, vault)),
+        ]
+        for name, value in rows:
+            if value:
+                grid.add_row(name, value)
+        console.print(Padding(grid, (0, 0, 0, 2)))
+        console.print(Text(f"时间线（{len(timeline)}）", style="ld.title"))
+        if timeline:
+            lines = Table.grid(padding=(0, 2))
+            lines.add_column(style="ld.muted", no_wrap=True)
+            lines.add_column(overflow="fold")
+            for entry in timeline:
+                lines.add_row(entry.day.isoformat(), entry.text)
+            console.print(Padding(lines, (0, 0, 0, 2)))
+        else:
+            console.print(Padding(Text("时间线还是空的。", style="ld.muted"), (0, 0, 0, 2)))
+        if jd_archived:
+            ui.print_success("原始 JD 已归档")
+        else:
+            ui.print_warning(
+                "原始 JD 还没有归档。",
+                fix=f"把 JD 原文粘贴到笔记的 `## {vault_io.SECTION_JD}` 一节；"
+                "定制简历和面试准备都会用到它。",
+            )
+
+    ui.emit(data, json_mode=flags.json, human=human)
+
+
+# ── new-job ─────────────────────────────────────────────────────────────────────────────────
+
+
+def _read_jd(path: Path | None) -> str:
+    if path is None:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise LandedError(
+            f"无法读取 JD 文件 `{path}`。",
+            why=f"{type(exc).__name__}: {exc}",
+            fix="确认文件存在、可读并且是 UTF-8 编码的文本或 Markdown。",
+            code="jd_file_unreadable",
+            title="无法读取 JD 文件",
+        ) from exc
+
+
+@app.command("new-job", help="新建岗位笔记（公司页不存在时一并创建）。Create a job note.")
+def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
+    ctx: typer.Context,
+    company: Annotated[str, typer.Option("--company", "-c", help="公司名。Company name.")],
+    role: Annotated[str, typer.Option("--role", "-r", help="岗位名称。Job title.")],
+    url: Annotated[str | None, typer.Option("--url", help="投递链接。Apply URL.")] = None,
+    location: Annotated[str | None, typer.Option("--location", help="地点。Location.")] = None,
+    source: Annotated[
+        str,
+        typer.Option("--source", help="来源：LinkedIn、Indeed、Referral、Manual…。Source."),
+    ] = "Manual",
+    tier: Annotated[
+        Tier, typer.Option("--tier", case_sensitive=False, help="评级。Tier.")
+    ] = Tier.C,
+    score: Annotated[
+        int | None, typer.Option("--score", min=0, max=100, help="匹配分 0–100。Match score.")
+    ] = None,
+    jd_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--jd-file",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="JD 文本或 Markdown 文件，归档进笔记。File with the job description.",
+        ),
+    ] = None,
+    day: Annotated[
+        datetime | None,
+        typer.Option("--date", formats=_DATE_FORMATS, help="发现日期 YYYY-MM-DD，默认今天。"),
+    ] = None,
+) -> None:
+    """Create a job note (and the company note when it does not exist yet).
+
+    The company name is cleaned once (:func:`~landed_agent.schemas.clean_company_name`) and that
+    one value names both the ``[[wikilink]]`` and ``03_Companies/<name>.md``. The company note is
+    resolved first: when it cannot be written nothing has been created yet, so re-running the
+    command never leaves a ``-2`` duplicate job behind.
+    """
+    flags = ui.app_context(ctx)
+    vault = get_settings().paths
+    when = _day(day)
+    jd = _read_jd(jd_file)
+    name = clean_company_name(company)
+    if not name:
+        raise SchemaValidationError(
+            "无法新建岗位：公司名无效。",
+            why='去掉文件名里不能用的字符（\\ / : * ? " < > | # ^ [ ]）后，公司名什么也没剩下。',
+            fix='传入真实的公司名，例如 `--company "Tailspin Payments"`。',
+            title="无法新建岗位",
+            details={"field": "company"},
+        )
+    base_id = vault_io.make_job_id(name, role, when)
+    job_id = vault_io.make_job_id(name, role, when, vault_io.existing_job_ids(vault))
+    try:
+        job = JobNote(
+            job_id=job_id,
+            company=name,
+            role=role,
+            location=location,
+            source=source,
+            apply_url=url,
+            match_score=score,
+            tier=tier,
+            discovered_date=when,
+        )
+    except ValidationError as exc:
+        raise SchemaValidationError(
+            "无法新建岗位：参数不符合格式。",
+            why="；".join(str(error.get("msg", "")) for error in exc.errors(include_url=False)),
+            fix="检查 `--company` 和 `--role` 是否为空，然后重试。",
+            title="无法新建岗位",
+        ) from None
+    companies_before = set(vault.companies.glob("*.md")) if vault.companies.is_dir() else set()
+    company_path = vault_io.ensure_company_note(vault, job.company)
+    company_created = company_path not in companies_before
+    path = vault_io.create_job_note(vault, job, jd_markdown=jd, today=when)
+    data = {
+        "job_id": job.job_id,
+        "path": _rel(path, vault),
+        "company_note": _rel(company_path, vault),
+        "company_note_created": company_created,
+        "jd_archived": bool(jd.strip()),
+        "duplicate_of": base_id if job_id != base_id else None,
+        "job": job.to_frontmatter(),
+    }
+
+    def human() -> None:
+        console = ui.get_console()
+        ui.print_success(f"已新建岗位笔记：{_label(job)}")
+        console.print(Padding(_path_text(path, vault), (0, 0, 0, 2)))
+        console.print(Padding(Text.assemble(("job_id  ", "ld.muted"), job.job_id), (0, 0, 0, 2)))
+        if company_created:
+            console.print(
+                Padding(
+                    Text.assemble(("已创建公司页  ", "ld.muted"), _path_text(company_path, vault)),
+                    (0, 0, 0, 2),
+                )
+            )
+        if job_id != base_id:
+            ui.print_warning(
+                f"已经有 job_id 为 `{base_id}` 的岗位，新笔记的 job_id 加了后缀。",
+                fix=f"如果是重复创建，删除 `{_rel(path, vault)}` 即可。",
+            )
+        _next_step(f"/tailor {job.job_id}")
+
+    ui.emit(data, json_mode=flags.json, human=human)
+
+
+# ── set-status ──────────────────────────────────────────────────────────────────────────────
+
+
+@app.command(
+    "set-status",
+    help="修改岗位状态：按状态机校验，写入时间线和状态历史。Change a job's status.",
+)
+def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
+    ctx: typer.Context,
+    ref: Annotated[str, typer.Argument(help="job_id、文件名或路径。Job ID, file name or path.")],
+    status: Annotated[JobStatus, typer.Argument(case_sensitive=False, help="新状态。New status.")],
+    note: Annotated[str, typer.Option("--note", "-n", help="写进时间线的备注。Note.")] = "",
+    day: Annotated[
+        datetime | None,
+        typer.Option("--date", formats=_DATE_FORMATS, help="时间线日期 YYYY-MM-DD，默认今天。"),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="跳过状态机校验（手动纠错），时间线会标记 (manual override)。Manual override.",
+        ),
+    ] = False,
+) -> None:
+    """Move a job to a new status (timeline entry + status history in the local database)."""
+    flags = ui.app_context(ctx)
+    settings = get_settings()
+    vault = settings.paths
+    before = vault_io.find_job(vault, ref)
+    old = before.job.status
+    when = _day(day)
+    backdate = day.date() if day is not None else None  # None: today, history stamped "now"
+    changed = old != status
+    if changed and (force or can_transition(old, status)):
+        with DedupStore(settings.db_path) as store:
+            record = vault_io.set_status(
+                vault,
+                str(before.path),
+                status,
+                note=note,
+                day=backdate,
+                force=force,
+                history=store,
+            )
+    else:  # no-op, or an illegal transition that set_status rejects with the full explanation
+        record = vault_io.set_status(vault, str(before.path), status, note=note, day=backdate)
+    forced = changed and not can_transition(old, status)
+    prefix = f"状态 {old.value} → {status.value}"
+    entry = next(
+        (
+            e
+            for e in vault_io.timeline_entries(vault_io.read_note(record.path).content)
+            if e.day == when and e.text.startswith(prefix)
+        ),
+        None,
+    )
+    job = record.job
+    data = {
+        "job_id": job.job_id,
+        "from": old.value,
+        "to": job.status.value,
+        "changed": changed,
+        "forced": forced,
+        "applied_date": job.applied_date,
+        "timeline_entry": entry.render() if (changed and entry) else None,
+        "path": _rel(record.path, vault),
+    }
+
+    def human() -> None:
+        console = ui.get_console()
+        if not changed:
+            ui.print_info(f"「{_label(job)}」的状态已经是 {old.value}，没有做任何修改。")
+            return
+        ui.print_success(f"已把「{_label(job)}」从 {old.value} 改为 {job.status.value}")
+        console.print(Padding(_path_text(record.path, vault), (0, 0, 0, 2)))
+        if entry is not None:
+            console.print(
+                Padding(Text.assemble(("时间线  ", "ld.muted"), entry.render()), (0, 0, 0, 2))
+            )
+        if job.applied_date and before.job.applied_date is None:
+            console.print(
+                Padding(
+                    Text.assemble(("投递日期  ", "ld.muted"), job.applied_date.isoformat()),
+                    (0, 0, 0, 2),
+                )
+            )
+        if forced:
+            ui.print_warning("这次修改跳过了状态机校验，时间线已标记 (manual override)。")
+        _next_step(f"`landed vault show {job.job_id}` 查看完整时间线")
+
+    ui.emit(data, json_mode=flags.json, human=human)
