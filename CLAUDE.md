@@ -75,5 +75,34 @@ bash scripts/ci_local.sh          # the full local merge gate
 
 ## 6. Runtime manual (for the job-search agent)
 
-*Filled in incrementally from Stage 2 onwards: frontmatter schema, CLI usage per workflow, and the
-exact steps each slash command follows.*
+Always call the CLI with `--json` and read `ok` / `error.{code,what,why,fix}`; exit codes: `0` ok,
+`1` error, `2` usage, `3` budget exceeded, `4` validation / fact audit failed, `5` needs the
+user's confirmation. Never edit `tracker.xlsx` or the Kanban board by hand — they are generated.
+
+### 6.1 Job note (`vault/02_Jobs/YYYY-MM-DD_Company_Role.md`)
+
+Exact contract: `docs/dev/INTERFACES.md` §2. Frontmatter keys, in this order:
+`type: job`, `job_id` (`<company>-<role≤40>-<YYYYMMDD>`), `company` (`"[[Company]]"`), `role`,
+`location`, `salary_range`, `source`, `apply_url`, `match_score` (0–100), `score_skill`,
+`score_visa`, `score_salary` (0–5), `tier` (`A`/`B`/`C`/`Skip`), `status`, `discovered_date`,
+`applied_date`, `last_email_date`, `next_deadline`, `next_deadline_label`, `resume_pdf`,
+`prep_doc`, `gmail_thread_id`, `receipt`, `tags`. Body H2 sections: `匹配度诊断`,
+`邮件与状态时间线` (entries `- **YYYY-MM-DD**：text`, newest first), `原始 JD 归档` (quoted).
+Files starting with `_` are templates. Statuses: Discovered → Tailored → Applied → OA / Screen →
+Onsite → Offer; Rejected / Ghosted from any active status (`landed vault set-status --force` only
+for manual corrections, never on your own initiative).
+
+### 6.2 Vault and export commands
+
+| Task | Command |
+| :--- | :--- |
+| Check every note | `uv run landed --json vault validate` |
+| List / filter jobs | `uv run landed --json vault list [--status OA] [--tier A]` |
+| One job + timeline | `uv run landed --json vault show <job_id>` |
+| New job note | `uv run landed --json vault new-job --company "…" --role "…" [--url …] [--jd-file …]` |
+| Change status | `uv run landed --json vault set-status <job_id> <Status> --note "…"` |
+| Excel tracker | `uv run landed --json export excel` |
+
+Rules: change a status only through `vault set-status` (it validates the transition, writes the
+timeline and the history DB); text copied from postings or e-mails goes into notes through the CLI,
+which strips newlines/control characters and quotes the JD.
