@@ -53,9 +53,10 @@ def can_transition(current: JobStatus, target: JobStatus) -> bool:
 
 
 def _full(status: JobStatus) -> str:
-    """Full display form ``📥 已发现 Discovered`` (DESIGN_SYSTEM §3.1)."""
+    """``已发现 Discovered``: the full form without the emoji (§3.1), since this text is also
+    printed in the terminal, where emoji are not used (§6.2)."""
     token = STATUS_TOKENS.get(status.value)
-    return token.full_label if token else status.value
+    return f"{token.label_zh} {token.label_en}" if token else status.value
 
 
 def check_transition(current: JobStatus, target: JobStatus, *, force: bool = False) -> None:

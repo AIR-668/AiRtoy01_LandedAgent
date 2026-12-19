@@ -26,6 +26,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   Chrome CDP launcher.
 - Example Obsidian vault (`vault_template/`) with a fictional candidate, dashboards and plugins.
 
+- Vault IO: job/company/prep note models, byte-preserving frontmatter round trips, atomic and
+  exclusive writes, idempotent timelines, status state machine, `landed vault validate | list |
+  show | new-job | set-status`.
+- SQLite dedup store (normalised URLs + company/title fingerprints), status history, processed
+  e-mail ledger (migration v2).
+- Read-only Excel tracker `landed export excel` with status colours, score bars, deadline
+  highlighting and a funnel chart.
+
 ### Security
 - Guard hook blocks remote branch deletion, mirror/prune pushes, mutating GitHub API calls,
   `--no-verify`, `git clean -x` and deleting or moving `vault/`; headless mode is an allow-list.
+- Untrusted posting text cannot forge note sections or Excel formulas; vault path refs and export
+  paths are confined.

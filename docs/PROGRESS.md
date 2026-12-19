@@ -7,8 +7,8 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 2 — 数据层 |
-| 当前分支 | `feature/vault-io` / `feature/dedup-store` / `feature/excel-exporter` |
+| 当前 Stage | Stage 3 — 简历引擎 + /tailor |
+| 当前分支 | `feature/resume-engine` / `feature/resume-templates` / `feature/tailor-command` |
 | 最新 tag | — |
 | 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
 
@@ -18,7 +18,8 @@
 | :--- | :--- | :--- | :--- |
 | 0 | ✅ 完成 | 2026-12-19 | 规范、7 个开发 subagent、guard hook、REFERENCES、DESIGN_SYSTEM、ADR 0001–0004、接口契约全部就绪；远程推送受限（403） |
 | 1 | ✅ 完成 | 2026-12-19 | 核心包（错误三段式、配置打码、设计令牌 UI、日志脱敏、SQLite 迁移、LLM 预算原子预留）、隐私门禁 + 加固 guard hook、CI（SHA 固定）、受限 headless 日跑、示例 vault；全新 clone 验收通过（453 测试），假 Key 提交被阻断 |
-| 2 | 🚧 进行中 | — | — |
+| 2 | ✅ 完成 | 2026-12-19 | vault 读写（字节级往返、原子/独占写、时间线幂等、JD 引用归档、防正文注入）、状态机、SQLite 去重库（URL 规范化 + 指纹、无 URL 岗位不冲突）、Excel 追踪表（条件格式、数据条、漏斗图、防公式注入）；`landed vault …` / `landed export excel`；覆盖率 93–100% |
+| 3 | 🚧 进行中 | — | — |
 
 ## 关键决策
 
@@ -42,6 +43,9 @@
    - 用 `AIR-668` 身份登录：`gh auth login`（需先装 gh），然后 `gh auth setup-git`。
    完成后运行 `bash scripts/publish_to_github.sh` 一次性推送所有分支和 tag、设置分支保护、创建 Release。
 2. **安装 Homebrew 依赖**：`brew install gh pango`（gh：PR / 分支保护 / Release；pango：WeasyPrint 渲染，未安装时自动用 Chromium 渲染）。gitleaks 已由我下载官方 release（校验 SHA-256）安装到 `~/.local/bin/gitleaks`，无需再装。
+
+3. **在 Obsidian 里看一眼示例 vault**：用 Obsidian 打开 `vault/`（`bash scripts/setup.sh` 已生成），在「设置 → 第三方插件」安装并启用 Dataview、Kanban、Tasks，在「外观 → CSS 代码片段」启用 `landed`；打开 `00_Dashboard/🎯 求职总控台.md` 确认 KPI 卡片和表格正常显示（我无法操作 Obsidian 图形界面）。
+4. **试跑一次每日任务**：`bash scripts/run_daily.sh`（需已登录 Claude Code）。确认 `/morning-brief` 在 `--restricted` 模式下能加载项目命令；若不能，把日志 `logs/daily/<日期>.log` 发给我（日志已脱敏）。
 
 ## 待凭证验证
 
@@ -98,16 +102,16 @@
 ### Stage 2：数据层（Vault 读写、去重库、Excel 导出）
 
 **分支**：`feature/vault-io`、`feature/dedup-store`、`feature/excel-exporter`
-- [ ] `schemas.py`：`JobNote` pydantic 模型严格对应 DESIGN 中的 Frontmatter（`status`、`tier` 用枚举；日期用 `date`；`company` 支持 `[[Wikilink]]`）、`CompanyNote`、`InterviewPrep`
-- [ ] `vault_io.py`：读取/校验/写回 Frontmatter（**原子写入**：临时文件 + `os.replace`；保留正文和字段顺序）、`append_timeline(note, section, entry)`（按日期倒序、幂等）、`find_job`、`list_jobs(filter)`、`create_job_note`（文件名 `YYYY-MM-DD_Company_Role.md`，清洗非法字符）
-- [ ] 状态机：只允许合法流转（`Discovered→Tailored→Applied→OA/Screen→Onsite→Offer/Rejected`，任意状态可→`Ghosted`/`Rejected`），非法流转报错；每次流转自动写时间线
-- [ ] `dedup_store.py`：SQLite（`vault/.landed/landed.db`），表 `jobs_seen`（规范化 URL 哈希、公司+标题指纹、首次发现时间、来源）、`status_history`、`llm_usage`、`processed_emails`；schema 版本迁移
-- [ ] `excel_exporter.py`：扫描 `02_Jobs/*.md` → `99_Attachments/Exports/tracker.xlsx`。视觉按 DESIGN_SYSTEM：表头样式、冻结首行、自动筛选、列宽自适应、状态色条件格式、匹配分数据条、截止日期临近高亮、可点击的投递链接；第二张 Sheet「漏斗统计」带图表。Excel 为**只读派生物**，绝不反向读取
-- [ ] CLI：`landed vault validate`、`landed vault new-job`、`landed vault set-status <job_id> <status> --note`、`landed export excel`
-- [ ] 单测（`tmp_path` 假 vault）：读写往返不丢字段、原子写入、时间线幂等、非法流转、URL 追踪参数去重、Excel 行数与着色
-- [ ] 更新 `CLAUDE.md`：Frontmatter Schema 与 CLI 用法
+- [x] `schemas.py`：`JobNote` pydantic 模型严格对应 DESIGN 中的 Frontmatter（`status`、`tier` 用枚举；日期用 `date`；`company` 支持 `[[Wikilink]]`）、`CompanyNote`、`InterviewPrep`
+- [x] `vault_io.py`：读取/校验/写回 Frontmatter（**原子写入**：临时文件 + `os.replace`；保留正文和字段顺序）、`append_timeline(note, section, entry)`（按日期倒序、幂等）、`find_job`、`list_jobs(filter)`、`create_job_note`（文件名 `YYYY-MM-DD_Company_Role.md`，清洗非法字符）
+- [x] 状态机：只允许合法流转（`Discovered→Tailored→Applied→OA/Screen→Onsite→Offer/Rejected`，任意状态可→`Ghosted`/`Rejected`），非法流转报错；每次流转自动写时间线
+- [x] `dedup_store.py`：SQLite（`vault/.landed/landed.db`），表 `jobs_seen`（规范化 URL 哈希、公司+标题指纹、首次发现时间、来源）、`status_history`、`llm_usage`、`processed_emails`；schema 版本迁移
+- [x] `excel_exporter.py`：扫描 `02_Jobs/*.md` → `99_Attachments/Exports/tracker.xlsx`。视觉按 DESIGN_SYSTEM：表头样式、冻结首行、自动筛选、列宽自适应、状态色条件格式、匹配分数据条、截止日期临近高亮、可点击的投递链接；第二张 Sheet「漏斗统计」带图表。Excel 为**只读派生物**，绝不反向读取
+- [x] CLI：`landed vault validate`、`landed vault new-job`、`landed vault set-status <job_id> <status> --note`、`landed export excel`
+- [x] 单测（`tmp_path` 假 vault）：读写往返不丢字段、原子写入、时间线幂等、非法流转、URL 追踪参数去重、Excel 行数与着色
+- [x] 更新 `CLAUDE.md`：Frontmatter Schema 与 CLI 用法
 
-**验收**：三个模块覆盖率 ≥ 80%；3 条假岗位能导出正确 Excel，并在 Obsidian Dataview 中正常显示。
+**验收**（✅ 2026-12-19：vault_io 97%、dedup_store 100%、excel_exporter 93%；示例 vault 6 个岗位导出 tracker.xlsx 正确；Dataview 查询语法经审查，Obsidian 内的实际显示列入「需要我手动做」#3）：三个模块覆盖率 ≥ 80%；3 条假岗位能导出正确 Excel，并在 Obsidian Dataview 中正常显示。
 
 ### Stage 3：简历引擎 + `/tailor`（双审防幻觉 + 单页 PDF）—— Milestone 1
 
