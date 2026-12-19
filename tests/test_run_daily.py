@@ -50,6 +50,7 @@ def test_headless_settings_allow_only_read_only_workflows() -> None:
     for rule in ("Bash(git:*)", "Bash(gh:*)", "Bash(bash:*)", "WebFetch", "Bash(uv run python:*)"):
         assert rule in perms["deny"]
     writes = [r for r in perms["allow"] if r.startswith(("Write(", "Edit("))]
-    assert writes == ["Write(./vault/.landed/**)"]
+    # Path-scoped file rules must be spelled Edit(...): Claude Code never matches Write(path).
+    assert writes == ["Edit(./vault/.landed/**)"]
     hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     assert "guard.py" in hook

@@ -5,7 +5,7 @@
     "allow": [
       "Read(./vault/**)",
       "Read(./.claude/commands/**)",
-      "Write(./vault/.landed/**)",
+      "Edit(./vault/.landed/**)",
       "Bash(uv run landed --json gmail sync:*)",
       "Bash(uv run landed --json scout run:*)",
       "Bash(uv run landed --json scout ingest:*)",
