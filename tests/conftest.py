@@ -17,7 +17,13 @@ from landed_agent.logging_setup import clear_registered_secrets
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _ENV_NAME = re.compile(r"^\s*#?\s*([A-Z][A-Z0-9_]*)\s*=", re.MULTILINE)
 # Variables that change behaviour but are not in .env.example.
-_EXTRA_ENV = ("LANDED_ASCII", "LANDED_THEME", "COLORFGBG")
+_EXTRA_ENV = (
+    "LANDED_ASCII",
+    "LANDED_THEME",
+    "COLORFGBG",
+    "LANDED_HEADLESS",
+    "LANDED_ALLOW_MASTER_EDIT",
+)
 
 
 def _example_env_names() -> list[str]:
