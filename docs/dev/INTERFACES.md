@@ -624,6 +624,87 @@ Dry-run never writes notes and never marks jobs as seen.
 `landed scout run [--dry-run] [--limit N] [--fixture PATH] [--backend auto|openai|claude]` ·
 `landed scout score <raw.json> [--backend] [--out]` · `landed scout ingest --packet P --scores S`.
 
+### Stage 4 — scout: as built (deviations from the contract above)
+Everything above holds; these are additions (all keyword-only with defaults, so the contract calls
+still work) and behaviour choices the contract left open:
+- **Extra fields.** `RawJob.job_level` (jobspy's LinkedIn seniority, used by the level filter) and
+  `RawJob.key` (= `url_hash(url)`, the packet / scores key). `SearchPrefs.proxies: list[str] = []`
+  (passed to jobspy). `Rejected.rule` (`company|keyword|level|remote|salary|seen|batch`, so the UI
+  can group reasons). `ScrapeResult.warnings` (jobspy warnings), `failed_searches` /
+  `skipped_searches` (`{site: n}`); `errors[site]` is the last error message only (the counts are
+  separate; site failures are INFO logs, never console warnings). `ScoredJob.job_id` / `note_path`
+  (set by ingest, used by the Top-5 cards). `ScoutReport` adds `backend, vault, queries, new,
+  unscored, notes, companies, companies_created, skipped, rejected, candidates, already_seen,
+  scoring_error, warnings, model, scores_path, raw_path`; `by_tier` always has all four keys.
+- **Report paths** (`notes`, `companies*`, `packet_path`, `scores_path`, `raw_path`, card `note`)
+  are vault-relative POSIX (`02_Jobs/….md`, `.landed/scout/…`), absolute only outside the vault;
+  `vault` is the absolute root. The CLI accepts `--packet` / `--scores` / `RAW` as given or
+  vault-relative. The funnel fields are `int | None`: `ingest` reports `null` (it never saw the
+  scrape), `score` only `fetched` / `new`.
+- **Salary text** (`format_salary`, `RawJob.salary` cards): whole k rounded half-up, `$185k–$240k`,
+  `$150k 起`, `最高 $200k`; `≈` prefix when converted from a non-yearly interval; other currencies
+  `CAD 120k–150k`.
+- **Scoring additions.** `visa_signal(job) -> str` (one-line visa note for company notes).
+  Sponsorship refusals are matched on statements only (questions such as "Will you require
+  sponsorship?" are ignored), with wider phrasing ("will not be able to sponsor", "not sponsoring",
+  "without the need for … sponsorship", "not eligible for … sponsorship"). `make_scored` fallback:
+  a sponsorship seeker with visa score 1 is Skip with a `hard_stop`.
+  `parse_claude_scores(data, *, retry_command=None)` (Chinese problems; the fix names the command).
+  When the follow-up call for left-out jobs fails, the paid first answers are yielded, then the
+  error is raised.
+- **Packet.** No `ingest_command` (`/scout` takes command and paths from the CLI JSON; public
+  `scout.ingest_command(packet)` builds it). Adds `raw_path` (absolute) and `input_digest`
+  (sha256 of the sorted keys, 16 hex); `scores_path` is absolute. JDs are cut at 6,000 characters
+  (`…（截断）`); ingest restores the full JD from `raw_path` (warning when it is gone).
+- **`scout score --out`**: must end in `.json`; inside the vault only under `.landed/`; created
+  exclusively (an existing file is refused unless it is this tool's packet with the same
+  `input_digest`), the sibling `<stem>_scores.json` (`x_packet.json` → `x_scores.json`) under the
+  same rules. `VaultError` otherwise.
+- **Notes.** `diagnosis_markdown(item, *, weights=None)`: `> [!summary] 匹配分 N · 评级 T（label）`
+  callout, `**技能 x/5**` sub-scores, weights once. `ingest_scored(..., weights=None)`.
+  `vault_io.ensure_company_note(..., overview="", job_id=None)` seeds 概览 (first seen, source, role
+  link, visa signal) and "暂无，运行 `/prep <job_id>` 补充。" only when it creates the note.
+  `apply_filters` rejects a company name that `clean_company_name` empties (rule `company`).
+- **Extra parameters.** `scrape(..., retries=1, max_site_failures=2, sleep, clock, on_progress)`:
+  the retry, backoff and circuit breaker are injectable so tests never sleep. `normalize_row(row, *,
+  source=None)`. `dedupe(jobs, store: SeenStore | None)` (a dry run without a database passes None).
+  `build_claude_packet(..., created=None)`. `run_scout(..., sleep, clock, on_progress,
+  min_interval_s)`. `iter_score_with_openai` (generator behind `score_with_openai`) yields each
+  batch, so an error half-way keeps the batches already done.
+- **`queries`** = searches run. Retries and searches skipped by the circuit breaker are excluded.
+- **Dedupe fingerprint** = company + title, without location. The same posting appears with
+  different location spellings on different boards ("Seattle, WA" / "Seattle, Washington, United
+  States"). `DedupStore.is_seen` is called the same way.
+- **`compute_match` rounds half-up** (`round()` is banker's rounding: 22.5 would become 22).
+- **`min_salary_usd`** rejects a job only when its annualised maximum is known, in USD, and below
+  the floor. Otherwise the salary score handles it.
+- **Dry run** also never calls an LLM, never writes a packet and never creates the database.
+- **OpenAI stops half-way** (budget, API error): `run` still exits 0. Jobs scored so far are
+  ingested, the rest go into a packet, and `scoring_error` says why. `/scout` finishes them with the
+  Claude backend.
+- **`scout ingest --scores` is optional.** It defaults to the packet's `scores_path`, but only
+  when that path is inside `vault/.landed/`. `scout score` always writes a packet (plus the scores
+  file with OpenAI), so both backends end with `scout ingest`. `scout run` also writes
+  `vault/.landed/scout/<date>_raw.json` (input for `scout score`).
+- **Ingest** skips jobs already seen (re-ingesting is a no-op). A job whose note fails is not
+  marked seen, so the next run retries it. After new notes the Excel tracker is re-exported (best
+  effort, a warning on failure).
+- **Every site failing** raises `ExternalServiceError` (exit 1). Partial failures go in `errors`.
+- **`Remote` location** → jobspy `is_remote=True`, `location=None` (LinkedIn ignores `is_remote`;
+  jobspy warns).
+- **JD neutralised before quoting:** public `vault_io.neutralize_markdown(text)`, called by
+  `vault_io._quote_jd`, so every JD (`/scout` and `vault new-job --jd-file`) is covered: HTML
+  comments / tags removed; images (inline, `![x][r]`, `![x]`, embeds) keep only alt text;
+  non-http(s) links and reference definitions lose their target; other URI schemes
+  (`obsidian://`, `file://`, `javascript:`) are defanged; every backtick and every run of 3+ `~`
+  is escaped anywhere in a line (no code spans / fences / Dataview `= …`, `$= …`); `[[`, `::` and
+  Templater `<%` are escaped. `scout.clean_jd` only trims. Postings that look like prompt
+  injection get a warning callout in 匹配度诊断.
+- **UI (shared).** `ui.tier_text` renders `[A]` (not the ` A ` badge) under `NO_COLOR`,
+  `LANDED_THEME=none`, ASCII or a non-TTY stdout. `cli_vault._LIST_DROP_ORDER` drops `job_id`
+  first, then 评级, 匹配分.
+- No new error classes, no DB migration (seen marks use the v2 `jobs_seen` table).
+
 ## 6. Stage 5 — `/sync-gmail` (read-only)
 
 ### `gmail_client.py`
