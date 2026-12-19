@@ -152,7 +152,7 @@ ink 0 `#FFFFFF` · 50 `#F7F8FA` · 100 `#EEF1F5` · 200 `#DDE2E9` · 300 `#C3CAD
 font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0; font-kerning: normal;
 ```
 
-两套字体都是 SIL OFL 1.1，TTF 放在 `templates/resume/fonts/`，附 `OFL.txt` 并写入 `NOTICE`。只有简历里出现中日韩字符时，才在字体栈末尾追加 `"PingFang SC", "Noto Sans CJK SC"`。
+两套字体都是 SIL OFL 1.1，WOFF2 放在 `templates/resume/fonts/`（TTF 全套约 1.7 MB，WOFF2 只有 456 KB；两个渲染器都能读），附 `OFL.txt` 并写入 `NOTICE`。只有简历里出现中日韩字符时，才在字体栈末尾追加 `"PingFang SC", "Noto Sans CJK SC"`。
 
 ---
 
@@ -213,7 +213,7 @@ KPI 卡片内边距 `12px 16px`、间距 `12px`；callout 之间 1 个空行；�
 
 1. 每个标题最多一个 emoji，放在开头，后面跟一个空格：`## 🧠 面试准备`。callout 标题不加 emoji（callout 自带图标）。
 2. 正文不放装饰性 emoji。emoji 只做状态 / tier / level 的标记，后面必须紧跟文字标签，绝不单独出现。
-3. 各界面：**简历零 emoji、零图标**；**Excel 零 emoji**（状态列是机器值）；**终端用字形不用 emoji**（emoji 宽度不稳定，会让表格错位）；**通知**只在标题开头放一个 emoji；commit message、代码标识符、JSON 里都不放 emoji；文件名里只有 DESIGN.md 规定的两个总控台文件带 emoji。
+3. 各界面：**简历零 emoji、零图标**；**Excel 零 emoji**（状态列是机器值）；**终端用字形不用 emoji**（emoji 宽度不稳定，会让表格错位）；**通知**只在标题开头放一个 emoji；commit message、代码标识符、JSON 里都不放 emoji；文件名里只有 `00_Dashboard/` 下的三个入口文件带 emoji：DESIGN.md 规定的两个总控台文件，加上新手引导 `👋 从这里开始.md`（让它在侧边栏排在最前）。
 4. 带 VS16 的 emoji（✂️ ☀️ ⚠️ ℹ️ ⏭️）在源码里必须带上 `U+FE0F`，才能稳定显示成彩色 emoji。
 5. 终端字形的 ASCII 兜底（stdout 编码不是 UTF-8 时用；`#`、`!`、`i`、`[A]` 本身就是 ASCII，保持不变）：`○`=`o`、`✎`=`~`、`→`=`>`、`☎`=`@`、`◉`=`*`、`★`=`$`、`×`=`-`、`…`=`.`、`✓`=`+`、`✗`=`x`。
 

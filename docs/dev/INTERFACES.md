@@ -125,9 +125,11 @@ MIGRATIONS: list[str]   # v1 = llm_usage(id, ts, day, model, purpose, prompt_tok
 class LLMResult(BaseModel, Generic[T]): data: T; model: str; prompt_tokens: int; completion_tokens: int; cost_usd: float
 class UsageLedger:  # SQLite-backed (db.py)
     def __init__(self, db_path: Path) -> None
-    def record(self, *, model, purpose, prompt_tokens, completion_tokens, cost_usd, ok=True) -> None
-    def spent_on(self, day: date) -> float
-    def summary(self, day: date) -> dict[str, Any]   # per purpose / model totals
+    def record(self, *, model, purpose, prompt_tokens, completion_tokens, cost_usd, ok=True, day=None) -> None
+    def reserve(self, *, model, purpose, estimate_usd, budget_usd) -> int   # BEGIN IMMEDIATE; pending row ok=-1
+    def settle(self, row_id, *, prompt_tokens, completion_tokens, cost_usd, ok) -> None
+    def spent_on(self, day: date) -> float          # includes pending reservations
+    def summary(self, day: date) -> dict[str, Any]   # per purpose / model totals + pending_calls
 PRICES_PER_1M: dict[str, tuple[float, float]]   # model prefix → (input, output) USD; unknown → conservative default
 def estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float
 class LLMClient:
@@ -138,8 +140,13 @@ class LLMClient:
     def embed(self, texts: list[str], *, purpose: str, model: str | None = None) -> list[list[float]]
 ```
 - No key → `LLMUnavailableError` (callers fall back to the Claude backend).
-- Before each call: `spent_today + estimated_upper_bound > budget` → `BudgetExceededError` (no call made).
-- After each call: record actual usage (also on failure with `ok=False`, tokens 0).
+- Before each attempt (retries included) the ledger reserves the worst-case estimate inside
+  `BEGIN IMMEDIATE` (pending row, `ok=-1`); if today's spend + the estimate exceeds the budget →
+  `BudgetExceededError` and the attempt is not sent. Safe across threads and processes.
+- Estimate = ASCII chars / 3 + 1 token per non-ASCII char + the JSON schema size, × output cap.
+- Each attempt is then settled: success books the actual cost (`ok=1`); any failure books the
+  estimate (`ok=0`) — except a 4xx `APIStatusError`, which is not billed ($0). Usage is booked before
+  the response is validated; validation failures raise `ExternalServiceError`.
 CLI: `landed llm usage [--day YYYY-MM-DD]`, `landed llm budget`.
 
 ### `cli.py`
@@ -157,7 +164,7 @@ General: files whose name starts with `_` (e.g. `_Job_Template.md`) are template
 every tool (list, export, validate, dashboard queries exclude them with `WHERE !startswith(file.name, "_")`).
 
 ### 2.1 Job note `02_Jobs/<YYYY-MM-DD>_<Company>_<Role>.md`
-File name parts: characters `\/:*?"<>|#^[]` removed, whitespace → `-`, each part ≤ 60 chars.
+File name parts: characters `\/:*?"<>|#^[],` removed, whitespace → `-`, each part ≤ 60 chars.
 `job_id` = `<company-slug>-<role-slug ≤ 40>-<YYYYMMDD>` (lower-case ASCII, `-` separated); a `-2`, `-3`
 suffix keeps it unique.
 
@@ -310,6 +317,8 @@ scoring:
 ```
 
 ### 2.6 `01_Profile_Base/STAR_Stories/STAR_<topic>.md`
+Loaders read only notes with `type: star`; `STAR_Template.md` (name fixed by the ROADMAP) has
+`type: template` and is skipped.
 ```yaml
 ---
 type: star
