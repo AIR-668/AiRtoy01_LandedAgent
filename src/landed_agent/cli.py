@@ -20,7 +20,7 @@ import typer
 from typer._click import Context as ClickContext  # typer>=0.29 vendors Click as typer._click
 from typer.core import TyperGroup
 
-from landed_agent import __version__
+from landed_agent import __version__, cli_vault
 from landed_agent.config import config_app
 from landed_agent.errors import LandedError
 from landed_agent.llm import llm_app
@@ -179,3 +179,4 @@ def main(
 # ── Sub-command registration: one line per module ────────────────────────────────────────────
 app.add_typer(config_app, name="config")
 app.add_typer(llm_app, name="llm")
+app.add_typer(cli_vault.app, name="vault")
