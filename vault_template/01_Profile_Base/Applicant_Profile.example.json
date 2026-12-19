@@ -1,0 +1,27 @@
+{
+  "first_name": "Avery",
+  "last_name": "Lin",
+  "preferred_name": "Avery",
+  "email": "avery.lin@example.com",
+  "phone": "+1 (555) 010-0142",
+  "location": {"city": "Seattle", "state": "WA", "country": "United States", "postal_code": "98101"},
+  "links": {
+    "linkedin": "https://www.linkedin.com/in/avery-lin-demo",
+    "github": "https://github.com/avery-lin-demo",
+    "portfolio": ""
+  },
+  "work_authorization": {"authorized_us": true, "requires_sponsorship": true, "visa_status": "H-1B (requires transfer sponsorship)"},
+  "education": [
+    {"school": "Lakeside Institute of Technology", "degree": "M.S.", "field": "Computer Science", "graduation": "2019-06"},
+    {"school": "Eastvale University", "degree": "B.S.", "field": "Computer Science", "graduation": "2017-06"}
+  ],
+  "employment": {"current_company": "Northwind Payments", "current_title": "Senior Software Engineer", "years_experience": 6},
+  "preferences": {"willing_to_relocate": true, "earliest_start": "2027-02-01", "salary_expectation": "$190,000"},
+  "eeo": {
+    "gender": "Decline to self-identify",
+    "race": "Decline to self-identify",
+    "veteran": "I am not a protected veteran",
+    "disability": "I do not wish to answer"
+  },
+  "screening_answers": {"how_did_you_hear": "Company careers page"}
+}
