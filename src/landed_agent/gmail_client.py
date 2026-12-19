@@ -3,7 +3,9 @@
 Iron rule 3 lives here: the only OAuth scope ever requested is ``gmail.readonly`` and the only
 API calls made are ``users().messages().list`` and ``users().messages().get`` with
 ``format="metadata"`` and an explicit ``metadataHeaders`` list, so message bodies are never
-downloaded. Nothing in this package sends, deletes, labels, archives or marks mail.
+downloaded, plus ``users().getProfile`` (the mailbox address, shown masked so the user can check
+which account was authorised). Nothing in this package sends, deletes, labels, archives or marks
+mail.
 
 * **OAuth.** :func:`authorize` runs Google's Desktop ("installed app") flow on a random local port
   and writes ``token.json`` atomically with mode 600. :func:`load_credentials` refuses tokens that
@@ -80,6 +82,7 @@ __all__ = [
     "get_reader",
     "load_credentials",
     "load_messages",
+    "mask_email",
     "parse_message",
     "secure_token_file",
     "write_token",
@@ -163,6 +166,23 @@ _GMAIL_TITLE = "无法读取 Gmail"
 
 
 # ── messages ────────────────────────────────────────────────────────────────────────────────
+
+
+def mask_email(address: str) -> str:
+    """``chloe.lee@example.com`` → ``ch…ee@example.com``: enough to tell accounts apart.
+
+    Anything that is not ``local@domain`` becomes ``…``.
+    """
+    local, sep, domain = single_line(address).strip().partition("@")
+    if not sep or not local or not domain:
+        return "…"
+    if len(local) <= 2:
+        shown = f"{local[0]}…"
+    elif len(local) <= 4:
+        shown = f"{local[0]}…{local[-1]}"
+    else:
+        shown = f"{local[:2]}…{local[-2:]}"
+    return f"{shown}@{domain.lower()}"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -891,8 +911,8 @@ def _bind(method: Callable[..., Any], kwargs: Mapping[str, Any]) -> Callable[[],
 class GmailReader:
     """Read-only access to one mailbox through an injected ``googleapiclient`` Gmail service.
 
-    Only ``service.users().messages().list(...)`` and ``.get(..., format="metadata",
-    metadataHeaders=[...])`` are ever called.
+    Only ``service.users().messages().list(...)``, ``.get(..., format="metadata",
+    metadataHeaders=[...])`` and ``service.users().getProfile(userId="me")`` are ever called.
 
     Args:
         service: ``googleapiclient.discovery.build("gmail", "v1", credentials=...)`` or a fake.
@@ -1011,6 +1031,14 @@ class GmailReader:
                 title=_GMAIL_TITLE,
                 details={"message_id": message_id},
             ) from exc
+
+    def account_email(self) -> str:
+        """The authorised mailbox's address (``users.getProfile``; allowed by gmail.readonly).
+
+        Callers show it through :func:`mask_email` and never log it.
+        """
+        profile = self._execute(lambda: self._service.users().getProfile(userId="me"), "getProfile")
+        return str((profile or {}).get("emailAddress") or "").strip()
 
     def search(self, query: str, *, max_results: int = MAX_PER_QUERY) -> list[EmailMessage]:
         """Messages matching ``query`` (Gmail search syntax), metadata only."""

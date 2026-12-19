@@ -105,6 +105,11 @@ class FakeUsers(_Strict):
     def messages(self) -> FakeMessages:
         return FakeMessages(self._service)
 
+    def getProfile(self, **kwargs: Any) -> FakeRequest:  # noqa: N802 - Google's method name
+        assert kwargs == {"userId": "me"}, kwargs
+        self._service.calls.append(("profile", kwargs))
+        return FakeRequest(lambda: self._service.answer("profile", kwargs))
+
 
 class FakeService(_Strict):
     """Serves ``api_messages.json``; ``failures[kind]`` are raised first, in order."""
@@ -122,6 +127,8 @@ class FakeService(_Strict):
         queue = self.failures.get(kind) or []
         if queue:
             raise queue.pop(0)
+        if kind == "profile":
+            return {"emailAddress": "chloe.lee@example.com", "messagesTotal": 3}
         if kind == "list":
             token = kwargs.get("pageToken")
             index = 0 if token is None else int(token.rsplit("-", 1)[1]) - 1
@@ -204,6 +211,38 @@ def test_sources_never_mention_a_write_scope_or_method() -> None:
         assert not found, (name, found)
     for method in ("send", "delete", "modify", "trash", "insert", "batch_modify"):
         assert not hasattr(GmailReader, method)
+
+
+@pytest.mark.parametrize(
+    ("address", "masked"),
+    [
+        ("chloe.lee@example.com", "ch…ee@example.com"),
+        ("Chloe@Example.COM", "Ch…oe@example.com"),
+        ("abcd@example.com", "a…d@example.com"),
+        ("ab@example.com", "a…@example.com"),
+        ("x@example.com", "x…@example.com"),
+        ("not-an-address", "…"),
+        ("@example.com", "…"),
+        ("", "…"),
+    ],
+)
+def test_mask_email(address: str, masked: str) -> None:
+    assert gmail_client.mask_email(address) == masked
+
+
+def test_account_email_reads_the_profile_only() -> None:
+    service = FakeService()
+    gmail, _ = reader(service)
+    assert gmail.account_email() == "chloe.lee@example.com"
+    assert service.calls == [("profile", {"userId": "me"})]
+
+
+def test_account_email_retries_and_wraps_errors() -> None:
+    service = FakeService(profile=[http_error(503), http_error(401, message="bad")])
+    gmail, sleeps = reader(service, max_retries=2)
+    with pytest.raises(LandedError):
+        gmail.account_email()
+    assert len(sleeps) == 1
 
 
 def test_fake_service_refuses_write_methods() -> None:

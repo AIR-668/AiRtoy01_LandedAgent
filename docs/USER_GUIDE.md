@@ -78,8 +78,10 @@ uv run landed setup gmail
 3. 看到「Google 尚未验证此应用」时，点「继续」：这是你自己创建、处于测试状态的应用，所以会有这个提示。
    有的界面没有「继续」，要先点「高级」，再点「转至 Landed Agent（不安全）」（这里显示的是你在第 3 步填的应用名称）。
 4. 确认页面只申请一项**只读**权限（英文界面为 *View your email messages and settings*，即「查看您的电子邮件和设置」）→「继续」。
-5. 浏览器显示「授权完成」后回到终端，终端会显示「Gmail 只读授权完成」和 `token.json` 的位置
-   （默认在 Landed Agent 文件夹，可用 `GMAIL_TOKEN_PATH` 修改）。
+5. 浏览器显示「授权完成」后回到终端，终端会显示「Gmail 只读授权完成」、`token.json` 的位置
+   （默认在 Landed Agent 文件夹，可用 `GMAIL_TOKEN_PATH` 修改），以及打码后的**授权账号**
+   （例如 `ch…ee@example.com`）。确认它是你自己的求职邮箱；选错账号时运行
+   `uv run landed setup gmail --force` 重新授权。
 
 ### 6. 检查并试运行
 
@@ -98,6 +100,17 @@ Gmail 授权状态
   ✓  权限范围      gmail.readonly（只读）
      同步          回溯 14 天
 ✓ 已授权（只读），可以同步 Gmail
+```
+
+想再确认授权的是哪个邮箱时加 `--check-account`。它会联网读取一次邮箱地址（只读，Gmail 的
+`getProfile`），打码显示，不写入任何文件：
+
+```bash
+uv run landed gmail status --check-account
+```
+
+```text
+  ✓  账号          ch…ee@example.com
 ```
 
 然后试运行一次（试运行不会修改任何笔记、不写晨报、不调用模型）：
