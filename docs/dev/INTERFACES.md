@@ -347,7 +347,7 @@ tags: [fintech]
 ```
 Body sections: `## 概览`, `## 在招岗位` (Dataview query), `## 面试情报`, `## 价值观与 STAR 映射`.
 
-### 2.8 Interview prep `04_Interviews/<YYYY-MM-DD>_<Company>_<Stage>_Prep.md` (date = interview / OA deadline when known, else the generation date) and briefing
+### 2.8 Interview prep `04_Interviews/<YYYY-MM-DD>_<Company>_<Stage>_Prep.md` (date = interview / OA deadline when known; `undated_<Company>_<Stage>_Prep.md` until a date is known, then renamed) and briefing
 `05_Daily_Briefings/<YYYY-MM-DD>_Briefing.md` — frontmatter `type: interview_prep` (company, job_id,
 stage, interview_date, generated, sources) / `type: briefing` (date). Detailed layout in Stage 6/8.
 
@@ -791,6 +791,187 @@ listed in `new_interviews` so `/sync-gmail` can run `/prep`.
   interview_date=None, search=None, fetcher=None, embed=None, today=None) -> PrepReport`.
 - CLI: `landed intel search <company> [--role --stage --fixture]` · `landed intel fetch <url…> | --from results.json`
   · `landed prep run <ref> [--stage --date]` · `landed prep build <ref> --summary summary.json` · `landed prep star [--company]`.
+
+### Stage 6 — prep: as built (deviations from the contract above)
+Everything above holds; these are additions (keyword-only with defaults) and choices the contract
+left open:
+- **search_client.** `SearchResult.queries` (queries that found the URL), `key` (normalised URL)
+  and `suspicious` (title / snippet reads like prompt injection; can only be set, never cleared).
+  `safe_http_url(value)` / `ascii_host(host)`: only http(s) URLs whose host is plain ASCII after
+  NFKC + IDNA validate, and the URL is rebuilt with that host (no user info), so link text and
+  target always agree. `looks_like_injection(text)` lives here (NFKC, zero-width characters
+  stripped; English / French / Chinese instruction patterns, text addressed to an AI, `landed` /
+  `--out` commands, `corroborated:` / `suspicious:` overrides and "set / clear / unset the
+  suspicious flag", "not suspicious", `SYSTEM PROMPT —` / "a system prompt for yourself", e-mail
+  exfiltration; "set suspicious flags on fraudulent transactions" and "write a system prompt for
+  a support bot" stay unflagged). `results_from_bytes(raw, path)` parses already-read bytes.
+  `search_all(…, days=None, errors=None, sleep, clock)` collects per-query failures in `errors`
+  and raises only when every query fails. Provider errors are scrubbed (registered keys, bearer /
+  api-key values, UUIDs → `<secret>`); both keys are registered with the log redaction filter.
+  Extra helpers: `canonical_url`, `site_of` (registrable domain, an IP address is its own site;
+  the independence unit for 多源印证), `host_of`, `parse_date`, `normalize_stage`,
+  `load_results(path)`, `results_from_bytes(raw, path)`. `FixtureSearch.company` is the recorded file's top-level `company` (None
+  without one). Missing keys → `MissingCredentialError` whose fix is
+  `no_key_fix(job_id=None, stage=None, interview_date=None)`: `/prep` for the job (WebSearch) and
+  the key file (`.env`, or the file `LANDED_ENV_FILE` points at; never paste a key into a chat).
+  `get_search_client(settings, *, job_id=None, stage=None, interview_date=None)` passes the real
+  values (`run_prep` does); `prep_fix(job_id, stage, interview_date)` →
+  `/prep <job_id> --stage OA --date 2026-12-24` (plain `/prep` without a job) is the helper for any
+  user-facing text such as the morning brief. User-facing text (fix / why / next steps) never names
+  `tests/fixtures` or a placeholder such as `<job_id>` (a test scans the Stage 6 modules); the
+  recorded fixtures (`tests/fixtures/intel/search_results.json` + `pages/`,
+  `tests/fixtures/intel/tailspin_summary.json` for the example doc) are developer-only and
+  documented here and in `--help`.
+- **scraper_intel.** The fetcher is a batch callable `Fetcher = (urls) -> list[FetchedPage]`
+  (`Crawl4AIFetcher(javascript=False, resolver=None)`: JS off, HTTPS errors not ignored, raw text
+  capped at 2 M characters, `redirected_url` → `final_url`; it installs `request_guard(resolver)`
+  as crawl4ai's `on_page_context_created` hook, which routes `**/*` on the browser context and
+  aborts every sub-request (scripts, images, XHR, frames) whose origin fails `check_url`, and
+  refuses a crawler without `crawler_strategy.set_hook` (`ConfigError` `unsupported_crawler`);
+  `FixtureFetcher(dir)` with `index.json`). `IntelDoc`
+  adds `requested_url, status_code, chars, suspicious, cache_path, final_url`;
+  `fetch_markdown(…, max_chars, refresh, resolver=None)`. `check_url(url, *, resolver=None)`
+  refuses non-http(s), credentials, localhost / local suffixes / dot-less names, wildcard-DNS
+  services (`*.nip.io`, `localtest.me`…), IPv4 in any numeric form and IPv6 (incl. mapped, 6to4,
+  Teredo, NAT64) that is not global; with a `resolver` (`Resolver = (host) -> addresses`; the live
+  fetcher uses `system_resolver`, an injected fetcher none) every resolved address must be public,
+  and a redirect target is re-checked **after** the fact: the hops of a redirect chain and
+  crawl4ai's robots.txt GET (`check_robots_txt=True`, its own aiohttp client, which follows
+  redirects) never pass `request_guard`, so a blind GET to a local host can still leave; only its
+  content is dropped (see LIBRARY_APIS §3). Cache key = sha256(normalised URL)[:16]; failures are never
+  cached. **Two cache roots** (`intel_cache_dir(state_dir, *, offline=False)`, `OFFLINE_DIR`):
+  live fetches use `vault/.landed/intel/`, recorded pages (`--fixture-dir`, `prep run --fixture`)
+  `vault/.landed/intel/offline/`; a live fetch never reads the offline root, so a recorded page is
+  never served as a live fetch. Each entry's `.json` names its root (`"root": "live" | "offline"`);
+  an entry read from another root, or one written before the split (no `root`), is a miss (live:
+  refetched; `cached_doc`: None, so unverified). `cached_doc(cache_dir, url)` reads an entry regardless of age and recomputes
+  `suspicious` from the cached text and title. `clean_markdown` is linear-time (input pre-cut to
+  4× `max_chars`), strips dangerous tags (an unclosed one up to the next blank line), replaces
+  fenced blocks with `（代码块已省略）` and escapes `%%`.
+- **star_matcher.** `CompanyValue` adds `aliases` and `story_idea`; `resolve_framework(note,
+  framework)`; a company note's own `values: [...]` wins over `values_framework` (framework
+  `custom`). `match_stories(…, framework=, framework_source=)`; `StarMapping` adds `framework,
+  framework_source, stories, notes, covered, total`; `StoryMatch(story, title, score, reasons,
+  hint)`; gaps are `StarGap(value_key, value_name, suggestion)`. Display helpers
+  `FRAMEWORK_LABELS` / `framework_label`, `FRAMEWORK_SOURCE_LABELS`, `METHOD_LABELS`,
+  `strength_label(score)` (强 ≥ 0.6 · 中 ≥ 0.35 · 弱), `strength_text(score)` (`强 0.72`),
+  `STRENGTH_LEGEND`, `framework_origin(note, framework)`. Short
+  English keywords match whole words only. Embedding failures fall back to keywords with a note.
+- **prep_builder.** `QuestionItem` adds `quote`, `quote_source`; `SourceRef(url, title, snippet,
+  published, fetched, source, suspicious, verified, link)` (`url` canonical for matching, `link`
+  the URL as given minus tracking parameters (`utm_*`, `fbclid`, `gclid`, `mc_eid` … — whatever
+  `canonical_url` drops) for display; `verified` is never read from input, `suspicious` only turns on;
+  `counted` = neither suspicious nor unverified); `IntelSummary` adds `star_hints` (accepted and
+  **ignored**: nothing from it is rendered, one warning `STAR_HINTS_IGNORED`; STAR tips come only
+  from the stories' own text — iron rule 1) and `method`. `finalize_summary(summary, *, lookup=None, tz=None) -> (summary,
+  warnings)` runs before every write: unsourced items are dropped, duplicates merged, every source
+  looked up in the intel cache (`lookup`, default `cached_doc` on `vault/.landed/intel`: never
+  fetched → unverified; cached text reads like injection → suspicious; fetch date in `tz` and title
+  filled in), then `corroborated` recomputed (≥ 2 sites among counted sources). Items and quotes
+  with contact details or personal data (log-redaction patterns, local phone numbers, SSNs,
+  messenger IDs, spelled-out e-mails such as "jane dot doe at example dot com", "my name is",
+  "I'm Jane Doe") are dropped; with a `lookup`, a `quote` that is not (case and
+  spacing aside) on the cached, non-suspicious page of its `quote_source` is dropped. An item
+  reaches 优先准备, `top_questions` (JSON and the CLI top 3, the same picks) or the practice task
+  only when at least one of its sources was fetched by the CLI and is not flagged
+  (`counted`); items with only suspicious and/or never-fetched sources are listed but never lead.
+  `write_prep_report(…, failed=(), force=False, lookup=None, alerts=(), offline=False) -> PrepReport`
+  is the rich form of `write_prep` (`offline`: sources are verified against the offline cache root
+  only, never the live one, and the doc is marked, see Prep doc); it raises `SchemaValidationError` `company_mismatch` (exit 4) when the
+  summary names another company unless `force` (then the mismatch, like `alerts`, opens the
+  `[!summary]` as a `**注意**` line). `PrepReport` adds `stage_source, conclusions, unverified,
+  suspicious, backup_path, renamed_from, job_status, offline, alerts` (the mismatch lines pushed
+  past with `force`, also the first `warnings`; the CLI prints them first, as `!` lines next to the
+  backup notice), `date_label, date_detail` (time and length from the job's
+  timeline via `interview_detail(entries, day)`, e.g. `10:00 PT · 30 分钟`; an OA's length without a
+  time reads `限时 90 分钟`; plus `（以招聘邮件为准）`
+  when a process item of the stage gives another length) and `today_tasks` (full texts of the
+  open tasks due by today; after the date `面试已结束：在「我的笔记」记下题目和反馈` / `OA 已截止：…`);
+  `top_questions[]` carry `credibility` and `sources[]` as `{url, site, counted}`; `star` adds
+  `line, framework_label, framework_source, method_label`; `plan[]` carries `status` as a word
+  (`done` / `open` / `cancelled` / `in_progress`; the checkbox character stays internal) and no
+  `raw`. Date line (DESIGN_SYSTEM §7.6): `2026-12-22（还剩 3 天）10:00 PT · 30 分钟`; a detail
+  without a time of day follows a `·`: `2026-12-24（还剩 5 天）· 限时 90 分钟`
+  (`date_line`, `with_detail(dated, detail)`). `question_order(stage)` is the 高频题 order (OA
+  first in an OA doc), shared by the doc, the company-note block and the CLI's 题目分类.
+  `run_prep(…, max_results, max_fetch, days, min_interval_s, force=False, offline=False)` saves its
+  heuristic summary to `.landed/prep/<job_id>_heuristic_summary.json` and raises
+  `SchemaValidationError` `company_mismatch` (exit 4, checked first) when recorded results
+  (`FixtureSearch.company`) are for another company (with `force`: a 注意 line in the summary and
+  a warning; without `force` and with a curated doc in place, the fix adds that `--force` also
+  replaces that doc after a backup), then `ConfirmationRequired` `curated_prep_exists` (exit 5,
+  nothing searched; names the vault-relative doc path and `/prep <job_id>`) when the existing doc
+  came from a curated summary (`intel_method: summary`) unless `force`. With `offline` (the CLI's
+  `--fixture` / `--fixture-dir`) the pages are cached in the offline root and the doc is marked. The heuristic drops lines with contact details or personal
+  data, links, shell commands or requests for personal data, and capitalises the first letter.
+  Helpers `countdown_text(target, today, *, deadline)` (DESIGN_SYSTEM §3.4 wording) and
+  `conclusion_line(questions, process, corroborated)`; `STAGE_SOURCE_LABELS`.
+  **Prep doc.** File date = interview date (the job's `next_deadline` only when its status is the
+  prep stage), else the prefix `undated` (`undated_<Company>_<Stage>_Prep.md`); an existing doc for the job + stage (found via the job's `prep_doc`, then
+  the frontmatter) is reused, renamed when the date changes, and a name taken by another doc gets
+  `-2`. Frontmatter adds `cssclasses`, `tags` (merged with the user's), `sources`, `intel_method`
+  (`summary` | `heuristic`), `intel_offline: true` (only for a doc built from recorded pages; a
+  live rebuild drops it) and `landed_hash` (sha256[:16] of the generated part, ignoring blank
+  lines and ticks). An offline doc also says so where the user looks: the `[!summary]` 情报 line
+  ends `N 个来源（录制的离线示例数据）`, the `[!info] 来源` callout opens with `OFFLINE_SOURCES`
+  (「来源是录制的离线示例数据，不是联网抓取的网页。」) and the company-note block's 情报 line ends
+  `来源 N 个（录制的离线示例数据）`. The example `vault_template/04_Interviews/2026-12-24_Tailspin-
+  Payments_OA_Prep.md` (and the Tailspin company note's blocks) is this offline build of
+  `tests/fixtures/intel/tailspin_summary.json`; a test rebuilds it byte for byte. Plan lines are `- [ ] <Company> <Stage>：… %% task:<id> %% 📅 YYYY-MM-DD`
+  (ids `read, gaps, practice, design, stories, mock, check, interview`; ≤ 1 day left → read,
+  practice, stories, the intro mock (not for OA), check, interview; a past date → no new tasks and
+  a `past_date_note`; 今天要做 then asks for notes, and the CLI's next step is
+  `landed vault set-status <job_id> <状态>`, naming the statuses `state_machine.allowed_targets`
+  allows from `job_status`). The first screen is the H1, then `[!summary] 一页速览`
+  (`**注意**` lines for a company mismatch pushed past with `--force`, 岗位, date line, 今天要做,
+  优先准备, 情报, STAR, a pointer to the quality notes), then `[!note] 这份手册` (backup notes); intel checks sit in a collapsed `[!warning]- 情报质量提示` under 来源,
+  STAR notes in a collapsed `[!note]- STAR 提示`. Regenerating keeps `## 我的笔记` and everything
+  after it verbatim, the user's own H2 sections in place, task statuses (`[x]`, `[-]`, `[/]`…; by
+  task id, then text; unmatched ones carried as they were) and unknown frontmatter keys; when the stored hash does not match (generated text
+  edited, no hash, unreadable frontmatter, or a heuristic run replacing a curated doc) the old file
+  is first copied byte for byte to `.landed/prep/backup/<stem>.<YYYYMMDD-HHMMSS>.md`. Company notes
+  get marked blocks (intel link alias `面试 <date> · 更新于 <today>`, `OA 截止 …` or
+  `日期未定 · 更新于 …`) (`%% landed:prep-intel-<stage> start/end %%`, `%% landed:prep-star … %%`) via
+  `vault_io.set_section_block` / `replace_section_block` / `section_block_markers`; marker-like
+  lines inside block text are defused. `safe_inline` also strips U+061C/U+200B/U+200E/U+200F/U+2060/U+FEFF;
+  `schemas.clean_company_name` drops `` ` `` and `%` besides the filename-unsafe characters.
+- **CLI.** `intel search … [--max-results --days --out]` writes `results_path`
+  (`.landed/intel/search/<date>_<slug>.json`; recorded `--fixture` results
+  `<date>_<slug>_fixture.json`) and reports `results_file` (absolute) and
+  `suspicious`; `--out` must be a `.json` inside `vault/.landed/intel/search/`, and recorded results
+  never overwrite a file in the ledger (`ConfirmationRequired` `live_results_exist`, exit 5).
+  `intel fetch [<url>…] [--from] [--fixture-dir --limit --refresh --with-text]` (JSON `fetched`,
+  `vault`, `offline`, `cache_dir`, per-doc `cache_path` + absolute `cache_file`; recorded pages go
+  to `.landed/intel/offline/`); `--from` must be a `.json` inside `vault/.landed/`. Its next step
+  is `在 Claude Code 里运行 /prep <job_id>` for the active job of the results file's `company`, else
+  `/prep`.
+  **Trusted results (live fetch).** Without `--fixture-dir`, `--from` must be a results file that
+  `intel search` itself wrote with a live provider: each such write records
+  `(vault-relative path, sha256, provider, written_at)` in the SQLite table `intel_results`
+  (db.py migration v3; the sha256 is of the bytes `intel search` serialised and wrote, never a
+  re-read), and `fetch --from` re-hashes the file and parses those same bytes. A file
+  outside `.landed/intel/search/`, unknown to the ledger or changed since is `SchemaValidationError`
+  `untrusted_results` (exit 4, nothing fetched); hand-edited, `.landed/prep/` and fixture-written
+  results can never drive a live fetch. **Offline means offline:** `--fixture` without a recorded
+  `pages/` folder next to it is exit 2 `fixture_without_pages` (never the live crawler), and with
+  `--fixture-dir` an unknown URL is a failed page (`离线数据里没有这个网址`), never fetched live.
+  Headless (`LANDED_HEADLESS` truthy) refuses `--fixture` / `--fixture-dir` / `prep build
+  --offline` with exit 2 `fixture_in_headless` (the guard hook denies the fixture flags too).
+  **Recorded pages stay outside the vault:** `--fixture-dir`, or the `pages/` folder next to
+  `--fixture`, that resolves (symlinks too) inside the vault root is exit 2 `fixture_in_vault`,
+  since the agent can write the vault. `prep
+  run <ref> [--stage --date --fixture --fixture-dir --no-embed --max-results --max-fetch --days
+  --force]` (recorded data = `offline=True`); `prep build [<ref>] --summary S [--company --stage
+  --date --offline --no-embed --force]` (`--summary` inside `vault/.landed/`; `--offline` verifies
+  the sources against the recorded pages only and marks the doc); `prep star [--company --framework --no-embed]`. Paths are
+  tried against the current directory and the vault root, symlinks resolved. Usage errors are
+  `cli_prep.PrepUsageError` (exit 2, rendered 发生了什么 / 为什么 / 下一步, JSON `error.code`):
+  `path_not_allowed`, `not_json`, `invalid_stage`, `invalid_date`, `invalid_company`, `no_urls`,
+  `urls_with_from` (`intel fetch` takes `--from` or URLs, not both), `unknown_framework`,
+  `fixture_without_pages`, `fixture_in_headless`, `fixture_in_vault`; a
+  missing file inside the allowed folder is `file_not_found` (exit 4). `prep star` with an
+  existing `prep_doc` points to `/prep <job_id>` instead of `prep run`. Embeddings only with
+  `OPENAI_EMBEDDING_MODEL` + a key and never with fixtures.
 
 ## 8. Stage 7 — `/apply` (assist by default)
 

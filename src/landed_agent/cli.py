@@ -20,7 +20,7 @@ import typer
 from typer._click import Context as ClickContext  # typer>=0.29 vendors Click as typer._click
 from typer.core import TyperGroup
 
-from landed_agent import __version__, cli_gmail, cli_resume, cli_scout, cli_vault
+from landed_agent import __version__, cli_gmail, cli_prep, cli_resume, cli_scout, cli_vault
 from landed_agent.config import config_app
 from landed_agent.errors import LandedError
 from landed_agent.excel_exporter import export_app
@@ -186,3 +186,5 @@ app.add_typer(cli_resume.app, name="resume")
 app.add_typer(cli_scout.app, name="scout")
 app.add_typer(cli_gmail.setup_app, name="setup")
 app.add_typer(cli_gmail.gmail_app, name="gmail")
+app.add_typer(cli_prep.intel_app, name="intel")
+app.add_typer(cli_prep.prep_app, name="prep")
