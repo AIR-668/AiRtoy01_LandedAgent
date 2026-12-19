@@ -7,9 +7,9 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 3 — 简历引擎 + /tailor |
-| 当前分支 | `feature/resume-engine` / `feature/resume-templates` / `feature/tailor-command` |
-| 最新 tag | — |
+| 当前 Stage | Stage 4 — /scout 岗位雷达 |
+| 当前分支 | `feature/job-scraper` / `feature/job-scoring` / `feature/scout-command` |
+| 最新 tag | `v1.0.0-alpha.1`（本地） |
 | 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
 
 ## Stage 简报
@@ -19,7 +19,7 @@
 | 0 | ✅ 完成 | 2026-12-19 | 规范、7 个开发 subagent、guard hook、REFERENCES、DESIGN_SYSTEM、ADR 0001–0004、接口契约全部就绪；远程推送受限（403） |
 | 1 | ✅ 完成 | 2026-12-19 | 核心包（错误三段式、配置打码、设计令牌 UI、日志脱敏、SQLite 迁移、LLM 预算原子预留）、隐私门禁 + 加固 guard hook、CI（SHA 固定）、受限 headless 日跑、示例 vault；全新 clone 验收通过（453 测试），假 Key 提交被阻断 |
 | 2 | ✅ 完成 | 2026-12-19 | vault 读写（字节级往返、原子/独占写、时间线幂等、JD 引用归档、防正文注入）、状态机、SQLite 去重库（URL 规范化 + 指纹、无 URL 岗位不冲突）、Excel 追踪表（条件格式、数据条、漏斗图、防公式注入）；`landed vault …` / `landed export excel`；覆盖率 93–100% |
-| 3 | 🚧 进行中 | — | — |
+| 3 | ✅ 完成 | 2026-12-19 | Fact Bank（稳定 ID、数字/日期/专有名词）、确定性 fact_audit（44 种对抗式编造 100% 拦截）、两套简历模板（modern_clean / compact_pro，内嵌字体、离线渲染）、单页适配、ATS 前后对比、`landed resume …` 与 `/tailor` + 只读 `resume-auditor`；虚构候选人端到端：审计通过 → 1 页 PDF → 笔记/状态/Excel 全部更新（[预览](assets/tailor_demo_litware.png)） |
 
 ## 关键决策
 
@@ -35,6 +35,9 @@
 | 2026-12-19 | guard hook 额外拦截删除远程分支/`--mirror`/`--prune`、修改型 `gh api`、`--no-verify`、`git clean -x`、对 `vault/` 的 rm/find/mv | 铁律 7：不可逆操作先问用户；隐私门禁只在 git hook 里，不能被跳过 |
 | 2026-12-19 | LLM 预算在 SQLite `BEGIN IMMEDIATE` 内先预留最坏估算再调用，失败调用按估算记账 | 代码审查证明「先查后调」在并发下可超支 3.5×，且失败调用被记为 $0 |
 | 2026-12-19 | 每个分支在临时 git worktree 中提交与合并 | 主工作区同时有多个 subagent 在写不同 Stage 的文件，worktree 保证每个提交只含本分支内容 |
+| 2026-12-19 | Agent 不能修改 `Master_Resume.md`（guard hook 拦截文件工具 + Bash 写入的常见方式；CLI 拒绝写入 `01_Profile_Base/`） | 母版若可被改，编造的「事实」也能通过审计；`LANDED_ALLOW_MASTER_EDIT=1` 由用户自己启动时开启，headless 永不开启 |
+| 2026-12-19 | 已投递岗位重新生成简历需 `--replace`（退出码 5），旧 PDF 保留、新文件另存 `_v2` | 防止覆盖当时实际投出的版本 |
+| 2026-12-19 | 简历渲染离线：Chromium `offline` + 禁用 JS + 仅允许 `data:`；WeasyPrint 仅 `data:` | 模板与用户文本永远不会触发网络或读本地文件 |
 
 ## 需要我手动做
 
@@ -57,6 +60,8 @@
 | # | 问题 | 影响 | 降级方案 | Issue |
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | 无法推送到 GitHub（403） | 无 PR、无远程 CI、无分支保护、无 Release | 本地 `--no-ff` 合并 + `scripts/ci_local.sh` 作为合并门禁；`scripts/publish_to_github.sh` 事后补推 | 待推送后创建 |
+| 2 | fact_audit 的已知边界：母版里没有的小写普通词、与日常词同形的品牌名只给 warning；「计数名词」按词重叠判断；派生比例（如 4200→18000 写成「4×」）会被接受 | 极少数措辞需人工判断 | `/tailor` 把每条 warning 交给只读 `resume-auditor` 复审 | — |
+| 3 | guard hook 对 Bash 修改母版是「绊线」而非沙箱（glob、编码路径可绕过） | 恶意脚本理论上可改母版 | 文件工具完全禁止 + CLI 拒绝写 `01_Profile_Base/`；`/tailor` 只预批准 `Edit(./vault/.landed/tailored/**)` | — |
 
 ---
 
@@ -116,20 +121,20 @@
 ### Stage 3：简历引擎 + `/tailor`（双审防幻觉 + 单页 PDF）—— Milestone 1
 
 **分支**：`feature/resume-engine`、`feature/resume-templates`、`feature/tailor-command`
-- [ ] 定义 `Master_Resume.md` 结构化格式（每段经历/项目/技能有稳定 ID，如 `exp.acme.2023`），解析为 **Fact Bank**（`facts.json`：ID、原文、其中的数字/日期/专有名词）
-- [ ] `ui-ux-designer` 主导简历模板：至少两套 —— `modern_clean`（默认，单栏、ATS 最友好）和 `compact_pro`（信息密度更高）。要求：专业字体搭配与清晰字号层级、对齐网格、合理留白、黑白打印效果良好、真实文本（无图片文字、无表格布局）、标准章节名。产出渲染截图对比，在 PR 中附图
-- [ ] `resume_engine.py`：`render(tailored_json, template) -> pdf`（Jinja2 + WeasyPrint）、`check_pages(pdf)`（pypdf，返回页数与溢出量）、`extract_text(pdf)`（验证 ATS 文本层可读、章节顺序正确）、`ats_report(jd, before, after)`（关键词覆盖率 Before→After，Markdown 表）
-- [ ] `fact_audit.py`（确定性校验，不依赖 LLM）：每条 bullet 必须带 `source_fact_ids`；所有数字、日期、公司名、职位名必须能在对应事实中找到；不通过时逐条列出违规
-- [ ] 产品 subagent `.claude/agents/resume-auditor.md`（**无写权限**，只读 JD、Fact Bank、草稿，输出：编造、夸大、关键词遗漏、可读性问题）
-- [ ] `.claude/commands/tailor.md` 流程：
+- [x] 定义 `Master_Resume.md` 结构化格式（每段经历/项目/技能有稳定 ID，如 `exp.acme.2023`），解析为 **Fact Bank**（`facts.json`：ID、原文、其中的数字/日期/专有名词）
+- [x] `ui-ux-designer` 主导简历模板：至少两套 —— `modern_clean`（默认，单栏、ATS 最友好）和 `compact_pro`（信息密度更高）。要求：专业字体搭配与清晰字号层级、对齐网格、合理留白、黑白打印效果良好、真实文本（无图片文字、无表格布局）、标准章节名。产出渲染截图对比，在 PR 中附图
+- [x] `resume_engine.py`：`render(tailored_json, template) -> pdf`（Jinja2 + WeasyPrint）、`check_pages(pdf)`（pypdf，返回页数与溢出量）、`extract_text(pdf)`（验证 ATS 文本层可读、章节顺序正确）、`ats_report(jd, before, after)`（关键词覆盖率 Before→After，Markdown 表）
+- [x] `fact_audit.py`（确定性校验，不依赖 LLM）：每条 bullet 必须带 `source_fact_ids`；所有数字、日期、公司名、职位名必须能在对应事实中找到；不通过时逐条列出违规
+- [x] 产品 subagent `.claude/agents/resume-auditor.md`（**无写权限**，只读 JD、Fact Bank、草稿，输出：编造、夸大、关键词遗漏、可读性问题）
+- [x] `.claude/commands/tailor.md` 流程：
   1. 读 `02_Jobs/<job_id>.md` 的 JD，提取硬技能关键词
   2. 从 Fact Bank 选最相关事实并改写措辞（只能改写，不能新增事实）→ `tailored.json`
   3. `landed resume audit --json` → `resume-auditor` 复审 → 不通过则修改，最多 3 轮
   4. `landed resume build --json` → 页数 > 1 时按优先级删减低权重 bullet / 微调间距后重编，最多 3 轮
   5. ATS 对比报告写入岗位笔记「匹配度诊断」；PDF 存 `99_Attachments/Resumes/`；状态 → `Tailored`；导出 Excel
-- [ ] CLI：`landed resume facts | audit | build | ats | preview`（`preview` 生成 PNG 预览方便看效果）
-- [ ] 单测：bullet 里写一个母版没有的数字 → audit 必须失败；超长内容 → 返回溢出；PDF 文本层能取到所有章节标题
-- [ ] 用示例虚构候选人完整跑一次 `/tailor`，PDF 预览图附在 PR 描述里
+- [x] CLI：`landed resume facts | audit | build | ats | preview`（`preview` 生成 PNG 预览方便看效果）
+- [x] 单测：bullet 里写一个母版没有的数字 → audit 必须失败；超长内容 → 返回溢出；PDF 文本层能取到所有章节标题
+- [x] 用示例虚构候选人完整跑一次 `/tailor`，PDF 预览图附在 PR 描述里
 
 **验收**：假数据端到端跑通，单页 PDF、ATS 报告、笔记与 Excel 都更新；fact_audit 对编造内容 100% 拦截。
 
