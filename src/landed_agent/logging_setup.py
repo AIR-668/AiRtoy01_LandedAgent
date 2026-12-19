@@ -13,9 +13,16 @@ import sys
 from pathlib import Path
 from typing import TextIO
 
+from pydantic import SecretStr
 from rich.logging import RichHandler
 
-__all__ = ["RedactingFilter", "configure_logging", "redact"]
+__all__ = [
+    "RedactingFilter",
+    "clear_registered_secrets",
+    "configure_logging",
+    "redact",
+    "register_secrets",
+]
 
 EMAIL = "<email>"
 PHONE = "<phone>"
@@ -48,49 +55,100 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<![\w/])1//[A-Za-z0-9_-]{20,}"),
     # Tavily keys.
     re.compile(r"(?<![\w-])tvly-[A-Za-z0-9_-]{16,}"),
+    # Google OAuth client secrets (credentials.json, Stage 5).
+    re.compile(r"(?<![\w-])GOCSPX-[A-Za-z0-9_-]{20,}"),
 )
 
 _BEARER = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}")
 
 _EMAIL_RE = re.compile(r"(?<![\w.%+-])[\w.%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 
-_PHONE_RE = re.compile(
-    r"""
-    (?<![\w+])
-    (?:
-        \+\d{1,3}[\s.-]?(?:\(\d{1,4}\)|\d{1,4})(?:[\s.-]?\d{2,5}){1,4}   # international / E.164
-      | \(?\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}                               # NANP with separators
-    )
-    (?!\w)
-    """,
-    re.VERBOSE,
+# Phone numbers. Each pattern only proposes candidates; _phone_sub keeps those with 10–15
+# digits that are not IPv4 addresses. Lookarounds keep dates (2026-12-19), ISO timestamps,
+# versions, ports, hex digests, job IDs (…-20261210), token counts and $ amounts untouched.
+# Not glued to a word, version, amount or job ID, nor to "hh:" of a time ("tel:" is fine).
+_NOT_BEFORE = r"(?<![\w+.$-])(?<!\d:)"
+_NOT_AFTER = r"(?![\w:]|[.,-]\d)"  # not followed by more of a date / version / time
+# re.ASCII: \w means [A-Za-z0-9_], so numbers glued to CJK text (手机 + digits) still match.
+_PHONE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # International / E.164: "+", country code, then digit groups (optional separators)
+    re.compile(
+        r"(?<![\w+])\+\d{1,3}[\s.-]?(?:\(\d{1,4}\)|\d{1,4})(?:[\s.-]?\d{2,5}){1,4}(?![\w:])",
+        re.ASCII,
+    ),
+    # North America with separators: 3-3-4 digits, area code optionally in parentheses
+    re.compile(_NOT_BEFORE + r"\(?\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}" + _NOT_AFTER, re.ASCII),
+    # Chinese mobile: 1[3-9] + 9 digits, contiguous or grouped 3-4-4
+    re.compile(_NOT_BEFORE + r"1[3-9]\d(?:[\s.-]?\d{4}){2}" + _NOT_AFTER, re.ASCII),
+    # Generic: 3–6 groups of 2–5 digits split by space / dot / dash (European formats)
+    re.compile(_NOT_BEFORE + r"\d{2,5}(?:[\s.-]\d{2,5}){2,5}" + _NOT_AFTER, re.ASCII),
+    # Bare 10-digit North American number (area code starts 2–9, so epoch seconds don't match)
+    re.compile(_NOT_BEFORE + r"[2-9]\d{9}(?![\w:.,])", re.ASCII),
 )
+_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}", re.ASCII)
 
 _MIN_PHONE_DIGITS = 10
 _MAX_PHONE_DIGITS = 15
+_MIN_REGISTERED_LEN = 8
+_registered_secrets: set[str] = set()
 
 
 def _phone_sub(match: re.Match[str]) -> str:
-    digits = sum(ch.isdigit() for ch in match.group(0))
-    if _MIN_PHONE_DIGITS <= digits <= _MAX_PHONE_DIGITS:
+    candidate = match.group(0)
+    digits = sum(ch.isdigit() for ch in candidate)
+    if _MIN_PHONE_DIGITS <= digits <= _MAX_PHONE_DIGITS and not _IPV4.fullmatch(candidate):
         return PHONE
-    return match.group(0)
+    return candidate
+
+
+def register_secrets(*values: str | None) -> None:
+    """Redact these exact values everywhere from now on (configured keys, client secrets…).
+
+    Values shorter than 8 characters are ignored so ordinary words are never redacted.
+    """
+    for value in values:
+        if value and len(value.strip()) >= _MIN_REGISTERED_LEN:
+            _registered_secrets.add(value.strip())
+
+
+def clear_registered_secrets() -> None:
+    """Forget every value passed to :func:`register_secrets` (tests)."""
+    _registered_secrets.clear()
+
+
+def _register_settings_secrets() -> None:
+    """Register the value of every ``SecretStr`` setting; silently skip unloadable settings."""
+    try:
+        from landed_agent.config import get_settings  # noqa: PLC0415 - config imports ui → us
+
+        settings = get_settings()
+    except Exception:  # invalid .env: the command itself will report it
+        logging.getLogger(__name__).debug("Settings unavailable; no secret values registered.")
+        return
+    for name in type(settings).model_fields:
+        value = getattr(settings, name)
+        if isinstance(value, SecretStr):
+            register_secrets(value.get_secret_value())
 
 
 def redact(text: str) -> str:
     """Replace emails, phone numbers and keys/tokens in ``text`` with placeholders.
 
-    Emails become ``<email>``, phone numbers ``<phone>`` and every secret family (OpenAI, GitHub,
-    Slack, Telegram, Google, Tavily, ``Bearer`` tokens, Slack/Discord/Feishu webhook URLs)
-    becomes ``<secret>``.
+    Emails become ``<email>``, phone numbers ``<phone>``; registered secret values (see
+    :func:`register_secrets`) and every secret family (OpenAI, GitHub, Slack, Telegram, Google,
+    Tavily, ``Bearer`` tokens, Slack/Discord/Feishu webhook URLs) become ``<secret>``.
     """
     if not text:
         return text
+    for value in sorted(_registered_secrets, key=len, reverse=True):
+        text = text.replace(value, SECRET)
     for pattern in _SECRET_PATTERNS:
         text = pattern.sub(SECRET, text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} {SECRET}", text)
     text = _EMAIL_RE.sub(EMAIL, text)
-    return _PHONE_RE.sub(_phone_sub, text)
+    for pattern in _PHONE_PATTERNS:
+        text = pattern.sub(_phone_sub, text)
+    return text
 
 
 class RedactingFilter(logging.Filter):
@@ -155,8 +213,10 @@ def configure_logging(*, verbose: bool = False, log_file: Path | None = None) ->
             are created.
 
     Third-party HTTP/SDK loggers are capped at WARNING even in verbose mode so request bodies
-    (which may contain prompts) are never logged.
+    (which may contain prompts) are never logged. The value of every configured secret setting
+    is registered for redaction (skipped when the settings cannot be loaded).
     """
+    _register_settings_secrets()
     root = logging.getLogger()
     for handler in list(root.handlers):
         if getattr(handler, _MARKER, False):

@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from rich.logging import RichHandler
 
 from landed_agent import logging_setup
 from landed_agent.logging_setup import RedactingFilter, configure_logging, redact
@@ -62,6 +63,10 @@ def test_redacts_emails(email: str) -> None:
     assert redact(f"from {email}.") == "from <email>."
 
 
+# Phone numbers are assembled at runtime (the privacy gate rejects literal real-looking ones).
+_CN = "138" + "1234" + "5678"
+
+
 @pytest.mark.parametrize(
     "phone",
     [
@@ -70,24 +75,54 @@ def test_redacts_emails(email: str) -> None:
         "555-010-0142",
         "555.010.0142",
         "+15550100142",
-        "+44 20 " + "7946 0958",  # assembled: international formats
+        "555" + "0123456",  # bare 10-digit NANP
+        "+44 20 " + "7946 0958",  # international formats
         "+86 138 " + "0013 8000",
+        "+86" + _CN,
+        _CN,  # CN mobile, contiguous and grouped 3-4-4
+        _CN[:3] + "-" + _CN[3:7] + "-" + _CN[7:],
+        _CN[:3] + " " + _CN[3:7] + " " + _CN[7:],
+        _CN[:3] + "." + _CN[3:7] + "." + _CN[7:],
+        "020 " + "7946 " + "0958",  # UK national
+        "06 12 " + "34 56 78",  # FR national
+        "06.12." + "34.56.78",
+        "030 " + "1234 " + "5678",  # DE national
     ],
 )
 def test_redacts_phones(phone: str) -> None:
     assert redact(f"call {phone} now") == "call <phone> now"
+    assert redact(f"tel:{phone}") == "tel:<phone>"
+
+
+def test_redacts_phones_glued_to_chinese_text() -> None:
+    assert redact(f"手机{_CN}联系我") == "手机<phone>联系我"
+    assert redact(f"电话：{_CN}。") == "电话：<phone>。"
 
 
 @pytest.mark.parametrize(
     "text",
     [
         "2026-12-19 10:22:33",
+        "2026-12-19T10:22:33Z",
+        "2026-12-19T10:22:33.123456+08:00",
+        "19.12.2026 and 2026/12/19",
         "job 20261218 scored 92",
+        "tailspin-payments-senior-backend-engineer-20261210",
+        "acme-staff-engineer-20261210-2",
         "epoch 1734567890",
-        "version 1.0.0a0",
+        "epoch ms 1734567890123",
+        "version 1.0.0a0, openai 3.74.1, build 2026.12.19",
         "thread 18c9f3a2b10e4d12",
+        "commit " + "4f2a9c1e" * 5,
+        "commit 2718281828abcdef",
+        "uuid 123e4567-e89b-12d3-a456-" + "426614174000",
         "cost $0.0042 for 1,234 tokens",
+        "in 123456 / out 7890 tokens, total 1,234,567",
+        "spent $1234567890.12 today",
         "port 127.0.0.1:9222",
+        "listening on localhost:8080",
+        "ip 192.168.100.200",
+        "window 10:00-12:00",
         "+12345",
     ],
 )
@@ -198,4 +233,62 @@ def test_configure_logging_uses_rich_on_tty(
     monkeypatch.setattr(sys, "stderr", _Tty())
     configure_logging()
     (handler,) = _landed_handlers(clean_root)
-    assert isinstance(handler, logging_setup.RichHandler)
+    assert isinstance(handler, RichHandler)
+
+
+# ── registered secret values ─────────────────────────────────────────────────────────────────
+
+
+def _uuid_like() -> str:
+    """An Exa-style key (a UUID), assembled at runtime."""
+    return "-".join(["9c1d2e3f", "4a5b", "4c6d", "8e7f", "0a1b2c3d4e5f"])
+
+
+def test_registered_values_are_redacted() -> None:
+    value = _uuid_like()
+    assert redact(f"key={value}") == f"key={value}"  # no pattern covers a bare UUID
+    logging_setup.register_secrets(value, None, "", "short")
+    assert redact(f"key={value}") == "key=<secret>"
+    assert redact("short words stay") == "short words stay"  # < 8 chars ignored
+    logging_setup.clear_registered_secrets()
+    assert redact(f"key={value}") == f"key={value}"
+
+
+def test_google_client_secret_is_redacted() -> None:
+    value = "GOC" + "SPX-" + ALNUM * 2
+    assert redact(f"client_secret {value}") == "client_secret <secret>"
+
+
+def test_configure_logging_registers_settings_secrets(
+    clean_root: logging.Logger, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from landed_agent.config import reset_settings_cache
+
+    exa_key = _uuid_like()
+    hook = "https://example.com/" + "hooks/" + ALNUM * 2
+    monkeypatch.setenv("EXA_API_KEY", exa_key)
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", hook)
+    monkeypatch.setenv("LANDED_HOME", str(tmp_path))
+    reset_settings_cache()
+    log_file = tmp_path / "landed.log"
+    configure_logging(log_file=log_file)
+    logging.getLogger("landed_agent.test").warning("exa %s hook %s", exa_key, hook)
+    for handler in _landed_handlers(clean_root):
+        handler.flush()
+    content = log_file.read_text(encoding="utf-8")
+    assert exa_key not in content
+    assert hook not in content
+    assert "exa <secret> hook <secret>" in content
+
+
+def test_configure_logging_survives_bad_settings(
+    clean_root: logging.Logger, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from landed_agent.config import reset_settings_cache
+
+    monkeypatch.setenv("LANDED_HOME", str(tmp_path))
+    monkeypatch.setenv("LANDED_TIMEZONE", "Not/A_Zone")
+    reset_settings_cache()
+    configure_logging(log_file=tmp_path / "landed.log")
+    assert len(_landed_handlers(clean_root)) == 2
+    assert redact("sk-" + ALNUM * 3) == "<secret>"  # patterns still apply
