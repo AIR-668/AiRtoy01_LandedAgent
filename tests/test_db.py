@@ -204,3 +204,33 @@ def test_wal_switch_retries_while_locked(monkeypatch: pytest.MonkeyPatch) -> Non
 
     with pytest.raises(sqlite3.OperationalError, match="disk"):
         db._enable_wal(Broken())  # type: ignore[arg-type]
+
+
+def test_v3_adds_the_intel_results_ledger_to_an_existing_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "landed.db"
+    with monkeypatch.context() as patch:  # a database created before v3
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:2])
+        conn = db.connect(path)
+        assert db.migrate(conn) == 2
+        conn.execute(
+            "INSERT INTO applications (job_id, applied_at) VALUES ('acme-x', '2026-12-01')"
+        )
+        conn.commit()
+        conn.close()
+    conn = db.connect(path)
+    try:
+        assert db.migrate(conn) == len(db.MIGRATIONS) >= 3
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(intel_results)")}
+        assert columns == {"path", "sha256", "provider", "written_at"}
+        assert conn.execute("SELECT job_id FROM applications").fetchone()["job_id"] == "acme-x"
+        conn.execute(
+            "INSERT INTO intel_results VALUES ('.landed/intel/search/a.json', 'ab', 'tavily', 'x')"
+        )
+        with pytest.raises(sqlite3.IntegrityError):  # one row per results file
+            conn.execute(
+                "INSERT INTO intel_results VALUES ('.landed/intel/search/a.json', 'cd', 'exa', 'y')"
+            )
+    finally:
+        conn.close()

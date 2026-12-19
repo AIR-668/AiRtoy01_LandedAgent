@@ -1,0 +1,56 @@
+{
+  "_comment": "Recorded (fictional) search results for /prep offline runs. Only example.com / example.org. Items with `match` are returned only for queries containing one of the keywords. `company` is the company they were recorded for: `prep run --fixture` refuses another one.",
+  "company": "Fabrikam AI",
+  "results": [
+    {
+      "url": "https://www.example.com/interview-experiences/fabrikam-ai-ml-platform",
+      "title": "Fabrikam AI ML Platform interview experience (2026)",
+      "snippet": "Recruiter call, 60-minute technical phone screen, then a 4-round virtual onsite.",
+      "published": "2026-11-20",
+      "score": 0.92,
+      "match": ["interview questions", "面经", "phone screen", "process"]
+    },
+    {
+      "url": "https://forum.example.org/t/fabrikam-ai-senior-swe-2026",
+      "title": "Fabrikam AI Senior SWE phone screen thread",
+      "snippet": "Got merge K sorted streams and a feature pipeline design question.",
+      "published": "Fri, 04 Dec 2026 10:00:00 GMT",
+      "score": 0.88,
+      "match": ["phone screen", "interview questions", "system design"]
+    },
+    {
+      "url": "https://blog.example.com/fabrikam-ai-engineering/gpu-scheduling",
+      "title": "How Fabrikam AI schedules GPU jobs",
+      "snippet": "Engineering blog: multi-tenant GPU clusters with Ray and Kubernetes.",
+      "published": "2026-10-02T08:00:00Z",
+      "score": 0.71,
+      "match": ["system design", "process"]
+    },
+    {
+      "url": "https://www.example.org/fabrikam-ai-interview-tips",
+      "title": "Fabrikam AI interview tips",
+      "snippet": "Behavioral questions and tips.",
+      "score": 0.65,
+      "match": ["behavioral"]
+    },
+    {
+      "url": "https://www.example.com/interview-experiences/fabrikam-ai-ml-platform/?utm_source=newsletter&utm_medium=email&gclid=abc123",
+      "title": "Fabrikam AI ML Platform interview experience (newsletter copy)",
+      "snippet": "Same write-up, linked from a newsletter.",
+      "score": 0.6,
+      "match": ["面经", "behavioral"]
+    },
+    {
+      "url": "javascript:alert(1)",
+      "title": "Not a web page",
+      "match": ["interview questions"]
+    },
+    {
+      "url": "https://www.example.com/fabrikam-ai-onsite-guide",
+      "title": "Fabrikam AI onsite guide",
+      "snippet": "Not recorded in the page fixtures: fetching it fails offline.",
+      "score": 0.4,
+      "match": ["process", "onsite"]
+    }
+  ]
+}

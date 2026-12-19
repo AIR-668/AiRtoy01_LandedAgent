@@ -1,0 +1,98 @@
+{
+  "_comment": "A Claude-written intel summary for the fictional Tailspin Payments OA (input of `landed prep build`; it generates vault_template/04_Interviews/2026-12-24_Tailspin-Payments_OA_Prep.md).",
+  "company": "Tailspin Payments",
+  "role": "Senior Backend Engineer, Payments Core",
+  "stage": "OA",
+  "process": [
+    {
+      "text": "Online assessment: 90 minutes on a HackerRank-style IDE, 2 coding questions and 1 short system design answer",
+      "sources": [
+        "https://www.example.com/interview-experiences/tailspin-payments-backend-oa",
+        "https://forum.example.net/t/tailspin-payments-senior-backend-2026"
+      ]
+    },
+    {
+      "text": "After the OA: a 45-minute technical phone screen, then a 4-round onsite",
+      "sources": [
+        "https://www.example.com/interview-experiences/tailspin-payments-backend-oa"
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "category": "oa",
+      "text": "Deduplicate card transactions by idempotency key, then sum the amounts per account",
+      "sources": [
+        "https://www.example.com/interview-experiences/tailspin-payments-backend-oa",
+        "https://forum.example.net/t/tailspin-payments-senior-backend-2026"
+      ],
+      "corroborated": true,
+      "quote": "dedupe transactions by idempotency key and total them per account",
+      "quote_source": "https://forum.example.net/t/tailspin-payments-senior-backend-2026"
+    },
+    {
+      "category": "oa",
+      "text": "Cheapest payment route between two currencies on a fee graph (Dijkstra)",
+      "sources": [
+        "https://www.example.com/interview-experiences/tailspin-payments-backend-oa"
+      ]
+    },
+    {
+      "category": "oa",
+      "text": "Per-merchant rate limiter: at most N requests per second (sliding window)",
+      "sources": [
+        "https://forum.example.net/t/tailspin-payments-senior-backend-2026"
+      ]
+    },
+    {
+      "category": "system_design",
+      "text": "Design an idempotent payment authorization API (idempotency keys, request fingerprints, safe retries)",
+      "sources": [
+        "https://www.example.com/interview-experiences/tailspin-payments-backend-oa",
+        "https://forum.example.net/t/tailspin-payments-senior-backend-2026",
+        "https://blog.example.org/tailspin-engineering/idempotent-ledger"
+      ],
+      "corroborated": true,
+      "quote": "an idempotent authorization API that survives client retries and network timeouts",
+      "quote_source": "https://blog.example.org/tailspin-engineering/idempotent-ledger"
+    },
+    {
+      "category": "system_design",
+      "text": "Reconciliation pipeline between the ledger and the daily bank files",
+      "sources": [
+        "https://www.example.com/interview-experiences/tailspin-payments-backend-oa"
+      ]
+    },
+    {
+      "category": "behavioral",
+      "text": "Tell me about a time you owned a reliability problem end to end",
+      "sources": [
+        "https://forum.example.net/t/tailspin-payments-senior-backend-2026"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "url": "https://www.example.com/interview-experiences/tailspin-payments-backend-oa",
+      "title": "Tailspin Payments backend OA experience (fictional)",
+      "published": "2026-11-28",
+      "fetched": "2026-12-19"
+    },
+    {
+      "url": "https://forum.example.net/t/tailspin-payments-senior-backend-2026",
+      "title": "Tailspin Payments senior backend OA thread (fictional)",
+      "published": "2026-12-06",
+      "fetched": "2026-12-19"
+    },
+    {
+      "url": "https://blog.example.org/tailspin-engineering/idempotent-ledger",
+      "title": "How Tailspin Payments keeps the ledger idempotent (fictional engineering blog)",
+      "published": "2026-10-15",
+      "fetched": "2026-12-19"
+    }
+  ],
+  "notes": [
+    "公开面经只有三篇（都是虚构的示例数据），题目只能作参考。",
+    "OA 之后向招聘官确认 onsite 有几轮、每轮考什么。"
+  ]
+}

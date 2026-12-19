@@ -1,0 +1,12 @@
+{
+  "_comment": "URL -> recorded page (fictional). Used by `--fixture-dir tests/fixtures/intel/pages`.",
+  "pages": {
+    "https://www.example.com/interview-experiences/fabrikam-ai-ml-platform": "experience_example_com.md",
+    "https://forum.example.org/t/fabrikam-ai-senior-swe-2026": "forum_example_org.html",
+    "https://blog.example.com/fabrikam-ai-engineering/gpu-scheduling": "blog_example_com.md",
+    "https://www.example.org/fabrikam-ai-interview-tips": "tips_example_org.html",
+    "https://www.example.com/interview-experiences/tailspin-payments-backend-oa": "tailspin_experience_example_com.md",
+    "https://forum.example.net/t/tailspin-payments-senior-backend-2026": "tailspin_forum_example_net.md",
+    "https://blog.example.org/tailspin-engineering/idempotent-ledger": "tailspin_blog_example_org.md"
+  }
+}

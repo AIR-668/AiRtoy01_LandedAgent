@@ -100,7 +100,11 @@ def to_wikilink(value: str) -> str:
 # in a one-line field, and a newline there could forge Markdown structure in the note body.
 _UNSAFE_CHARS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 _COMPANY_SEPARATORS = re.compile(r"[\\/|]")
-_COMPANY_REMOVE = re.compile(r'[:*?"<>#^\[\]]')
+# Backticks and ``%`` too: in a note's H1 they would start inline code (a live Dataview query
+# such as `= this.file.name`) or a ``%%`` comment.
+_COMPANY_REMOVE = re.compile(r'[:*?"<>#^\[\]`%]')
+# Zero-width space, LRM / RLM / ALM, word joiner, BOM: invisible in a file name (ZWNJ / ZWJ stay).
+_COMPANY_INVISIBLE = re.compile("[\u061c\u200b\u200e\u200f\u2060\ufeff]")
 COMPANY_NAME_MAX_BYTES = 120
 """UTF-8 budget of a company name: ``03_Companies/<name>.md`` stays far below the 255-byte limit."""
 
@@ -122,12 +126,15 @@ def clean_company_name(value: str) -> str:
     """The one company name used for both the ``[[wikilink]]`` and ``03_Companies/<name>.md``.
 
     ``/``, backslash and ``|`` become spaces; characters that are illegal in file names or break a
-    wikilink (``:*?"<>#^[]``) are removed; ``.`` / ``..`` path segments and leading ``._`` are
-    dropped; the result is capped at :data:`COMPANY_NAME_MAX_BYTES`. ``"a/b"`` → ``"a b"``,
-    ``"../../tmp/evil"`` → ``"tmp evil"``. Returns ``""`` when nothing usable is left.
+    wikilink (``:*?"<>#^[]``) and the inline-code / comment marks (backtick, ``%``) are removed;
+    ``.`` / ``..`` path segments and leading ``._`` are dropped; the result is capped at
+    :data:`COMPANY_NAME_MAX_BYTES`. ``"a/b"`` → ``"a b"``, ``"../../tmp/evil"`` → ``"tmp evil"``,
+    ``"Evil`= this.file.name` %%x"`` → ``"Evil= this.file.name x"``. Returns ``""`` when nothing
+    usable is left.
     """
     text = unicodedata.normalize("NFC", single_line(value))
     text = _COMPANY_REMOVE.sub("", _COMPANY_SEPARATORS.sub(" ", text))
+    text = _COMPANY_INVISIBLE.sub("", text)
     text = " ".join(word for word in text.split() if word.strip("."))
     text = text.lstrip("._ ").rstrip(". ")
     return _trim_utf8(text, COMPANY_NAME_MAX_BYTES).rstrip(". ")
