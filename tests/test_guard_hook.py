@@ -1,0 +1,171 @@
+"""The Claude Code PreToolUse guard (.claude/hooks/guard.py) blocks irreversible operations."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+GUARD = Path(__file__).resolve().parents[1] / ".claude" / "hooks" / "guard.py"
+
+
+def run_guard(
+    tool: str, tool_input: dict[str, str], *, cwd: Path, headless: bool = False
+) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if k != "LANDED_HEADLESS"}
+    if headless:
+        env["LANDED_HEADLESS"] = "1"
+    payload = {"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd)}
+    return subprocess.run(
+        [sys.executable, str(GUARD)],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=20,
+        check=False,
+    )
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A throw-away git repo on a feature branch (so commit checks don't trip on main)."""
+    subprocess.run(["git", "init", "-q", "-b", "feature/x", str(tmp_path)], check=True)
+    return tmp_path
+
+
+BLOCKED = [
+    "git push --force origin develop",
+    "git push -f origin main",
+    "git push origin +main",
+    "git push --force-with-lease",
+    "git push origin --delete develop",
+    "git push origin -d feature/old",
+    "git push origin :develop",
+    "git push --mirror origin",
+    "git push --prune origin",
+    "gh api -X DELETE repos/o/r/git/refs/heads/develop",
+    "gh api --method PUT repos/o/r/branches/main/protection",
+    "gh api --method=patch repos/o/r",
+    "gh repo delete o/r --yes",
+    "gh release delete v1.0.0",
+    'git commit --no-verify -m "x"',
+    'git commit -n -m "x"',
+    'git commit -nm "x"',
+    "git push --no-verify origin feature/x",
+    "git reset --hard HEAD~1",
+    "git clean -fdx",
+    "git clean -X -f",
+    "rm -rf vault",
+    "rm -rf vault/",
+    "rm -rf ./vault/01_Profile_Base",
+    "rm -rf vault/*",
+    "find vault -name '*.md' -delete",
+    "find ./vault -type f -exec rm {} +",
+    "mv vault /tmp/old",
+    "cat .env",
+    "grep KEY .env.local",
+    "cp credentials.json /tmp/",
+]
+
+ALLOWED = [
+    "git push origin feature/x",
+    "git push -u origin develop",
+    "git push origin v1.0.0",
+    "git push --dry-run origin develop",
+    "gh api repos/o/r/branches",
+    "gh pr list",
+    'git commit -m "docs: explain --no-verify is blocked, and git push --delete too"',
+    'git commit -m "feat: add -n flag"',
+    "git merge --no-ff feature/x",
+    "git reset --soft HEAD~1",
+    "git clean -n",
+    "rm -rf vault_template/tmp",
+    "rm -rf /tmp/landed-vault-test",
+    "ls vault",
+    "test -f .env",
+    "cp .env.example .env.sample-for-docs.md",
+    "uv run pytest -q",
+]
+
+
+@pytest.mark.parametrize("command", BLOCKED)
+def test_dangerous_commands_are_blocked(repo: Path, command: str) -> None:
+    result = run_guard("Bash", {"command": command}, cwd=repo)
+    assert result.returncode == 2, command
+    assert "Blocked by .claude/hooks/guard.py" in result.stderr
+
+
+@pytest.mark.parametrize("command", ALLOWED)
+def test_ordinary_commands_pass(repo: Path, command: str) -> None:
+    result = run_guard("Bash", {"command": command}, cwd=repo)
+    assert result.returncode == 0, (command, result.stderr)
+
+
+def test_commit_on_protected_branch_is_blocked(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", "-b", "develop", str(tmp_path)], check=True)
+    result = run_guard("Bash", {"command": 'git commit -m "x"'}, cwd=tmp_path)
+    assert result.returncode == 2
+    assert "develop" in result.stderr
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", "credentials.json", "token.json"])
+def test_secret_files_cannot_be_read_or_written(repo: Path, name: str) -> None:
+    for tool in ("Read", "Write", "Edit"):
+        assert run_guard(tool, {"file_path": str(repo / name)}, cwd=repo).returncode == 2
+    assert run_guard("Read", {"file_path": str(repo / ".env.example")}, cwd=repo).returncode == 0
+
+
+HEADLESS_ALLOWED = [
+    "uv run landed --json gmail sync",
+    "uv run landed --json scout run --limit 20",
+    'uv run landed --json brief run --skip-gmail --note "a; b | c"',
+    "uv run landed --json export excel",
+]
+HEADLESS_BLOCKED = [
+    "uv run landed --json apply start tailspin-x",
+    "uv run landed apply submit tailspin-x",
+    "uv run --quiet landed apply start x",
+    "uv run landed --json gmail sync; uv run landed apply start x",
+    "uv run landed --json gmail sync && git push",
+    "uv run landed --json scout run $(git push)",
+    "uv run python -c 'import os'",
+    "bash scripts/launch_chrome.sh",
+    "./scripts/launch_chrome.sh",
+    "bash scripts/publish_to_github.sh --yes",
+    "git status",
+    "gh api repos/o/r",
+    "curl https://example.com",
+]
+
+
+@pytest.mark.parametrize("command", HEADLESS_ALLOWED)
+def test_headless_allows_read_only_workflows(repo: Path, command: str) -> None:
+    result = run_guard("Bash", {"command": command}, cwd=repo, headless=True)
+    assert result.returncode == 0, (command, result.stderr)
+
+
+@pytest.mark.parametrize("command", HEADLESS_BLOCKED)
+def test_headless_blocks_everything_else(repo: Path, command: str) -> None:
+    result = run_guard("Bash", {"command": command}, cwd=repo, headless=True)
+    assert result.returncode == 2, command
+
+
+def test_headless_writes_stay_inside_vault(repo: Path) -> None:
+    inside = repo / "vault" / ".landed" / "packet.json"
+    assert run_guard("Write", {"file_path": str(inside)}, cwd=repo, headless=True).returncode == 0
+    for outside in (repo / "scripts" / "x.sh", repo / "vault_evil" / "x", Path("/tmp/x")):
+        result = run_guard("Write", {"file_path": str(outside)}, cwd=repo, headless=True)
+        assert result.returncode == 2, outside
+    assert (
+        run_guard("WebFetch", {"url": "https://example.com"}, cwd=repo, headless=True).returncode
+        == 2
+    )
+    # outside headless mode the same write is fine
+    assert (
+        run_guard("Write", {"file_path": str(repo / "scripts" / "x.sh")}, cwd=repo).returncode == 0
+    )

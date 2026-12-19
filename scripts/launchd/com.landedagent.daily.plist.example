@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Landed Agent — daily morning brief at 08:00 (local time).
+  Preferred: `uv run landed schedule install` (fills in the paths and loads it for you).
+  Manual: replace __REPO__ with the absolute repository path, copy to
+  ~/Library/LaunchAgents/com.landedagent.daily.plist and run
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.landedagent.daily.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.landedagent.daily</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__REPO__/scripts/run_daily.sh</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>8</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__REPO__/logs/daily/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__REPO__/logs/daily/launchd.err.log</string>
+  <!-- 077: daily logs contain company names and contacts; keep them private -->
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

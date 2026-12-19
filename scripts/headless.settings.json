@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Read(./vault/**)",
+      "Read(./.claude/commands/**)",
+      "Write(./vault/.landed/**)",
+      "Bash(uv run landed --json gmail sync:*)",
+      "Bash(uv run landed --json scout run:*)",
+      "Bash(uv run landed --json scout ingest:*)",
+      "Bash(uv run landed --json prep run:*)",
+      "Bash(uv run landed --json prep star:*)",
+      "Bash(uv run landed --json intel:*)",
+      "Bash(uv run landed --json brief run:*)",
+      "Bash(uv run landed --json export excel:*)",
+      "Bash(uv run landed --json vault show:*)",
+      "Bash(uv run landed --json vault list:*)",
+      "Bash(uv run landed --json vault board:*)",
+      "Bash(uv run landed --json notify:*)"
+    ],
+    "deny": [
+      "Bash(uv run landed apply:*)",
+      "Bash(uv run landed --json apply:*)",
+      "Bash(uv run --quiet landed apply:*)",
+      "Bash(landed:*)",
+      "Bash(uv run python:*)",
+      "Bash(uv pip:*)",
+      "Bash(git:*)",
+      "Bash(gh:*)",
+      "Bash(bash:*)",
+      "Bash(sh:*)",
+      "Bash(zsh:*)",
+      "Bash(./scripts/*)",
+      "Bash(curl:*)",
+      "Bash(wget:*)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(**/credentials.json)",
+      "Read(**/token.json)",
+      "WebFetch",
+      "WebSearch"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob|WebFetch|WebSearch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,39 @@
+# Landed Agent pre-commit hooks. Install with `uv run pre-commit install` (scripts/setup.sh does it).
+# Run on everything: `uv run pre-commit run --all-files`
+minimum_pre_commit_version: "3.0.0"
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--fix, --exit-non-zero-on-fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        exclude: '\.md$'
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: detect-private-key
+      - id: check-merge-conflict
+
+  # gitleaks is a Go program; pre-commit builds it itself (it downloads a Go toolchain when no
+  # system Go is installed), so no manual install is needed. The first run takes a minute.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: local
+    hooks:
+      - id: landed-privacy
+        name: Landed privacy gate (vault paths, keys, e-mails, phones)
+        entry: python3 scripts/check_privacy.py
+        language: system
+        pass_filenames: true
+        # Needs no arguments of its own; escape a deliberate fixture line with `privacy-allow`.
