@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import os
 import tomllib
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
+from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
     DotEnvSettingsSource,
@@ -166,6 +169,53 @@ _SECRET_FIELDS = (
 )
 
 
+_CHANNELS_ENV = "NOTIFY_CHANNELS"
+#: ``NOTIFY_CHANNELS=none`` (or ``off``) turns notifications off.
+NO_CHANNELS = frozenset({"none", "off"})
+
+
+def _lookup(values: Mapping[str, str | None], name: str) -> str | None:
+    """``values[name]`` case-insensitively (``None`` stays ``""``); ``None`` when absent."""
+    for key, value in values.items():
+        if key.upper() == name:
+            return value or ""
+    return None
+
+
+class _BlankChannelsSource(PydanticBaseSettingsSource):
+    """``NOTIFY_CHANNELS=`` (present but empty) means *no channels*, not the default.
+
+    ``env_ignore_empty`` drops empty values before validation, so this source looks for an
+    explicitly empty ``NOTIFY_CHANNELS`` in the environment first, then in the dotenv files.
+    """
+
+    def __init__(self, settings_cls: type[BaseSettings], env_files: Sequence[Path]) -> None:
+        super().__init__(settings_cls)
+        self._env_files = env_files
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        """Unused: :meth:`__call__` builds the whole (tiny) result."""
+        return None, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        raw = _lookup(os.environ, _CHANNELS_ENV)
+        if raw is None:
+            for env_file in self._env_files:
+                if env_file.is_file():
+                    found = _lookup(dotenv_values(env_file, encoding="utf-8"), _CHANNELS_ENV)
+                    raw = found if found is not None else raw
+        return {"notify_channels": []} if raw is not None and not raw.strip() else {}
+
+
+def _env_files(source: DotEnvSettingsSource) -> list[Path]:
+    files = source.env_file
+    if files is None:
+        return []
+    if isinstance(files, str | os.PathLike):
+        return [Path(files)]
+    return [Path(item) for item in files]
+
+
 class Settings(BaseSettings):
     """All runtime settings. Env names are the upper-case field names (see ``.env.example``)."""
 
@@ -223,7 +273,11 @@ class Settings(BaseSettings):
         """Read ``.env`` from the project root (absolute), unless ``_env_file`` was passed."""
         if isinstance(dotenv_settings, DotEnvSettingsSource) and dotenv_settings.env_file is None:
             dotenv_settings = DotEnvSettingsSource(settings_cls, env_file=env_file_path())
-        return init_settings, env_settings, dotenv_settings, file_secret_settings
+        files = (
+            _env_files(dotenv_settings) if isinstance(dotenv_settings, DotEnvSettingsSource) else []
+        )
+        blank_channels = _BlankChannelsSource(settings_cls, files)
+        return init_settings, blank_channels, env_settings, dotenv_settings, file_secret_settings
 
     @field_validator(*_SECRET_FIELDS, "openai_embedding_model", "telegram_chat_id", mode="before")
     @classmethod
@@ -264,10 +318,12 @@ class Settings(BaseSettings):
     @field_validator("notify_channels", mode="before")
     @classmethod
     def _split_channels(cls, value: Any) -> Any:
+        """``"macos, Slack"`` → ``["macos", "slack"]``; empty, ``none`` or ``off`` → ``[]``."""
         if isinstance(value, str):
             value = value.split(",")
         if isinstance(value, list | tuple):
-            return [str(item).strip().lower() for item in value if str(item).strip()]
+            names = [str(item).strip().lower() for item in value]
+            return [name for name in names if name and name not in NO_CHANNELS]
         return value
 
     @property

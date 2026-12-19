@@ -302,3 +302,43 @@ def test_landed_env_file_points_at_a_key_file_outside_the_repo(
     assert s.openai_api_key is not None and s.openai_api_key.get_secret_value() == fake_key
     assert s.resume_template == "modern_clean"  # the repo .env is not read in addition
     assert fake_key not in json.dumps(config.masked_settings(s), default=str)
+
+
+# ── NOTIFY_CHANNELS: present-but-empty and `none` turn notifications off ──────────────────
+
+
+def test_empty_notify_channels_in_dotenv_means_no_channels(landed_home: Path) -> None:
+    (landed_home / ".env").write_text("NOTIFY_CHANNELS=\n", encoding="utf-8")
+    assert get_settings().notify_channels == []
+
+
+def test_empty_notify_channels_in_environment_beats_dotenv(
+    monkeypatch: pytest.MonkeyPatch, landed_home: Path
+) -> None:
+    (landed_home / ".env").write_text("NOTIFY_CHANNELS=slack\n", encoding="utf-8")
+    monkeypatch.setenv("NOTIFY_CHANNELS", "")
+    assert get_settings().notify_channels == []
+
+
+def test_environment_channels_beat_empty_dotenv(
+    monkeypatch: pytest.MonkeyPatch, landed_home: Path
+) -> None:
+    (landed_home / ".env").write_text("notify_channels=\n", encoding="utf-8")
+    monkeypatch.setenv("NOTIFY_CHANNELS", "slack")
+    assert get_settings().notify_channels == ["slack"]
+
+
+@pytest.mark.parametrize("value", ["none", " None ", "OFF", "none,"])
+def test_none_turns_notifications_off(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("NOTIFY_CHANNELS", value)
+    assert get_settings().notify_channels == []
+
+
+def test_missing_notify_channels_keeps_the_macos_default(landed_home: Path) -> None:
+    (landed_home / ".env").write_text("RESUME_TEMPLATE=compact_pro\n", encoding="utf-8")
+    assert get_settings().notify_channels == ["macos"]
+
+
+def test_explicit_channels_override_beats_empty_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NOTIFY_CHANNELS", "")
+    assert get_settings(notify_channels=["discord"]).notify_channels == ["discord"]
