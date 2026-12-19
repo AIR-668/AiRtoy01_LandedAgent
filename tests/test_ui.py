@@ -128,13 +128,25 @@ def test_glyph_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ui.glyph(rejected) == "×"
 
 
-def test_status_and_tier_text() -> None:
+class _TTY(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def test_status_and_tier_text(monkeypatch: pytest.MonkeyPatch) -> None:
     oa = ui.status_text("OA")
     assert str(oa) == "# OA"
     assert all(span.style == "ld.status.oa" for span in oa.spans)
     assert str(ui.status_text("onsite")) == "◉ Onsite"
     assert str(ui.status_text("Mystery")) == "? Mystery"
-    assert str(ui.tier_text("A")) == " A "
+    assert str(ui.tier_text("A")) == "[A]"  # not a TTY (pytest captures stdout): no badge
+    monkeypatch.setattr("sys.stdout", _TTY())
+    assert str(ui.tier_text("A")) == " A "  # a styled terminal: the solid badge
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert str(ui.tier_text("A")) == "[A]"
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setenv("LANDED_THEME", "none")
+    assert str(ui.tier_text("A")) == "[A]"
     assert str(ui.tier_text("B")) == "[B]"
     assert str(ui.tier_text("skip")) == "[-]"
     assert str(ui.tier_text("Z")) == "[Z]"

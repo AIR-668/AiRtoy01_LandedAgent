@@ -176,9 +176,10 @@ def validate_command(ctx: typer.Context) -> None:
     )
 
 
-# Columns of `vault list`: (header, kind). Dropped in this order when the terminal is too narrow
-# (DESIGN_SYSTEM §8.1): 评级 → 匹配分 → job_id; 公司 / 岗位 / 状态 / 截止日 always stay.
-_LIST_DROP_ORDER = ("评级", "匹配分", "job_id")
+# Columns of `vault list`: (header, kind). Dropped in this order when the terminal is too narrow:
+# job_id first (it is long and `--json vault list` has it), then DESIGN_SYSTEM §8.1's 评级 →
+# 匹配分; 公司 / 岗位 / 状态 / 截止日 always stay.
+_LIST_DROP_ORDER = ("job_id", "评级", "匹配分")
 _FLEX_MIN = {"公司": 10, "岗位": 16}
 _UNLIMITED = 10_000
 
