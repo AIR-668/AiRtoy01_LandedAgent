@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Landed Agent — daily morning brief at 08:00 (local time).
-  Preferred: `uv run landed schedule install` (fills in the paths and loads it for you).
+  Landed Agent — daily morning brief at 08:00 (local time). Read-only: it never applies.
+  Preferred: `uv run landed schedule install` (fills in the paths and the time, creates
+  logs/daily/ and loads it); remove it with `uv run landed schedule uninstall`.
   Manual: replace __REPO__ with the absolute repository path, copy to
   ~/Library/LaunchAgents/com.landedagent.daily.plist and run
   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.landedagent.daily.plist
+  `landed schedule install` refuses to render this template if its ProgramArguments run
+  anything other than /bin/bash __REPO__/scripts/run_daily.sh.
 -->
 <plist version="1.0">
 <dict>
@@ -18,6 +21,12 @@
   </array>
   <key>WorkingDirectory</key>
   <string>__REPO__</string>
+  <!-- headless guard: run_daily.sh sets it too; `landed apply` and the guard hook refuse to act -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>LANDED_HEADLESS</key>
+    <string>1</string>
+  </dict>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key>

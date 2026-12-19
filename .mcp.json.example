@@ -1,18 +1,18 @@
 {
-  "_comment": "Optional MCP servers. Copy to .mcp.json (git-ignored) and fill in keys there. The landed CLI does NOT need any of these: Gmail uses the built-in read-only Python client (ADR 0003) and search uses TAVILY_API_KEY / EXA_API_KEY from .env.",
+  "_comment": "Optional MCP servers. Copy to .mcp.json (git-ignored). Never write keys into this file: Claude Code expands ${VAR} from the environment it was started in (https://code.claude.com/docs/en/mcp, 'Environment variable expansion in .mcp.json'), so export TAVILY_API_KEY / EXA_API_KEY in the shell that starts Claude Code. The landed CLI does NOT need any of these: Gmail uses the built-in read-only Python client (ADR 0003) and search uses TAVILY_API_KEY / EXA_API_KEY from .env.",
   "_todo_gmail_mcp": "TODO (Stage 5): no read-only Gmail MCP entry until its command and config keys are verified from a real source and recorded in docs/REFERENCES.md. Candidates listed there (taylorwilsdon/google_workspace_mcp, ArtyMcLabin/Gmail-MCP-Server) are not verified. Not needed: `landed gmail sync` reads Gmail itself with gmail.readonly (ADR 0003). Any Gmail MCP added later must expose read tools only and request gmail.readonly only.",
   "mcpServers": {
     "tavily": {
       "_comment": "https://github.com/tavily-ai/tavily-mcp",
       "command": "npx",
       "args": ["-y", "tavily-mcp@latest"],
-      "env": { "TAVILY_API_KEY": "<your-tavily-key>" }
+      "env": { "TAVILY_API_KEY": "${TAVILY_API_KEY}" }
     },
     "exa": {
       "_comment": "https://github.com/exa-labs/exa-mcp-server",
       "command": "npx",
       "args": ["-y", "exa-mcp-server"],
-      "env": { "EXA_API_KEY": "<your-exa-key>" }
+      "env": { "EXA_API_KEY": "${EXA_API_KEY}" }
     }
   }
 }
