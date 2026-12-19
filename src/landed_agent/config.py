@@ -244,6 +244,12 @@ class Settings(BaseSettings):
     def _resolve_optional_path(cls, value: Path | None) -> Path | None:
         return None if value is None else _resolve(value)
 
+    @field_validator("apply_engine", mode="before")
+    @classmethod
+    def _engine_spelling(cls, value: object) -> object:
+        """Normalise ``BROWSER_USE`` / ``Browser-Use`` so preflight refuses it by name."""
+        return value.strip().lower().replace("_", "-") if isinstance(value, str) else value
+
     @field_validator("landed_timezone")
     @classmethod
     def _check_timezone(cls, value: str) -> str:

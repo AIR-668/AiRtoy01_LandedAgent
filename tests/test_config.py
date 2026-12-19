@@ -136,6 +136,15 @@ def test_absolute_paths_are_kept(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert get_settings().gmail_token_path == tmp_path / "t.json"
 
 
+@pytest.mark.parametrize("spelling", ["BROWSER_USE", " Browser-Use ", "browser_use"])
+def test_apply_engine_spellings_are_normalised(
+    monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    """Every spelling of browser-use reaches preflight, which refuses it by name."""
+    monkeypatch.setenv("APPLY_ENGINE", spelling)
+    assert get_settings().apply_engine == "browser-use"
+
+
 def test_bad_timezone_raises_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LANDED_TIMEZONE", "Mars/Olympus_Mons")
     with pytest.raises(ConfigError) as info:
