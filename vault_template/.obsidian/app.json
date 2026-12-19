@@ -1,0 +1,10 @@
+{
+  "attachmentFolderPath": "99_Attachments",
+  "alwaysUpdateLinks": true,
+  "newLinkFormat": "shortest",
+  "useMarkdownLinks": false,
+  "propertiesInDocument": "visible",
+  "readableLineLength": true,
+  "showUnsupportedFiles": false,
+  "promptDelete": true
+}
