@@ -395,11 +395,23 @@ def status_text(status: str) -> Text:
 
 
 def tier_text(tier: str) -> Text:
-    """Compact tier display: tier A is a solid `` A `` badge, others their glyph (``[B]``)."""
+    """Compact tier display: tier A is a solid `` A `` badge, others their glyph (``[B]``).
+
+    The badge needs a styled terminal: with ``NO_COLOR``, ``LANDED_THEME=none``, a non-TTY stdout
+    or ``LANDED_ASCII=1`` tier A falls back to ``[A]`` like the others (a bare `` A `` would be
+    invisible as a badge).
+    """
     token = _lookup(TIER_TOKENS, tier)
     if token is None:
         return Text(f"[{tier}]", style="ld.muted")
-    if token.key == Tier.A and not use_ascii():
+    isatty = getattr(sys.stdout, "isatty", None)
+    styled = (
+        not os.environ.get("NO_COLOR")
+        and detect_theme_mode() != "none"
+        and callable(isatty)
+        and bool(isatty())
+    )
+    if token.key == Tier.A and styled and not use_ascii():
         return Text(f" {token.key} ", style=token.rich_style)
     return Text(glyph(token), style=token.rich_style)
 

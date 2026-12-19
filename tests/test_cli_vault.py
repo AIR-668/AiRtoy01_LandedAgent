@@ -202,10 +202,18 @@ def test_list_filters(vault: VaultPaths) -> None:
 def test_list_narrow_terminal_drops_columns(vault: VaultPaths) -> None:
     result = run("vault", "list", columns=100)
     assert result.exit_code == 0, result.output
-    assert "Tailspin Payments" in result.stdout
+    assert "Tailspin Payme" in result.stdout  # squeezed, but 评级 / 匹配分 survive
     assert "# OA" in result.stdout
     assert TAILSPIN_ID not in result.stdout
     assert "--json vault list" in result.stdout
+
+
+def test_list_drops_job_id_before_tier_and_score(vault: VaultPaths) -> None:
+    result = run("vault", "list", columns=110)
+    assert result.exit_code == 0, result.output
+    header = next(line for line in result.stdout.splitlines() if "公司" in line)
+    assert "评级" in header and "匹配分" in header and "job_id" not in header
+    assert TAILSPIN_ID not in result.stdout
 
 
 def test_list_empty_vault_and_invalid_notes(vault: VaultPaths) -> None:

@@ -90,6 +90,7 @@ __all__ = [
     "list_jobs",
     "load_job",
     "make_job_id",
+    "neutralize_markdown",
     "read_note",
     "render_note",
     "replace_section",
@@ -1220,14 +1221,68 @@ def _numbered(name: str, number: int) -> str:
 # ── creating and updating job notes ─────────────────────────────────────────────────────────
 
 
+_HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+_MD_IMAGE = re.compile(r"!\[([^\]\n]*)\]\([^)\n]*\)")  # ![alt](url)
+_MD_IMAGE_REF = re.compile(r"!\[([^\]\n]*)\](?:\[[^\]\n]*\])?")  # ![alt][ref] / ![alt][] / ![alt]
+_MD_LINK = re.compile(r"\[([^\]\n]*)\]\(\s*(?!https?://)[^)\n]*\)", re.IGNORECASE)
+_MD_LINK_DEF = re.compile(
+    r"^[ \t]*(?:>[ \t]?)*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?\[[^\]\n]+\]:[ \t]*<?([^\s>]*)>?.*$",
+    re.MULTILINE,
+)
+_AUTOLINK = re.compile(r"<\s*([a-zA-Z][a-zA-Z0-9+.-]*):[^<>\s]*>")
+_HTML_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>")
+_FENCE_RUN = re.compile(r"~{3,}")
+_URI_SCHEME = re.compile(r"(?<![\w+.-])(?!https?:)([A-Za-z][A-Za-z0-9+.-]*):(?=//)", re.IGNORECASE)
+_SCRIPT_SCHEME = re.compile(r"\b(javascript|vbscript|data):", re.IGNORECASE)
+_HTTP = re.compile(r"https?://", re.IGNORECASE)
+
+
+def _keep_http_definition(match: re.Match[str]) -> str:
+    return match.group(0) if _HTTP.match(match.group(1)) else ""
+
+
+def _autolink(match: re.Match[str]) -> str:
+    return match.group(0) if match.group(1).lower() in {"http", "https"} else ""
+
+
+def neutralize_markdown(text: str) -> str:
+    """Strip what could run, load or link something in Obsidian; keep the readable text.
+
+    For untrusted text (job postings, e-mails, LLM output) that goes into a note:
+
+    * HTML comments and tags are removed, images (inline, reference-style and ``![[embeds]]``)
+      keep only their alt text (remote images are trackers);
+    * links and link reference definitions to anything but ``http(s)`` lose their target, and
+      other URI schemes (``obsidian://``, ``file://``, ``javascript:``) are defanged;
+    * every backtick and every run of 3+ ``~`` is escaped, anywhere in a line: no code spans,
+      no fences (Dataview ``dataviewjs`` / ``= …`` / ``$= …``), even after ``>`` or list markers;
+    * ``[[`` (wikilinks / embeds), ``::`` (Dataview inline fields) and ``<%`` (Templater) are
+      escaped.
+    """
+    text = _HTML_COMMENT.sub(" ", text)
+    text = _MD_IMAGE.sub(lambda m: m.group(1), text)
+    text = _MD_IMAGE_REF.sub(lambda m: m.group(1), text)
+    text = _MD_LINK.sub(lambda m: m.group(1), text)
+    text = _MD_LINK_DEF.sub(_keep_http_definition, text)
+    text = _AUTOLINK.sub(_autolink, text)
+    text = _HTML_TAG.sub("", text)
+    text = text.replace("<%", "&lt;%")
+    text = text.replace("`", "\\`").replace("[[", "\\[\\[").replace("::", ":\\:")
+    text = _FENCE_RUN.sub(lambda m: "\\~" * len(m.group(0)), text)
+    text = _URI_SCHEME.sub(r"\1\\:", text)
+    return _SCRIPT_SCHEME.sub(r"\1\\:", text)
+
+
 def _quote_jd(markdown: str) -> str:
     """The JD inside a folded ``> [!quote]- 原始 JD`` callout; *every* line is quoted.
 
-    Lines that already start with ``>`` get another ``> `` too, so no JD line can ever reach
-    column 0 and start a heading or code fence of its own.
+    The text is neutralised first (:func:`neutralize_markdown`: no code, fences, embeds, trackers
+    or non-http links). Lines that already start with ``>`` get another ``> `` too, so no JD
+    line can ever reach column 0 and start a heading or code fence of its own.
     """
     text = markdown.replace("\r\n", "\n").replace("\r", "\n")
-    text = _trim_blank_lines(_MULTILINE_UNSAFE.sub(" ", text))
+    text = neutralize_markdown(_MULTILINE_UNSAFE.sub(" ", text))
+    text = _trim_blank_lines(text)
     if not text:
         return ""
     quoted = [f"> {line}".rstrip() if line.strip() else ">" for line in text.split("\n")]
@@ -1599,14 +1654,16 @@ def _norm_domains(domains: Iterable[str]) -> list[str]:
     return result
 
 
-def _company_body(name: str) -> str:
+def _company_body(name: str, *, overview: str = "", job_id: str | None = None) -> str:
+    """The §2.7 body; with ``job_id`` the empty sections say how to fill them (``/prep``)."""
+    hint = f"暂无，运行 `/prep {single_line(job_id)}` 补充。" if job_id else ""
     return _render_sections(
         name,
         [
-            (COMPANY_SECTIONS[0], ""),
+            (COMPANY_SECTIONS[0], overview or hint),
             (COMPANY_SECTIONS[1], COMPANY_JOBS_QUERY),
-            (COMPANY_SECTIONS[2], ""),
-            (COMPANY_SECTIONS[3], ""),
+            (COMPANY_SECTIONS[2], hint),
+            (COMPANY_SECTIONS[3], hint),
         ],
     )
 
@@ -1618,8 +1675,13 @@ def ensure_company_note(
     domains: Collection[str] = (),
     careers_url: str | None = None,
     ats: str | None = None,
+    overview: str = "",
+    job_id: str | None = None,
 ) -> Path:
     """Return ``03_Companies/<Name>.md``, creating it (INTERFACES §2.7 shape) when missing.
+
+    ``overview`` (Markdown, treated as untrusted) seeds 概览 and ``job_id`` puts a
+    "run ``/prep <job_id>``" hint into the empty sections — both only when the note is created.
 
     ``<Name>`` is :func:`~landed_agent.schemas.clean_company_name` of ``name`` — the same value
     :class:`~landed_agent.schemas.JobNote` puts in its ``company`` wikilink, so the link always
@@ -1652,7 +1714,9 @@ def ensure_company_note(
         fields: dict[str, Any] = {"careers_url": None, "ats": "other", **updates}
         model = CompanyNote(name=company, domains=new_domains, **fields)
         note = Note(
-            path=path, metadata=plain_value(model.model_dump()), content=_company_body(company)
+            path=path,
+            metadata=plain_value(model.model_dump()),
+            content=_company_body(company, overview=overview, job_id=job_id),
         )
         try:
             create_new_text(path, render_note(note))

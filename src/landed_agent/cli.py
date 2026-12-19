@@ -20,7 +20,7 @@ import typer
 from typer._click import Context as ClickContext  # typer>=0.29 vendors Click as typer._click
 from typer.core import TyperGroup
 
-from landed_agent import __version__, cli_resume, cli_vault
+from landed_agent import __version__, cli_resume, cli_scout, cli_vault
 from landed_agent.config import config_app
 from landed_agent.errors import LandedError
 from landed_agent.excel_exporter import export_app
@@ -183,3 +183,4 @@ app.add_typer(llm_app, name="llm")
 app.add_typer(cli_vault.app, name="vault")
 app.add_typer(export_app, name="export")
 app.add_typer(cli_resume.app, name="resume")
+app.add_typer(cli_scout.app, name="scout")
