@@ -467,7 +467,7 @@ def print_error(err: LandedError, *, verbose: bool = False) -> None:
     grid.add_column(overflow="fold")
     for label, value in zip(ERROR_LABELS, (err.what, err.why, err.fix), strict=True):
         if value:
-            grid.add_row(label, Text(value))
+            grid.add_row(Text(label), Text(value))
     if grid.row_count:
         console.print(Padding(grid, (0, 0, 0, 2)))
     if verbose:
@@ -556,7 +556,7 @@ def emit(
     table.add_column("Value", overflow="fold")
     for key, value in data.items():
         shown = value if isinstance(value, str) else _dumps(value)
-        table.add_row(str(key), Text(shown))
+        table.add_row(Text(str(key)), Text(shown))
     get_console().print(table)
 
 

@@ -392,7 +392,7 @@ def show_command(ctx: typer.Context) -> None:
         table.add_column("设置", style="ld.muted", no_wrap=True)
         table.add_column("值", overflow="fold")
         for name, value in values.items():
-            table.add_row(name.upper(), ui.styled_value(value))
+            table.add_row(Text(name.upper()), ui.styled_value(value))
         console.print(table)
         if env_file.is_file():
             console.print(Text.assemble(("配置来源  ", "ld.muted"), (str(env_file), "ld.path")))
@@ -434,7 +434,7 @@ def paths_command(ctx: typer.Context) -> None:
         table.add_column("名称", style="ld.muted", no_wrap=True)
         table.add_column("路径", style="ld.path", overflow="fold")
         for name, path in {**entries, **vault}.items():
-            table.add_row(ui.exists_mark(path.exists()), name, str(path))
+            table.add_row(ui.exists_mark(path.exists()), Text(name), Text(str(path)))
         console.print(table)
         if not settings.paths.root.exists():
             ui.print_warning(

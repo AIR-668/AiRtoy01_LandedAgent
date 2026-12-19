@@ -27,16 +27,13 @@ from landed_agent.llm import llm_app
 from landed_agent.logging_setup import configure_logging, redact
 from landed_agent.ui import AppContext, emit_error
 
-__all__ = ["AppContext", "LandedGroup", "app", "unexpected_error"]
+__all__ = ["AppContext", "LandedGroup", "app", "unexpected_error", "usage_error"]
 
 _UNEXPECTED_WHY_MAX = 200
-# Control-flow exceptions Typer itself handles (exit codes, usage errors → exit 2, Ctrl+D).
-_PASSTHROUGH: tuple[type[BaseException], ...] = (
-    typer.Exit,
-    typer.Abort,
-    typer.TyperException,
-    EOFError,
-)
+_USAGE_EXIT_CODE = 2
+_JSON_FLAG = "--json"
+# Control-flow exceptions Typer itself handles (exit codes, Ctrl+C / Ctrl+D).
+_PASSTHROUGH: tuple[type[BaseException], ...] = (typer.Exit, typer.Abort, EOFError)
 
 
 def unexpected_error(exc: BaseException) -> LandedError:
@@ -55,6 +52,29 @@ def unexpected_error(exc: BaseException) -> LandedError:
     )
 
 
+def usage_error(exc: typer.TyperException, *, command_path: str = "landed") -> LandedError:
+    """Wrap a Typer/Click usage error (bad option, missing argument…) for JSON output."""
+    is_usage = getattr(exc, "exit_code", 1) == _USAGE_EXIT_CODE
+    return LandedError(
+        "命令参数有误，命令没有执行。" if is_usage else "命令行出错，命令没有执行。",
+        why=exc.format_message(),
+        fix=f"运行 `{command_path} --help` 查看用法；全局选项 `--json` / `--verbose` "
+        "要写在子命令前面，例如 `landed --json config show`。",
+        code="usage_error" if is_usage else "cli_error",
+        title="命令参数有误",
+    )
+
+
+def _json_usage_exit(exc: typer.TyperException, command_path: str) -> typer.Exit:
+    emit_error(usage_error(exc, command_path=command_path), json_mode=True)
+    return typer.Exit(getattr(exc, "exit_code", _USAGE_EXIT_CODE))
+
+
+def _command_path(exc: typer.TyperException, default: str) -> str:
+    err_ctx = getattr(exc, "ctx", None)
+    return str(getattr(err_ctx, "command_path", "") or default)
+
+
 def _flags(ctx: ClickContext) -> AppContext:
     obj = ctx.obj
     if isinstance(obj, AppContext):
@@ -68,12 +88,34 @@ def _flags(ctx: ClickContext) -> AppContext:
 class LandedGroup(TyperGroup):
     """Root command group that renders every error the Landed way."""
 
+    def make_context(
+        self,
+        info_name: str | None,
+        args: list[str],
+        parent: ClickContext | None = None,
+        **extra: Any,
+    ) -> ClickContext:
+        """Parse the root options; with ``--json``, usage errors become a JSON error object."""
+        json_requested = parent is None and _JSON_FLAG in args
+        try:
+            ctx = super().make_context(info_name, args, parent=parent, **extra)
+        except typer.TyperException as exc:
+            if not json_requested:
+                raise
+            raise _json_usage_exit(exc, _command_path(exc, info_name or "landed")) from exc
+        ctx.meta[_JSON_FLAG] = json_requested
+        return ctx
+
     def invoke(self, ctx: ClickContext) -> Any:
         """Run the command; turn exceptions into the error panel / JSON error + exit code."""
         try:
             return super().invoke(ctx)
         except _PASSTHROUGH:
             raise
+        except typer.TyperException as exc:  # Click usage errors (exit 2) from sub-commands
+            if not (_flags(ctx).json or ctx.meta.get(_JSON_FLAG)):
+                raise
+            raise _json_usage_exit(exc, _command_path(exc, ctx.command_path)) from exc
         except LandedError as err:
             flags = _flags(ctx)
             emit_error(err, json_mode=flags.json, verbose=flags.verbose)

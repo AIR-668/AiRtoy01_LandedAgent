@@ -285,6 +285,13 @@ def test_emit_human(capsys: pytest.CaptureFixture[str]) -> None:
     assert '{"k": 1}' in out
 
 
+def test_emit_human_does_not_parse_markup(capsys: pytest.CaptureFixture[str]) -> None:
+    ui.emit({"[bold]key[/bold]": "/srv/[old]/vault"}, json_mode=False)
+    out = capsys.readouterr().out
+    assert "[bold]key[/bold]" in out
+    assert "/srv/[old]/vault" in out
+
+
 def test_emit_error(capsys: pytest.CaptureFixture[str]) -> None:
     err = LandedError("坏了", fix="修好")
     ui.emit_error(err, json_mode=True)

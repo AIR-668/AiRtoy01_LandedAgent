@@ -257,6 +257,25 @@ def test_network_is_blocked_but_loopback_is_allowed() -> None:
         sock.connect_ex(("example.com", 80))
 
 
+def test_dns_is_blocked_but_loopback_resolves() -> None:
+    import socket
+
+    from tests.conftest import NetworkBlockedError
+
+    with pytest.raises(NetworkBlockedError):
+        socket.getaddrinfo("example.com", 443)
+    with pytest.raises(NetworkBlockedError):
+        socket.getaddrinfo(b"example.com", 443)
+    with pytest.raises(NetworkBlockedError):
+        socket.gethostbyname("example.com")
+    with pytest.raises(NetworkBlockedError):
+        socket.gethostbyname_ex("example.com")
+    assert socket.getaddrinfo("localhost", 80)
+    assert socket.getaddrinfo("127.0.0.1", 80, type=socket.SOCK_STREAM)
+    assert socket.getaddrinfo(None, 0, flags=socket.AI_PASSIVE)  # binding a local port
+    assert socket.gethostbyname("127.0.0.1") == "127.0.0.1"
+
+
 def test_settings_env_vars_are_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
     import os
 

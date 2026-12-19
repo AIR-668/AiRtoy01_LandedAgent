@@ -49,6 +49,37 @@ def test_usage_errors_exit_2() -> None:
     assert "YYYY-MM-DD" in result.output
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--json", "no-such-command"],
+        ["--json", "--bogus"],
+        ["--json", "llm", "usage", "--day", "2026-13-01"],
+        ["--json", "config", "show", "--nope"],
+        ["config", "show", "--json"],  # misplaced global flag: still answer in JSON
+    ],
+)
+def test_usage_errors_in_json_mode(args: list[str]) -> None:
+    result = run(*args)
+    assert result.exit_code == 2
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "usage_error"
+    assert payload["error"]["why"]
+    assert "--help" in payload["error"]["fix"]
+    assert set(payload["error"]) == {"code", "what", "why", "fix", "details"}
+
+
+def test_bracketed_paths_render_literally(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    vault = tmp_path / "[old]" / "vault"
+    monkeypatch.setenv("LANDED_VAULT_PATH", str(vault))
+    config.reset_settings_cache()
+    for command in (["config", "show"], ["config", "paths"]):
+        result = CliRunner().invoke(app, command, env={"COLUMNS": "400", "NO_COLOR": "1"})
+        assert result.exit_code == 0, result.output
+        assert str(vault) in result.stdout, command
+
+
 def test_config_show_human(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", fake_key())
     config.reset_settings_cache()
@@ -265,7 +296,7 @@ def test_console_script_entry_point(landed_home: Path) -> None:
         "import sys; from landed_agent.cli import app; sys.argv = ['landed', *sys.argv[1:]]; app()"
     )
     env = {"LANDED_HOME": str(landed_home), "LANDED_TIMEZONE": "Nowhere/Land", "PATH": ""}
-    done = subprocess.run(  # noqa: S603 - fixed interpreter and arguments
+    done = subprocess.run(
         [sys.executable, "-c", code, "--json", "config", "show"],
         capture_output=True,
         text=True,

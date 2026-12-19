@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from landed_agent.config import Settings, VaultPaths, get_settings, reset_settings_cache
+from landed_agent.logging_setup import clear_registered_secrets
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _ENV_NAME = re.compile(r"^\s*#?\s*([A-Z][A-Z0-9_]*)\s*=", re.MULTILINE)
@@ -28,13 +29,13 @@ ENV_NAMES = _example_env_names()
 
 _real_connect = socket.socket.connect
 _real_connect_ex = socket.socket.connect_ex
+_real_getaddrinfo = socket.getaddrinfo
+_real_gethostbyname = socket.gethostbyname
+_real_gethostbyname_ex = socket.gethostbyname_ex
 _LOOPBACK_NAMES = {"localhost", "localhost.localdomain", "ip6-localhost"}
 
 
-def _is_allowed(sock: socket.socket, address: Any) -> bool:
-    if getattr(socket, "AF_UNIX", None) is not None and sock.family == socket.AF_UNIX:
-        return True
-    host = address[0] if isinstance(address, tuple) and address else address
+def _is_loopback_host(host: Any) -> bool:
     if isinstance(host, bytes):
         host = host.decode()
     if not isinstance(host, str):
@@ -45,6 +46,13 @@ def _is_allowed(sock: socket.socket, address: Any) -> bool:
         return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
     except ValueError:
         return False
+
+
+def _is_allowed(sock: socket.socket, address: Any) -> bool:
+    if getattr(socket, "AF_UNIX", None) is not None and sock.family == socket.AF_UNIX:
+        return True
+    host = address[0] if isinstance(address, tuple) and address else address
+    return _is_loopback_host(host)
 
 
 class NetworkBlockedError(RuntimeError):
@@ -63,9 +71,28 @@ def _guarded_connect_ex(self: socket.socket, address: Any) -> Any:
     return _real_connect_ex(self, address)
 
 
+def _guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+    # None / "" = local wildcard (servers binding a port); everything else must be loopback.
+    if host not in (None, "", b"") and not _is_loopback_host(host):
+        raise NetworkBlockedError(f"DNS lookups are disabled in tests (tried {host!r}).")
+    return _real_getaddrinfo(host, *args, **kwargs)
+
+
+def _guarded_gethostbyname(host: str) -> str:
+    if not _is_loopback_host(host):
+        raise NetworkBlockedError(f"DNS lookups are disabled in tests (tried {host!r}).")
+    return _real_gethostbyname(host)
+
+
+def _guarded_gethostbyname_ex(host: str) -> Any:
+    if not _is_loopback_host(host):
+        raise NetworkBlockedError(f"DNS lookups are disabled in tests (tried {host!r}).")
+    return _real_gethostbyname_ex(host)
+
+
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
-    """Fresh LANDED_HOME, no settings env vars, clean settings cache, no network."""
+    """Fresh LANDED_HOME, no settings env vars, clean caches, no network (connect + DNS)."""
     home = tmp_path / "landed_home"
     home.mkdir()
     monkeypatch.setenv("LANDED_HOME", str(home))
@@ -73,9 +100,14 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
     monkeypatch.setattr(socket.socket, "connect_ex", _guarded_connect_ex)
+    monkeypatch.setattr(socket, "getaddrinfo", _guarded_getaddrinfo)
+    monkeypatch.setattr(socket, "gethostbyname", _guarded_gethostbyname)
+    monkeypatch.setattr(socket, "gethostbyname_ex", _guarded_gethostbyname_ex)
     reset_settings_cache()
+    clear_registered_secrets()
     yield
     reset_settings_cache()
+    clear_registered_secrets()
 
 
 @pytest.fixture
