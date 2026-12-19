@@ -256,7 +256,7 @@ KPI 卡片内边距 `12px 16px`、间距 `12px`；callout 之间 1 个空行；�
               landed vault set-status stripe-swe-20261218 Tailored --note "…"
 ```
 
-`--json` 模式下出错输出 `{"ok": false, "error": {"code": "status_transition_invalid", "what": "…", "why": "…", "fix": "…"}}`，三个字段和上面三行一一对应（对应 `LandedError`）。Traceback 只在 `--verbose` 时显示。
+`--json` 模式下出错输出 `{"ok": false, "error": {"code": "invalid_transition", "what": "…", "why": "…", "fix": "…"}}`，三个字段和上面三行一一对应（对应 `LandedError`）。Traceback 只在 `--verbose` 时显示。
 
 ### 7.4 成功文案：做了什么 + 结果在哪里 + 下一步
 
@@ -384,7 +384,7 @@ ANSI = Theme({  # 跟随终端自身配色；.badge 变体与基础样式相同
 
 **面板**：`Panel(…, box=box.ROUNDED, title_align="left", border_style="ld.border", padding=(0, 1), expand=False)`。面板只用于两种场景：确认危险操作（`border_style="ld.level.warning"`）和多段汇总。普通结果不要套面板。
 
-**`--json`**：完全绕过 rich。stdout 只输出一个 JSON（`ensure_ascii=False`，结构为 `{"ok": true, "data": …}`），不输出颜色、spinner、进度；日志只在 `--verbose` 时输出到 stderr。
+**`--json`**：完全绕过 rich。stdout 只输出一个 JSON（`ensure_ascii=False`，结构为扁平的 `{"ok": true, …字段}`，出错为 `{"ok": false, "error": {…}}`，见 `docs/dev/INTERFACES.md` §0），不输出颜色、spinner、进度；日志只在 `--verbose` 时输出到 stderr。
 
 `landed doctor` 的样子：
 

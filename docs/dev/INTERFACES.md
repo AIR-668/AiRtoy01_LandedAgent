@@ -26,9 +26,9 @@
 ### `errors.py`
 ```python
 class LandedError(Exception):
-    code: ClassVar[str] = "landed_error"; exit_code: ClassVar[int] = 1
+    code: str = "landed_error"; exit_code: int = 1; title: str = "出错了"   # class defaults
     def __init__(self, what: str, why: str = "", fix: str = "", *, code: str | None = None,
-                 details: dict[str, Any] | None = None) -> None
+                 title: str | None = None, details: dict[str, Any] | None = None) -> None
     def to_dict(self) -> dict[str, Any]   # {"code","what","why","fix","details"}
 # Subclasses (code / exit_code):
 ConfigError("config_error") · MissingCredentialError("missing_credential") ·
@@ -77,8 +77,9 @@ CLI: `landed config show`, `landed config paths`.
 
 ### `ui.py` (design tokens → code; values come from `docs/DESIGN_SYSTEM.md`)
 ```python
-@dataclass(frozen=True) class Token: key; label_en; label_zh; emoji; glyph; rich_style;
-    light_fg; light_bg; dark_fg; dark_bg; excel_fill; excel_font
+@dataclass(frozen=True) class Token: key; label_en; label_zh; full_label; emoji; glyph; ascii_glyph;
+    rich_style (theme style name, e.g. "ld.status.oa"); light_fg; light_bg; dark_fg; dark_bg;
+    excel_fill (None for Skip); excel_font
 STATUS_TOKENS: dict[str, Token]   # keys = JobStatus values
 TIER_TOKENS: dict[str, Token]     # "A","B","C","Skip"
 LEVEL_TOKENS: dict[str, Token]    # "success","info","warning","error"
@@ -88,7 +89,9 @@ def status_text(status: str) -> Text          # icon + label, styled
 def tier_text(tier: str) -> Text
 def print_success(message: str, *, where: str | None = None) -> None
 def print_warning(message: str, *, fix: str | None = None) -> None
-def print_error(err: LandedError, *, verbose: bool = False) -> None   # 3-part panel
+def print_error(err: LandedError, *, verbose: bool = False) -> None   # "✗ title" + 发生了什么/为什么/下一步 (no box; DESIGN_SYSTEM §7.3)
+# also: AppContext / app_context(ctx) (json, verbose), emit_error, print_info, usd, make_table, glyph,
+#       use_ascii (LANDED_ASCII=1 or non-UTF-8 stream), detect_theme_mode (LANDED_THEME), build_theme
 def emit(data: Mapping[str, Any], *, json_mode: bool, human: Callable[[], None] | None = None) -> None
 ```
 
@@ -432,13 +435,14 @@ class DedupStore:                    # context manager; implements StatusHistory
     def mark_applied(self, job_id: str, *, applied_at: datetime | None = None) -> None
     def is_applied(self, job_id: str) -> bool
     def record_status(...)  # StatusHistorySink
-    def status_history(self, job_id: str) -> list[StatusChange]
+    def status_history(self, job_id: str | None = None, *, since: datetime | None = None) -> list[StatusChange]
     def is_email_processed(self, message_id: str) -> bool
     def mark_email_processed(self, message_id: str, *, thread_id: str | None, job_id: str | None,
                              category: str, processed_at: datetime | None = None) -> None
     def stats(self) -> dict[str, int]
 # v2 tables: jobs_seen(url_hash PK, fingerprint IDX, company, title, location, url, source, first_seen,
-#            job_id, applied_at) · status_history(id PK, job_id IDX, from_status, to_status, note, source, at)
+#            job_id) · applications(job_id PK, applied_at) · status_history(id PK, job_id IDX, from_status,
+#            to_status, note, source, at)
 #            · processed_emails(message_id PK, thread_id, job_id, category, processed_at)
 ```
 
