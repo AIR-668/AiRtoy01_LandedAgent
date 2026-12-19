@@ -1,0 +1,47 @@
+# ── Private data: NEVER commit ─────────────────────────────────────────────
+# Real Obsidian vault (resumes, job notes, emails, interview notes)
+vault/
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+.mcp.json
+credentials.json
+token.json
+*.token.json
+client_secret*.json
+# Local databases
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+# Claude Code local overrides
+.claude/settings.local.json
+
+# ── Python ──────────────────────────────────────────────────────────────────
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# ── Runtime artefacts ───────────────────────────────────────────────────────
+logs/
+*.log
+*.lock.pid
+.landed/
+tmp/
+
+# ── OS / editors ────────────────────────────────────────────────────────────
+.DS_Store
+.idea/
+.vscode/
+*.swp

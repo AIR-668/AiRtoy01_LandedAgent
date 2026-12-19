@@ -1,0 +1,14 @@
+Landed Agent
+Copyright 2026 AIR-668 and Landed Agent contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product depends on third-party open-source libraries that are installed
+through pyproject.toml and are NOT redistributed in this repository. Their
+licenses are listed in docs/REFERENCES.md.
+
+Third-party code copied or adapted into this repository (if any) is listed
+below together with its source URL and original license. Each such file also
+carries a header comment naming its origin.
+
+(none yet)
