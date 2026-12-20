@@ -23,6 +23,7 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 __all__ = [
+    "NOTE_CSSCLASSES",
     "CompanyNote",
     "InterviewPrep",
     "JobNote",
@@ -34,6 +35,7 @@ __all__ = [
     "clean_company_name",
     "company_link",
     "plain_value",
+    "salary_display",
     "single_line",
     "to_wikilink",
     "wikilink_target",
@@ -204,6 +206,17 @@ def _to_str_list(value: Any) -> Any:
     return value
 
 
+#: Optional keys :meth:`JobNote.to_frontmatter` leaves out when they are ``None``.
+_OMIT_WHEN_NONE = frozenset({"cssclasses"})
+#: ``cssclasses`` of the job and company notes Landed creates (like the briefing / prep docs).
+NOTE_CSSCLASSES: tuple[str, ...] = ("landed-note",)
+
+
+def _css_list(value: Any) -> Any:
+    """``cssclasses``: absent stays ``None``; otherwise a list of strings like ``tags``."""
+    return None if value is None else _to_str_list(value)
+
+
 def _enum_lookup(enum: type[StrEnum], value: Any, default: StrEnum) -> Any:
     value = _blank_to_none(value)
     if value is None:
@@ -227,6 +240,72 @@ def plain_value(value: Any) -> Any:
     if isinstance(value, list | tuple | set | frozenset):
         return [plain_value(item) for item in value]
     return value
+
+
+_AMOUNT = r"(?:[$€£¥][ \t]?)?\d[\d,]*(?:\.\d+)?(?:[ \t]?[kKmM])?"
+_SALARY_RANGE = re.compile(
+    rf"(?P<low>{_AMOUNT})[ \t]*(?:-|–|—|~|～|\bto\b)[ \t]*(?P<high>{_AMOUNT})(?![\w.,])"
+)
+_AMOUNT_PARTS = re.compile(
+    r"(?P<sign>[$€£¥]?)[ \t]?(?P<number>\d[\d,]*(?:\.\d+)?)(?:[ \t]?(?P<unit>[kKmM]))?"
+)
+#: ``(suffix, size, step, lowest)``: an amount is shown in a unit only when it is a multiple of
+#: ``step`` (``$1.25M``, ``$185.5k``); the larger end picks the unit and both ends use it. M only
+#: when the low end is at least ``lowest`` (``$50,000 - $1,500,000`` is left as written).
+_SALARY_UNITS = (("M", 1_000_000, 10_000, 100_000), ("k", 1_000, 100, 0))
+
+
+def _scaled(sign: str, value: int, size: int, suffix: str) -> str:
+    if value == 0:
+        return f"{sign}0"
+    return f"{sign}{f'{value / size:,.2f}'.rstrip('0').rstrip('.')}{suffix}"
+
+
+def _range_display(low: str, high: str) -> str | None:
+    """``$180,000`` / ``$235,000`` → ``$180k–$235k``; ``None`` when it cannot be shown cleanly."""
+    lo, hi = (_AMOUNT_PARTS.fullmatch(part.strip()) for part in (low, high))
+    if lo is None or hi is None:
+        return None
+    ends = (lo, hi)
+    sign = lo["sign"] or hi["sign"]
+    if not sign and not (lo["unit"] or hi["unit"]):
+        return None  # two bare numbers (a year range, a count): not a salary range
+    if lo["unit"] and hi["unit"]:  # written with units already (`$900k–$1.2M`): kept, k lowered
+        return "–".join(
+            f"{sign}{end['number']}{'k' if end['unit'] in 'kK' else 'M'}" for end in ends
+        )
+    if lo["unit"] or hi["unit"] or "." in lo["number"] + hi["number"]:
+        return None  # `$180k - 235,000`, `$45.50 - $60`: left as written
+    return _one_unit(sign, [end["number"] for end in ends])
+
+
+def _one_unit(sign: str, numbers: list[str]) -> str | None:
+    """Whole amounts (``180,000``) in the larger end's unit; ``None`` when one is not clean."""
+    values = [int(number.replace(",", "")) for number in numbers]
+    for suffix, size, step, lowest in _SALARY_UNITS:
+        if max(values) >= size:
+            if any(value % step for value in values) or min(values) < lowest:
+                return None  # `$180,050 - $200,000`: no one clean unit for both ends
+            return "–".join(_scaled(sign, value, size, suffix) for value in values)
+    return "–".join(f"{sign}{number}" for number in numbers)  # `$45 - $60` → `$45–$60`
+
+
+def salary_display(text: str | None) -> str | None:
+    """A note's ``salary_range`` as shown, DESIGN_SYSTEM §7.6: ``$185k–$240k``.
+
+    Display only (the stored text is never changed). A range of two amounts uses an en dash
+    without spaces and one unit on both ends: ``$180k - $235k`` → ``$180k–$235k``,
+    ``$180,000 - $235,000`` → ``$180k–$235k``, ``$1,000,000 - $2,000,000`` → ``$1M–$2M``; the
+    currency sign is repeated on the upper end. A range that cannot be shown cleanly that way
+    (``$180,050 - $200,000``) and any other text are shown as written.
+    """
+    if text is None:
+        return None
+
+    def dash(match: re.Match[str]) -> str:
+        return _range_display(match["low"], match["high"]) or match[0]
+
+    return _SALARY_RANGE.sub(dash, text.strip())
 
 
 # ── job note (INTERFACES §2.1) ──────────────────────────────────────────────────────────────
@@ -279,6 +358,9 @@ class JobNote(BaseModel):
     gmail_thread_id: str | None = None
     receipt: str | None = None
     tags: list[str] = Field(default_factory=list)
+    #: Obsidian CSS classes (``[landed-note]`` on notes Landed creates); optional, left out of
+    #: :meth:`to_frontmatter` when absent so older notes keep their keys.
+    cssclasses: list[str] | None = None
 
     @field_validator("type", mode="before")
     @classmethod
@@ -350,6 +432,11 @@ class JobNote(BaseModel):
     def _tags(cls, value: Any) -> Any:
         return _to_str_list(value)
 
+    @field_validator("cssclasses", mode="before")
+    @classmethod
+    def _cssclasses(cls, value: Any) -> Any:
+        return _css_list(value)
+
     @property
     def company_name(self) -> str:
         """The company note name: ``"[[Tailspin Payments|Tailspin]]"`` → ``"Tailspin Payments"``."""
@@ -362,7 +449,9 @@ class JobNote(BaseModel):
         Dataview reads them as dates).
         """
         data: dict[str, Any] = {
-            name: plain_value(getattr(self, name)) for name in type(self).model_fields
+            name: plain_value(getattr(self, name))
+            for name in type(self).model_fields
+            if not (name in _OMIT_WHEN_NONE and getattr(self, name) is None)
         }
         for key, value in (self.__pydantic_extra__ or {}).items():
             data[key] = plain_value(value)
@@ -424,6 +513,7 @@ class CompanyNote(BaseModel):
     ats: str | None = None
     values_framework: str = "generic"
     tags: list[str] = Field(default_factory=list)
+    cssclasses: list[str] | None = None
 
     @field_validator("type", mode="before")
     @classmethod
@@ -458,6 +548,11 @@ class CompanyNote(BaseModel):
     @classmethod
     def _tags(cls, value: Any) -> Any:
         return _to_str_list(value)
+
+    @field_validator("cssclasses", mode="before")
+    @classmethod
+    def _cssclasses(cls, value: Any) -> Any:
+        return _css_list(value)
 
     @field_validator("values_framework", mode="before")
     @classmethod

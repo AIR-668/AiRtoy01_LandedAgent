@@ -18,6 +18,7 @@ trap cleanup EXIT
 printf '▶ CI for %s (%s) in %s\n' "$REF" "$SHA" "$WT"
 git -C "$ROOT" worktree add --detach "$WT" "$REF" >/dev/null
 cd "$WT"
-uv sync --all-extras --frozen --quiet
+# --locked: refuse a uv.lock that is out of date with pyproject.toml (works offline from the cache).
+uv sync --all-extras --locked --quiet
 bash scripts/ci_local.sh
 printf '✓ CI passed for %s (%s)\n' "$REF" "$SHA"

@@ -75,3 +75,15 @@ def test_ghosted_can_revive_and_rejected_is_terminal() -> None:
 def test_accepts_plain_strings() -> None:
     assert can_transition("Applied", "OA")  # type: ignore[arg-type]
     assert allowed_targets("Onsite") == [S.OFFER, S.REJECTED, S.GHOSTED]  # type: ignore[arg-type]
+
+
+def test_messages_name_each_status_once() -> None:
+    """``已获 Offer`` already holds the English: never ``已获 Offer Offer``."""
+    with pytest.raises(InvalidTransitionError) as info:
+        check_transition(S.DISCOVERED, S.OFFER)
+    err = info.value
+    assert err.what == "不能把状态从 已发现 Discovered 改为 已获 Offer"
+    assert "Offer Offer" not in f"{err.what} {err.why}"
+    with pytest.raises(InvalidTransitionError) as info:
+        check_transition(S.OFFER, S.ONSITE)
+    assert info.value.why.startswith("已获 Offer 只能流转到")

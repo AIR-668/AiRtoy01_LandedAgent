@@ -54,7 +54,7 @@ class VaultPaths(BaseModel):          # all absolute
     def ensure(self) -> None          # mkdir -p every directory (not files)
 class Settings(BaseSettings):         # env names = upper-case field names, see .env.example
     landed_vault_path: Path = Path("vault"); landed_db_path: Path | None = None
-    landed_timezone: str = "America/Los_Angeles"
+    landed_timezone: str = system_timezone()   # default: this computer's zone (IANA name)
     openai_api_key: SecretStr | None; openai_model_cheap: str; openai_embedding_model: str | None
     browser_use_model: str; llm_daily_budget_usd: float = 2.0
     gmail_credentials_path: Path = Path("credentials.json"); gmail_token_path: Path = Path("token.json")
@@ -71,6 +71,29 @@ class Settings(BaseSettings):         # env names = upper-case field names, see 
 def get_settings(**overrides: Any) -> Settings   # cached; overrides bypass cache
 def reset_settings_cache() -> None
 def today(settings: Settings | None = None) -> date
+def system_timezone() -> str          # detect_system_timezone().name
+class SystemZone(NamedTuple): name: str; source: str; exact: bool; note: str | None
+                                      # source: "TZ" | the /etc/localtime or /etc/timezone path |
+                                      # "offset"; exact=False → `name` is only the nearest whole-hour
+                                      # zone and `note` says why (half-hour offset, or no zone name:
+                                      # no DST) and to set LANDED_TIMEZONE (for doctor)
+def detect_system_timezone() -> SystemZone   # stdlib only. TZ first (":Asia/Shanghai" too; a path
+                                      # → the text after "zoneinfo/"; a POSIX rule without a DST
+                                      # part — "UTC0", "CST-8" — → its fixed offset, exact when a
+                                      # whole hour ("IST-5:30" → Etc/GMT-6, exact=False); a rule
+                                      # with DST → the current offset, exact=False); TZ empty or
+                                      # "/etc/localtime" → the /etc/localtime link (text after
+                                      # "zoneinfo/") → /etc/timezone → the current UTC offset as
+                                      # "Etc/GMT±N" (nearest whole hour; "UTC"). Every name must load
+                                      # as a ZoneInfo. An explicit LANDED_TIMEZONE always wins.
+def package_root() -> Path | None     # the source checkout that holds the installed package (walks up
+                                      # from landed_agent/__file__, resolved, to a pyproject.toml
+                                      # named landed-agent); ignores LANDED_HOME and the cwd. None
+                                      # for a wheel install. Used to trust the auto-mode `.env`.
+def parts_within(path: Path, folder: Path) -> tuple[str, ...] | None   # parts of path.resolve()
+                                      # below folder (() = folder itself), None outside / folder
+                                      # missing; each parent compared by os.path.samestat, so
+                                      # "VAULT" is "vault" on a case-insensitive disk
 def masked_settings(settings: Settings) -> dict[str, str]   # secrets → "sk-…a1b2 (set)" / "(not set)"
 ```
 CLI: `landed config show`, `landed config paths`.
@@ -267,10 +290,18 @@ prep_doc: "[[04_Interviews/2026-12-22_Northwind-Payments_OA_Prep]]"
 gmail_thread_id: "18c9f3a2b10e4d12"
 receipt: null                        # "[[99_Attachments/Receipts/<job_id>/receipt.png]]" after applying
 tags: [backend, distributed-systems, tier-A]
+cssclasses: [landed-note]            # optional; Obsidian styles (landed.css), as in briefing / prep docs
 ---
 ```
 Unknown keys written by the user are preserved (models use `extra="allow"`); key order is preserved
-on rewrite, new keys are appended.
+on rewrite, new keys are appended. `cssclasses` (optional, a list of strings like `tags`) is written
+as `[landed-note]` by `create_job_note` (`vault new-job`, `/scout`) unless the job already has its
+own; notes without it stay valid and are never given one on rewrite (`to_frontmatter` leaves it out
+while it is `None`). A value that is not a list of strings is a `vault validate` error.
+Dates must be real days: `next_deadline: 2026-02-30` (YAML reads it as a date, but there is no such
+day) is a `SchemaValidationError` naming the file, the field and its line (`应为 YYYY-MM-DD，而且
+这一天要真实存在`); `vault validate` lists it with the other errors and every other command skips
+the note with a warning (like any invalid note).
 
 Body sections (H2, exact titles, in this order):
 ```markdown
@@ -416,6 +447,7 @@ careers_url: "https://jobs.northwind.example"
 ats: "greenhouse"                      # greenhouse | lever | workday | ashby | other
 values_framework: "generic"            # amazon_lp | google | meta | generic
 tags: [fintech]
+cssclasses: [landed-note]              # optional; written by ensure_company_note on new notes
 ---
 ```
 Body sections: `## 概览`, `## 在招岗位` (Dataview query), `## 面试情报`, `## 价值观与 STAR 映射`.
@@ -445,13 +477,24 @@ class JobNote(BaseModel):                       # model_config: extra="allow", v
     resume_pdf: str | None = None; prep_doc: str | None = None
     gmail_thread_id: str | None = None; receipt: str | None = None
     tags: list[str] = []
+    cssclasses: list[str] | None = None         # optional (§2.1); omitted by to_frontmatter while None
     @property company_name -> str               # "[[Tailspin Payments|Tailspin]]" -> "Tailspin Payments"
     def to_frontmatter(self) -> dict[str, Any]  # contract key order (§2.1) + extras; dates stay `date`
+NOTE_CSSCLASSES = ("landed-note",)              # cssclasses of the job / company notes Landed creates
+def salary_display(text: str | None) -> str | None   # display only (DESIGN_SYSTEM §7.6): a range of
+                                      # amounts → "$185k–$240k" (en dash, no spaces, sign repeated,
+                                      # one unit for both ends, picked by the larger: "$180,000" →
+                                      # "$180k", "$1,000,000 - $2,000,000" → "$1M–$2M"; units as
+                                      # written are kept; 0 is "$0"; M only when the low end is
+                                      # ≥ 100k). A range with no clean common unit
+                                      # ("$180,050 - $200,000", "$50,000 - $1,500,000") and other
+                                      # text: unchanged
 class TimelineEntry(BaseModel): day: date; text: str
     def render(self) -> str                      # "- **2026-12-20**：text"
     @classmethod def parse(cls, line: str) -> TimelineEntry | None
 class CompanyNote(BaseModel): type="company"; name; domains: list[str]=[]; careers_url: str|None;
-    ats: str|None; values_framework: str = "generic"; tags: list[str]=[]   (extra="allow")
+    ats: str|None; values_framework: str = "generic"; tags: list[str]=[];
+    cssclasses: list[str]|None = None   (extra="allow")
 class InterviewPrep(BaseModel): type="interview_prep"; company; job_id; stage; interview_date: date|None;
     generated: date; sources: int = 0
 @dataclass(frozen=True) class JobRecord: path: Path; job: JobNote
@@ -466,10 +509,23 @@ ALLOWED_TRANSITIONS: Mapping[JobStatus, frozenset[JobStatus]]    # §2.2
 def allowed_targets(current: JobStatus) -> list[JobStatus]
 def can_transition(current: JobStatus, target: JobStatus) -> bool
 def check_transition(current: JobStatus, target: JobStatus, *, force: bool = False) -> None  # InvalidTransitionError
+def status_label(status: JobStatus) -> str    # "已发现 Discovered"; "已获 Offer" (English left out when
+                                              # the Chinese holds it); used by the CLI messages too
 ```
+`vault_io.set_status` re-raises an illegal move with two example commands in `fix`, each on its
+own line: a legal target (`landed vault set-status <job_id> Screen`) and the forced one
+(`landed vault set-status <job_id> <target> --force`; from a terminal status only the latter).
+Both repeat the given `--date` and `--note` (single-quoted; a note with a backtick or a control
+/ format character — Unicode `Cc` / `Cf`, e.g. a newline or U+202E — becomes `--note "…"`, so the
+command is always one code span on one line).
 
 ### `vault_io.py`
 ```python
+def shell_quote(value: str | Path) -> str     # always single-quoted for a POSIX shell ('it'\''s')
+def code_span(command: str) -> str            # "`command`", or the bare command when it holds a
+                                              # backtick (it would end the span early)
+def has_control_characters(text: str) -> bool # Cc / Cf characters (a newline breaks, a bidi control
+                                              # reorders a one-line command)
 SECTION_DIAGNOSIS = "匹配度诊断"; SECTION_TIMELINE = "邮件与状态时间线"; SECTION_JD = "原始 JD 归档"
 @dataclass class Note: path: Path; metadata: dict[str, Any]; content: str
 def atomic_write_text(path: Path, text: str) -> None          # tmp file in same dir + fsync + os.replace
@@ -495,6 +551,8 @@ def set_status(vault, ref: str, new_status: JobStatus, *, note: str = "", day: d
                history: StatusHistorySink | None = None) -> JobRecord
     # check_transition → status (+ applied_date when entering Applied and empty) → timeline
     # "状态 Old → New（note）" (+ "(manual override)" when forced) → history.record_status(...)
+    # The timeline gets safe_label(note) (one line; no HTML, Dataview, Templater, wikilink, tag or
+    # table syntax); the history row keeps the note as given. Existing entries are not rewritten.
 def ensure_company_note(vault, name: str, *, domains: Collection[str] = (), careers_url: str | None = None,
                         ats: str | None = None) -> Path      # creates 03_Companies/<Name>.md if missing (merges domains)
 ```
@@ -546,6 +604,64 @@ def export_tracker(vault: VaultPaths, *, out: Path | None = None, today: date | 
 `landed vault validate` (exit 4 on errors) · `landed vault list [--status S] [--tier T]` ·
 `landed vault show <ref>` · `landed vault new-job --company C --role R [--url --location --source --tier --score --jd-file --date]` ·
 `landed vault set-status <ref> <status> [--note] [--date] [--force]` · `landed export excel [--out PATH]`.
+
+As built (fix round, `cli_vault.py`):
+- Usage errors raised by a command body are `cli_vault.VaultUsageError` (`LandedError`, exit 2,
+  title 「命令参数有误」); nothing is written.
+- `new-job --jd-file` reads only a regular file of at most `JD_MAX_BYTES` (1 MiB) in the vault's JD
+  folder `<vault>/.landed/jd/` (`cli_vault.jd_folder(vault)`, `JD_STATE_FOLDER`), at any depth;
+  nothing else (no other vault folder, not the project folder, so a `LANDED_HOME=/` or
+  `LANDED_VAULT_PATH=~` prefix never widens it: with the latter only `~/.landed/jd/` counts).
+  Refused (exit 2, `jd_file_not_allowed`), nothing written:
+  - a path (resolved; symlinks count where they point) outside the JD folder. Membership is
+    `config.parts_within` (device and inode of each parent), so `VAULT/…` on a case-insensitive
+    disk is the vault. `fix` gives the exact commands, each on its own line, paths
+    single-quoted: `mkdir -p '<vault>/.landed/jd' && cp '<the file>' '<vault>/.landed/jd/'`,
+    then `--jd-file '<vault>/.landed/jd/<name>'` — but only when the copy would pass every rule
+    (`_may_copy`): a regular file (resolved) with one link and a JD-like extension (`.md`,
+    `.markdown`, `.txt`, `.text`, `.html`, `.htm`, both names), outside the JD folder (the path
+    and its target), no hidden part anywhere in the path (`~/.ssh`, `~/.aws`, `.landed`; `..` is
+    not hidden), no secret name, not a settings secret (inode), not an /apply receipt, ≤ 1 MiB,
+    no backtick or control character, and no `jd/<name>` yet (`os.path.lexists`: a file or a
+    link there would be overwritten or written through; the fix then says the name is taken).
+    Otherwise (and when `.landed` / `jd` is a link: named) the generic advice without a
+    command, so the JSON never hands an agent the way to copy a refused file in. A link in the
+    JD folder pointing out is named (「`<path>` 是符号链接，指向 JD 文件夹外面」);
+  - hidden path components below the JD folder (`.private/`, `.env`);
+  - key / credential / key-store / database names, whole-name patterns compared
+    case-insensitively (`_SECRET_NAMES`: `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`,
+    `id_xmss*`, `client_secret*.json`, `service-account*.json`, `secrets.y*ml`, `*netrc`,
+    `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`, `*.jks`, `*.keystore`,
+    `*.keychain-db`, `*.kdbx`, `*.db`, `*.db-*`, `*.sqlite*`), and for anything but `.md` /
+    `.markdown` also `_SECRET_NAMES_BUT_MARKDOWN` (`credentials`, `credentials.*`,
+    `*[-_.]credentials(.*)`, `token`, `token.*`, `*[-_.]token(.*)`, `*kubeconfig*`):
+    `credentials-engineer.md`, `credentials.md`, `design-token.md` are ordinary notes;
+  - the open: the resolved vault root, then `.landed`, `jd` and every folder below it are opened
+    with `O_DIRECTORY | O_NOFOLLOW` relative to the one before (`dir_fd`), the file with
+    `O_NOFOLLOW | O_NONBLOCK`; a link on the way (`ELOOP` / `ENOTDIR`) is refused, never
+    followed: the refusal `lstat`s the folders and names the link while it is there
+    (「`<path>` 是符号链接，JD 文件夹里不能有链接」; for `.landed` / `jd` the fix is to make it a
+    plain folder), else says it was swapped after the check. The folder descriptors are closed;
+  - the descriptor (`fstat`): not a regular file (a FIFO), more than one hard link
+    (`st_nlink > 1`), or the same file (`st_dev`, `st_ino`) as one the settings name (Gmail
+    credentials / token, `env_file_path()`, `project_root()/.env`, `db_path`) under any name.
+  - the text: a private key block (`PRIVATE KEY-----`), `"refresh_token"`, `"client_secret"` or
+    `aws_secret_access_key` (any case) → `jd_file_not_allowed`, naming what was found.
+  Over 1 MiB → `jd_file_too_large` (exit 2). Not UTF-8 → `jd_file_unreadable` (exit 1).
+- `set-status --date` after today (`config.today()`, `LANDED_TIMEZONE`) → exit 2 `future_date`
+  (`details`: `date`, `today`).
+- `new-job --json` `job` is the note as written (`vault_io.load_job`), `cssclasses` included.
+- Human output names statuses as 中文 + English (`从 已定制 Tailored 改为 已投递 Applied`, `已经是
+  在线测评 OA`; `已获 Offer` alone; `state_machine.status_label`). JSON keeps the machine values.
+- `vault show` prints 薪资 through `schemas.salary_display` (`$180k - $235k` → `$180k–$235k`);
+  the note and the JSON keep the stored text.
+- `vault show` prints 简历 / 面试准备 / 笔记 last, as vault paths (`vault/99_Attachments/Resumes/…pdf`,
+  a link without an extension is a `.md` note), each on one hanging line aligned with the other
+  values; a long path is never folded inside a name (it may run past the edge). JSON unchanged.
+- `vault list` never cuts 状态 or the countdown: after the §8.1 drop order (评级 → 匹配分), 公司 /
+  岗位 shrink below their minimum (to 4 cells), then 截止/面试日 takes two lines (date, then
+  （还剩 N 天）), and only then do 状态 / 截止/面试日 wrap; job_id rules are unchanged (own muted
+  line under its row, folded when wider than the terminal).
 
 ## 4. Stage 3 — résumé engine (Milestone 1)
 
@@ -1225,7 +1341,20 @@ Deviations from / additions to the contract above (all backwards-compatible):
     raises for every `landed … apply … submit` (and for `apply start` without `--json` or with an
     env / `--env-file` / `LANDED_ENV_FILE` prefix). In a terminal it is the 「1 提交」 choice.
   - **Auto mode** only from the user's own env file: `effective_mode(settings) -> (mode, warning)`
-    returns `assist` plus a warning when `APPLY_MODE` (any case) is in `os.environ`. Auto also
+    returns `assist` plus a warning (「APPLY_MODE=auto 已忽略（按 assist 处理）：<reason>」, the
+    reason names the actual cause) when `APPLY_MODE` (any case) is in `os.environ`, and (fix
+    rounds) also when:
+    - there is no source checkout (`config.package_root()` is None), or `project_root()` is not
+      that checkout (`LANDED_HOME` or a `pyproject.toml` in the current directory moved it;
+      `LANDED_HOME` equal to the checkout is fine);
+    - `LANDED_ENV_FILE` names a file other than `<checkout>/.env` (it still supplies every other
+      setting, but not auto);
+    - `<checkout>/.env` (by `lstat`) is missing, a symlink, not a regular file, has more than one
+      hard link, or is inside the vault (`settings.paths.root`; `config.parts_within`, by device
+      and inode, so a case variant of the project folder as the vault counts; the vault may not
+      be the project folder or one of its parents, the default `<project>/vault` is fine);
+    - that file does not itself say `APPLY_MODE=auto`.
+    Auto also
     refuses the example profile. `submit_application(decided_by="auto")` raises
     `auto_not_enabled` / `profile_example` (exit 5) otherwise. The auto path's JSON is
     `{"result": ApplyResult, "auto_submitted": true}`.
@@ -1608,6 +1737,30 @@ Deviations from / additions to the contract above (all backwards-compatible):
         free port, with no `LANG`;
       - `test_preflight_confirms_the_job_search_chrome_by_its_process`: the test Chromium, via
         the CLI. It replaces the e2e strict xfail.
+- **Fix round (2026-12-19).**
+  - **One apply command per job.** `job_lock(vault, job_id)` (context manager) holds an exclusive,
+    non-blocking `fcntl.flock` on `vault/.landed/apply/<job_id>/.lock` (`LOCK_FILE`), opened with
+    `O_NOFOLLOW | O_CLOEXEC`, mode 0600, regular files only. `O_NOFOLLOW` covers only the last
+    part, so `_private_dir` also checks `.landed`, `.landed/apply` and `apply/<job_id>` with
+    `lstat` (before and after creating them, before the `chmod 0700`): a symlink or a non-folder
+    → `VaultError` `apply_dir_unsafe` (`details.path`), nothing created or changed there.
+    `start_application`, `submit_application`, `abort_application` and `resolve_application` run
+    inside the lock (start and submit refuse a headless run first, before any file is created;
+    abort and resolve on a job without an `apply/<job_id>/` folder run without the lock and create
+    nothing). A second command for the same job fails at once with `ApplyBusyError` (`LandedError`,
+    code `apply_busy`, exit 1, title 「这个岗位正在处理」, `details.job_id`; fix: wait, then
+    `apply preflight <job_id>`); nothing is changed. A lock file that cannot be opened (a symlink,
+    not a regular file) → `VaultError` `apply_lock_failed`. The lock goes away with the process
+    (the empty `.lock` file stays).
+  - **Never downgrade a sent submit.** `_save_session` re-reads `session.json` before writing: on
+    disk `SUBMITTED` may only stay `SUBMITTED`, `SUBMITTED_UNCONFIRMED` only become `SUBMITTED`;
+    otherwise `ConfirmationRequired` (`already_submitted` / `submit_unconfirmed`, exit 5) and the
+    file is left as it is. `start_application` also re-reads the state after filling and before
+    it writes the screenshot, packet or session.
+  - **CAPTCHA after the click.** Only while the form's submit button is still on the page does a
+    CAPTCHA (or an empty required field) after the click mean "not submitted"
+    (`REVIEW_REQUIRED`). A CAPTCHA page without the form is like any page without a confirmation:
+    `SUBMITTED_UNCONFIRMED` (`apply resolve` decides).
 
 ## 9. Stage 8 — experience layer
 
@@ -1956,3 +2109,169 @@ Deviations from / additions to the contract above (all backwards-compatible):
   the company or role instead), and `macos_command` lets a short first or second bullet give the
   room it does not need to the other one.
   Dashboard: the 7-day table's 备战手册 cell says 「—」, not 「待生成」, once the interview is over.
+
+### Guard hook limits (v1.0)
+
+`.claude/hooks/guard.py` (PreToolUse, kept Python 3.9-compatible for `/usr/bin/python3`) refuses
+file-tool and Bash writes into what only the landed CLI writes. Each area has its own message:
+
+- `Master_Resume.md` (iron rule 1);
+- `vault/.landed/apply/` and `vault/99_Attachments/Receipts/` (iron rule 4: use `landed apply
+  abort` / `apply resolve`);
+- `vault/.landed/intel/` (iron rule 9: use `landed intel search` / `intel fetch`);
+- SQLite files: `*.db`, `*.sqlite`, `*.sqlite3` anywhere, and the exact `LANDED_DB_PATH` with its
+  `-wal` / `-shm` / `-journal` files. To look inside, use `sqlite3 <db> 'select …'` or
+  `landed --json vault list`; to back up, copy to a name that does not end in `.db`.
+
+Every path is checked as written and as resolved (`~`, `..`, symlinks). Bash commands are read by a
+tokenizer: newlines and `\`-continuations are joined, `$'…'` is decoded, `$IFS` splits words, and
+`bash -c` / `su -c` / `eval` / `| sh` / `<<<` / `sh -s` are unpacked, up to three levels. Text piped
+into a shell is read as printed, with printf / `echo -e` / zsh `print` escapes decoded and a leading
+`--` / `-` dropped (`printf 'rm x\n' | sh`, `print -r -- 'rm x' | zsh`). Commands in `$(…)`,
+backticks and `<(…)` are checked too, also inside double quotes, `${…}` and an unquoted here-doc
+body (the shell runs them there). A substitution inside double quotes stays one piece of its word,
+exactly as the scanner found it, so quotes inside it do not split the word
+(`eval "$(echo 'sh -c "rm -rf vault"')"` hands eval the whole substitution).
+
+Where the shell runs what a substitution prints (`$(…)` or backticks as the command itself,
+`eval $(…)`, `eval "$(…)"`, `sh -c "$(…)"`, `sh <(…)`, `source <(…)`, `. <(…)`), that output is
+checked as commands too. It is computed when it comes from `echo`, `printf`, zsh `print` or `cat`
+of a here-doc or here-string, and the shell does not expand anything in it first. Otherwise
+(another program, `$x`, a nested `$(…)` or backticks, unbalanced quotes) the guard asks, for
+`eval`, `sh -c`, `source` / a shell reading `<(…)`, and a substitution that is the whole command
+(`$(curl …)`). It does not ask when
+the output is only the program's name (`$(which python3) -m pytest`) or is not run at all
+(`x=$(…)`, `cd "$(git rev-parse --show-toplevel)"`, a commit message built with `$(cat <<'EOF' …)`).
+
+Here-doc bodies are found by a scanner that skips quotes, `$'…'`, comments, `${…}` and arithmetic
+(`((…))`, `$((…))`, `$[…]`), so `echo ${x//<<}` or `$[1<<2]` is not taken for a here-doc. A body ends
+at the line that is exactly its delimiter (after leading tabs for `<<-`), as in bash and zsh. Text
+in a body is not a command (`cat <<'EOF' > notes.md`), but the guard still reads a body as commands
+when it is not sure where the body ends: the delimiter never comes, the here-doc sits inside
+`$(…)` or backticks (bash 3.2 and zsh end those differently), or the scan ends inside a quote or
+bracket. A body fed to an interpreter is checked as code, and so is the rest of the command after
+an interpreter line whose `<<` the scan did not take for a here-doc. These are writes:
+
+- redirects: `>`, `>>`, `&>`, and zsh's `>|` / `>!` / `>>!` / `>>|`;
+- `tee`, `touch`, `rm`, `truncate`, `dd of=`, `sed -i`, sed's `w` command and `s///w` flag, and
+  awk's `> "file"` and `system()`;
+- `cp` / `mv` / `ln` / `rsync` / `install` / `ditto` / `scp`: the target, and the source's name
+  inside the target when the target is or may be a directory (a trailing `/`, an existing
+  directory, two or more sources, `-t` / `--target-directory`, rsync). Options are parsed GNU/BSD
+  style, so `-sSo out`, `-oout`, `--output=out` and `rsync … --exclude foo` all read right;
+- a folder copied, moved or unpacked (`tar -x -C`, `unzip -d`) onto a folder that is or holds
+  Landed state: `vault/.landed/`, `vault/99_Attachments/`, or any folder that holds `.landed/`,
+  `vault/.landed/` or `99_Attachments/Receipts/` (the vault, the project folder, another checkout,
+  an earlier backup). This has its own message, which says the target already holds Landed state;
+- `curl -o` / `--output` / `-c` / `-D`, `wget -O` / `-P`, `tar -c -f <file>` and `tar -x -C <dir>`,
+  `unzip -d <dir>`, `patch <file>` / `-o` (and the files named in a here-doc diff), and
+  `python -m json.tool in out`;
+- `sqlite3` on a database (any non-option argument, and any file named by `attach` / `.open` /
+  `.backup` / `.output` …) with SQL that writes (`insert`, `update`, `delete`, `drop`, `alter`,
+  `create`, statement-initial `replace`, `vacuum`, `.import`, `.restore` …) or with SQL it cannot
+  see (`-init`, `< q.sql`, a pipe). String literals and comments are stripped first, so
+  `like '%update%'` and `replace(company, …)` are reads. Every sqlite3 value option (`-cmd`,
+  `-key`, `-nonce`, `-lookaside N N` …) is skipped correctly;
+- code that python / node / perl / ruby / php / … runs (`-c`, `-e`, a here-doc, `echo … |
+  python3`) and that both writes and names the protected path: `open()` with a `w` / `a` / `x` /
+  `+` mode, `os.open` with write flags, `Path(…).write_*` / `.open('w')` / `.replace(` /
+  `.rename(` / `.unlink(`, `os.remove` / `shutil.*`, node's `fs.*Sync` writes and
+  `createWriteStream`, perl's `open F, ">path"`; SQL passed to `.execute(` / `.executemany(` /
+  `.executescript(` (node: `.exec(` / `.prepare(`) that writes, judged on the call's string
+  literals with SQL quotes and comments dropped (all of the code's literals when the SQL is built
+  at run time); and a command passed to `os.system` / `subprocess.*` / `Popen` / `execSync` /
+  perl-ruby-php `system()`, when that command, read as a shell command, writes protected state, or
+  when it is built at run time (a variable, `+`, an f-string, `"$var"`) and the code names a
+  protected path.
+
+Reads stay allowed: `cat`, `jq`, `open(path)` / `json.load(open(path))`, `platform.system()`,
+`subprocess.run(['git', 'status'])`, `dict.update(…)`, `sqlite3.connect(db).execute('select …')`,
+`cp` out of the state to a name that is not a database, `sqlite3 … 'select …'`, `tar -t` /
+`unzip -l`, `test -f` / `ls` alone. The landed CLI itself (`uv run landed … --out …`) and commit
+messages are not affected. (A separate check, the apply prompt, still asks about a `python3 -c '…'`
+whose quoted code names a word `landed` next to spaces, such as a `vault/.landed/landed.db` path;
+the same code in a here-doc is not asked about.)
+
+Secrets are refused by their own name or by the name a symlink resolves to (Read / Grep / Bash
+too); only the exact `.env.example` is a template (`.env.example.bak`, `.env.production.local` are
+secrets). An existence check (`test -f .env`, `[ -e .env ]`, `ls -la`) passes only when it is the
+whole segment, so `ls x; cat .env` is refused.
+
+Git, gh and vault rules are read from the words of each command, quotes and backslashes removed,
+wherever the command runs: nested shells, substitutions, a here-doc or text fed to a shell, code's
+`os.system(…)`, and behind a runner (`uv run`, `uvx`, `xargs`, `find -exec`, `watch`, `parallel`,
+`poetry` / `pipx` / `hatch` / `pdm run`, `npx`, `xcrun`, `script` (also `script -c`), `sudo`, `doas`,
+`nice`, `nohup`, `time`, `timeout`, `caffeinate`, `arch -arm64`, `stdbuf` …). They are:
+
+- iron rule 7: force pushes (`--force`, `--force-with-lease`, `-f`, `+ref`) and pushes that delete
+  or prune remote refs (`--delete`, `-d`, `:ref`, `--mirror`, `--prune`);
+- the privacy gate: `--no-verify` (commit, push, merge, rebase, am, cherry-pick) and `commit -n`;
+- `git reset --hard`, `git clean -x` / `-X`, and `git commit` while the current branch is `main`
+  or `develop` (with `git -C <dir>`, the branch checked out in that folder; other commands such as
+  `git -C <develop-worktree> merge` are not affected);
+- `gh api` with `-X` / `--method` DELETE, PUT or PATCH, and `gh repo|release|secret|variable|ruleset
+  delete`;
+- deleting `vault/` or anything in it (`rm`, `rmdir`, `unlink`, `trash`, `shred`, `srm`,
+  `find vault … -delete` or `-exec rm`, `git rm` without `--cached`) and moving it (`mv` or `git mv`
+  with a vault source). The folder name is matched in any case (`Vault`, `VAULT`), as macOS file
+  names ignore case; a name that only contains it (`/tmp/vault-scratch`) is not the vault.
+
+So a flag counts however it is written: `"--delete"`, `'--force'`, `\--delete`, `--"force"`, `-"n"`,
+the refspecs `":main"` and `"+main"`, an abbreviation git accepts (`--forc`, `--del`, `--har`) or a
+flag after `--`. Text that only mentions a rule is not a command, so these stay allowed: an
+option's value (`git commit -m "fix: refuse git push --force"`, `git commit -F -n.txt`,
+`git tag -a v1 -m 'push --force docs'`, `git push -o "--force"`), a here-doc copied to a file
+(`cat > msg.txt <<'EOF'` with `rm -f vault/x` in it) and `echo` text.
+
+**Fail-safe by choice:**
+
+- Every `*.db` / `*.sqlite` / `*.sqlite3` file counts as the database, wherever it is, because
+  `LANDED_DB_PATH` may name any file and may be set only in `.env`, which the guard never reads. So
+  `cp vault/.landed/landed.db /tmp/landed-backup.db` is refused, and
+  `cp vault/.landed/landed.db /tmp/landed.db.bak` is the way to back it up.
+- Re-running a vault backup into the same folder is refused once that folder holds `.landed/`
+  (`rsync -a vault/ backup/`, `cp -R vault/. backup`), and so is copying another checkout over the
+  project (`rsync -a other/proj/ ./`): the guard cannot tell an old backup from live state. Back up
+  into a new, empty folder each time (a fresh dated one).
+- A command over 256 KB is not split into words (that took seconds): it is refused when its text
+  names protected state at all (`.landed/apply`, `.landed/intel`, `99_Attachments/Receipts`, a
+  `*.db` / `*.sqlite` name, `Master_Resume.md`, `LANDED_DB_PATH`'s file name), and its writes are
+  not checked otherwise. Everything else stays fast (a 1 MB word takes about 0.3 s).
+- Where the guard does not read words (a command over 256 KB, nesting deeper than three levels),
+  the git / gh / vault rules are searched in the raw text instead, so there a message that only
+  mentions `git push --force` is refused too.
+- Claude Code lets a call run when its hook times out, so the guard stops itself after 15 s and
+  asks the user instead (headless: denies).
+
+It is a tripwire, not a sandbox. Known limits:
+
+- **Hard links.** A hard link to `.env`, a session file or the database has its own name and path,
+  so neither the written nor the resolved path shows what it is.
+- **A protected folder that is itself a symlink to a folder with a different name** (for example
+  `vault/.landed/apply -> /data/sessions`): paths written through the link resolve to
+  `/data/sessions/…`, which no longer holds the protected name.
+- **Words the shell builds at run time:** variables (`$D/x.db`), globs (`.landed/ap*ly`), brace
+  expansion, and a path made by command substitution (`cp x "$(echo vault/.landed)/landed.db"`);
+  code that builds the path or the mode (`Path("vault") / ".landed" / "apply"`, `open(p, mode)`);
+  and a run-time command in code whose protected path is built in pieces too.
+- **Where a command runs, and names it does not spell out:** `cd` inside the command (paths
+  resolve against the session's cwd), `curl -O` and `wget` without `-O` (the name comes from the
+  URL), `tar -x` without `-C` and `unzip` without `-d` (names come from the archive), and `patch`
+  reading its diff from a file (`patch -i x.diff`, `patch < x.diff`).
+- **Commands read from files or other programs:** `sh script.sh`, `python3 script.py` (also a
+  script the same command writes first: `cat > x.sh <<'EOF' … EOF; sh x.sh`), `cat cmds.txt | sh`,
+  perl / ruby backticks, and node's async `require('child_process').exec(…)` / `spawn(…)` (only
+  `execSync` / `spawnSync` / `child_process.x(…)` are read). Writes behind `xargs`, `find -exec`,
+  `xcrun` and `script` are not followed either (the git / gh / vault rules are). For the same reason,
+  `sqlite3` on a database is refused when its SQL is not on the command line.
+- **Output run as a command that the guard cannot compute, when it is only part of the command**
+  (`$(cmd) args`, `if $(cmd); then`), and output run as a file (`sh $(…)`, `python3 <(…)`): not
+  asked about and not checked.
+- **git aliases:** `git -c alias.p='push --force' p` and aliases in the git config are not expanded.
+  `git branch -D` is allowed (local, and recoverable from the reflog).
+- **More than three levels of nesting** (`bash -c "sh -c '…'"`, `$(…)` inside `$(…)`): deeper
+  levels are not read.
+- **Commands over 256 KB** are only searched as text (see above).
+- **`LANDED_DB_PATH` counts only when it is set in the hook's own environment.** The guard never
+  reads `.env` to find it; a custom path set only in `.env` is protected only if its name ends in
+  `.db` / `.sqlite` / `.sqlite3`.
