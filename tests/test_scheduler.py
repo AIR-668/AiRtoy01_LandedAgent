@@ -6,14 +6,15 @@ import plistlib
 import shutil
 import subprocess
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from landed_agent import scheduler
+from landed_agent import config, scheduler
+from landed_agent.config import SystemZone
 from landed_agent.errors import ConfigError, ExternalServiceError
 from landed_agent.scheduler import LABEL, PLIST_NAME, install, parse_time, render_plist, status
 
@@ -560,6 +561,59 @@ def test_next_run_uses_the_utc_offset_of_that_day() -> None:
     assert (run.month, run.day, run.hour, run.minute) == (3, 14, 8, 0)
     assert run.utcoffset() == timedelta(hours=-7)
     assert scheduler._next_run(10, 0, now).utcoffset() == timedelta(hours=-8)  # same day
+
+
+def test_the_next_run_uses_the_zone_config_detects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One detector everywhere (``config.detect_system_timezone``): a named zone gives that
+    day's offset, as above, even when ``now`` only carries a fixed offset."""
+    exact = SystemZone("America/Los_Angeles", "/etc/localtime", exact=True, note=None)
+    monkeypatch.setattr(scheduler, "detect_system_timezone", lambda **_: exact)
+    now = datetime(2027, 3, 13, 9, 0, tzinfo=ZoneInfo("America/Los_Angeles")).astimezone(
+        timezone(timedelta(hours=-8))
+    )
+    run = scheduler._next_run(8, 0, now)
+    assert (run.day, run.hour, run.utcoffset()) == (14, 8, timedelta(hours=-7))
+
+
+@pytest.mark.parametrize(
+    "zone",
+    [
+        SystemZone("Etc/GMT+8", "offset", exact=False, note="没有找到本机时区的名字；…"),
+        SystemZone("Etc/GMT-6", "TZ", exact=False, note="本机时区（UTC+05:45）不是整小时；…"),
+        SystemZone("Not/AZone", "TZ", exact=True, note=None),
+    ],
+    ids=["offset-only", "rounded", "unloadable"],
+)
+def test_an_inexact_zone_leaves_the_next_run_to_the_local_rules(
+    monkeypatch: pytest.MonkeyPatch, zone: SystemZone
+) -> None:
+    """A stand-in zone is never used for launchd's time: the C library's local rules are."""
+    monkeypatch.setattr(scheduler, "detect_system_timezone", lambda **_: zone)
+    assert scheduler._system_zone() is None
+    now = datetime(2026, 12, 19, 9, 0).astimezone()
+    run = scheduler._next_run(8, 0, now)
+    expected = datetime.combine(now.date() + timedelta(days=1), time(8, 0)).astimezone()
+    assert run == expected and run.utcoffset() == expected.utcoffset()
+
+
+@pytest.mark.parametrize("tz", ["Not/AZone", "<+0545>-5:45"], ids=["invalid", "inexact"])
+def test_a_tz_that_names_no_zone_falls_back_to_the_localtime_link(
+    repo: Path, agents: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tz: str
+) -> None:
+    """Review: launchd never sees the shell's TZ, so an invalid or inexact one must not decide
+    the next run: the /etc/localtime link (here New York) does, as before the one detector."""
+    link = tmp_path / "localtime"
+    link.symlink_to("/var/db/timezone/zoneinfo/America/New_York")  # the target need not exist
+    monkeypatch.setattr(config, "LOCALTIME_LINK", link)
+    monkeypatch.setattr(config, "TIMEZONE_FILE", tmp_path / "timezone")
+    monkeypatch.setenv("TZ", tz)  # no tzset: the C library keeps the suite's zone
+    assert scheduler._system_zone() == ZoneInfo("America/New_York")
+    launchctl = FakeLaunchctl()
+    install(at="08:00", repo=repo, agents_dir=agents, runner=launchctl, uid=UID)
+    now = datetime(2026, 12, 19, 9, 0, tzinfo=UTC)  # 04:00 in New York
+    state = status(repo=repo, agents_dir=agents, runner=launchctl, uid=UID, now=now)
+    expected = datetime(2026, 12, 19, 8, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert state.next_run_at == expected and state.next_run_at.utcoffset() == timedelta(hours=-5)
 
 
 def test_status_without_launchd_is_not_supported(
