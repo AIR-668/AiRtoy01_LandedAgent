@@ -104,7 +104,7 @@ Landed Agent 环境自检  2026-12-20 09:30
 ! 可以使用，有 3 项警告
 核心 Core
   ✓ Python       Python 3.12.x
-  ✓ 依赖包       landed 1.0.0rc1 · 11 个核心依赖齐全
+  ✓ 依赖包       landed 1.0.0rc2 · 11 个核心依赖齐全
 数据 Data
   ✓ vault        ~/…/vault（11 个目录齐全）
   ! 简历母版     Master_Resume.md 仍是示例内容（虚构候选人）

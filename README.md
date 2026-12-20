@@ -310,7 +310,7 @@ Landed Agent 本身免费（Apache-2.0）。花钱的地方有两处，分开计
 
 - 当前版本是 `1.0.0`。正式版本的标签（例如 `v1.0.0`）打在 `main` 上；维护者测试通过后，版本才合并进 `main`。
   想用稳定版，就用默认的 `main` 分支。
-- 候选版本（`v1.0.0-rc.N`）的标签打在 `release/v1.0.0` 分支上（`v1.0.0-rc.1` 在 `version/v1`）；日常开发在 `develop`，不保证稳定。
+- 候选版本（`v1.0.0-rc.N`）的标签打在 `release/v1.0.0` 分支上（第一个公开的候选版本是 `v1.0.0-rc.2`）；日常开发在 `develop`，不保证稳定。
   怎样下载某个候选版本来测试，见 [部署手册](docs/DEPLOY_GUIDE.md)。
 - 分支和提交规则见 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)，每个版本的变化见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -697,8 +697,8 @@ Landed Agent itself is free (Apache-2.0). Money is spent in two places, counted 
 - The current version is `1.0.0`. Release tags (for example `v1.0.0`) are set on `main`; a version
   is merged into `main` only after the maintainer has tested it. For the stable version, use the
   default `main` branch.
-- Release candidates (`v1.0.0-rc.N`) are tagged on the `release/v1.0.0` branch (`v1.0.0-rc.1` is on
-  `version/v1`); day-to-day development happens on `develop`, which is not guaranteed to be stable.
+- Release candidates (`v1.0.0-rc.N`) are tagged on the `release/v1.0.0` branch (the first published
+  candidate is `v1.0.0-rc.2`); day-to-day development happens on `develop`, which is not guaranteed to be stable.
   How to download a release candidate for testing: see the [deployment guide](docs/DEPLOY_GUIDE.md).
 - Branch and commit rules: [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md). What changed in each version:
   [CHANGELOG.md](CHANGELOG.md).

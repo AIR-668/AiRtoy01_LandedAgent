@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-20
+
+Second release candidate of v1.0.0, tagged on `release/v1.0.0` for the maintainer to test on
+macOS and Windows (`docs/RC2_TEST_CHECKLIST.md`). It is the first published candidate: rc.1 was
+only tagged locally.
+
 ### Changed
 - v1.0 scope: the four core flows (find jobs, organise them, build application material, track
   status). `/apply` (`landed apply`, `landed chrome`) and the daily schedule (`landed schedule`)
