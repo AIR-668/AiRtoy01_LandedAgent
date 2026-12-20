@@ -8,11 +8,12 @@ This file is the binding engineering contract for humans **and** Claude Code ses
 
 | Branch | Purpose | From | Merges into | Rules |
 | :--- | :--- | :--- | :--- | :--- |
-| `main` | Stable releases (PRO) | — | — | No direct commits (the one-time initialization commit excepted). Only `version/vN` merges in, and only after the maintainer has tested that version and said OK. Every merge gets a tag (`v1.0.0`, `v1.0.1`, …). |
-| `develop` | Integration line (DEV) | `main` | `version/vN`, `test` | No direct commits. Only `feature/*` / `fix/*` / `chore/*` merge in. |
+| `main` | Stable releases (PRO) | — | — | No direct commits (the one-time initialization commit excepted). Only `version/vN` merges in, and only after the maintainer has tested that version and said OK. Each such merge commit gets the final tag of that version (`v1.0.0`, `v1.0.1`, …). |
+| `develop` | Integration line (DEV) | `main` | `test`; seeds each `version/vN` once (cut, not merged again) | No direct commits. Only `feature/*` / `fix/*` / `chore/*` merge in. |
 | `feature/<module>` | One feature, e.g. `feature/vault-io` | `develop` (or `version/vN`, see below) | the branch it came from | One feature does one thing; delete after merge. |
+| `chore/<topic>` | Tooling, docs or cleanup with no behaviour change, e.g. `chore/version-branch-model` | `develop` (or `version/vN`) | the branch it came from | Delete after merge. |
 | `test` | Integration testing (FAT) | `develop` | — | Synced from `develop` at every milestone; verification only, never develop on it. |
-| `version/vN` | One major version's release line (UAT), e.g. `version/v1` | `develop` | `main` (after the maintainer's OK) + back into `develop` | Long-lived. No direct commits. Release candidates and patch/minor tags of that version live here. |
+| `version/vN` | One major version's release line (UAT), e.g. `version/v1` | `develop` | `main` (after the maintainer's OK) + back into `develop` | Long-lived. No direct commits. Candidate tags of that version (`v1.0.0-rc.N`, `v1.0.1-rc.N`) live here; final tags go on `main`. |
 | `fix/<issue>` | A bug fix | `version/vN` (or `develop`) | the branch it came from | Delete after merge. |
 
 ### Version lines
@@ -20,12 +21,15 @@ This file is the binding engineering contract for humans **and** Claude Code ses
 1. A major version starts by cutting `version/vN` from `develop` and tagging the first release
    candidate on it (`v1.0.0-rc.1`). It is pushed so the maintainer can test it.
 2. **`main` is not touched until the maintainer has tested the candidate and said OK.** Then
-   `git switch main && git merge --no-ff version/v1`, tag `v1.0.0` on that merge, push both.
+   `git switch main && git merge --no-ff version/v1`, tag `v1.0.0` on that merge commit, push
+   both, then merge `version/v1` back into `develop` so fixes made during testing are not lost.
 3. Smaller versions of the same line (`v1.0.1`, `v1.1.0`) are made on `version/v1`: cut
-   `fix/<issue>` or `feature/<name>` from it, merge back with `--no-ff`, tag on `version/v1`
-   (`v1.0.1-rc.1` first when the change needs testing). After the maintainer tests it, merge
-   `version/v1` into `main` (tag the final version there) and merge `version/v1` back into
-   `develop`, so the fix is not lost on the next line.
+   `fix/<issue>` or `feature/<name>` from it, merge back with `--no-ff`, and tag a candidate on
+   `version/v1` (`v1.0.1-rc.1`). After the maintainer tests it and says OK, merge `version/v1`
+   into `main`, tag the final version (`v1.0.1`) on that merge commit, and merge `version/v1`
+   back into `develop`, so the fix is not lost on the next line.
+   **A final tag (`vX.Y.Z` without `-rc`) is never set on `version/vN`**: it would be pushed with
+   the other tags before the maintainer has tested it.
 4. The next major version (`version/v2`) is cut from `develop` the same way.
 
 ## 2. Commit messages (Conventional Commits)
@@ -57,7 +61,7 @@ Refs: #12
 
 1. One commit = one kind of change (never mix `feat` and `refactor`).
 2. One commit solves at most three problems; split otherwise.
-3. Fixing a bad commit is allowed **only before it is pushed**: `git commit --amend -m "..."` or `git reset --soft HEAD~1`. Never rewrite pushed `develop`/`main` history, never force-push them, never `git reset --hard`.
+3. Fixing a bad commit is allowed **only before it is pushed**: `git commit --amend -m "..."` or `git reset --soft HEAD~1`. Never rewrite pushed `develop`/`main`/`version/*` history, never force-push them, never `git reset --hard`.
 4. Every commit passes `ruff` and the relevant tests.
 
 ## 3. Merge flow (every feature)
@@ -77,7 +81,7 @@ Refs: #12
 ## 4. Versioning (SemVer)
 
 - Target: `v1.0.0`. Pre-releases: `v1.0.0-alpha.N` / `v1.0.0-beta.N` on `develop`, `v1.0.0-rc.N` on `version/v1`, then `v1.0.0` on `main` once the maintainer has tested the candidate.
-- After 1.0: feedback-driven features → `v1.1.0`; bug fixes → `v1.0.1` (both on `version/v1`); breaking changes → `v2.0.0` (a new `version/v2` from `develop`).
+- After 1.0: feedback-driven features → `v1.1.0`; bug fixes → `v1.0.1` (both made on `version/v1`, candidates tagged there, final tags on `main`); breaking changes → `v2.0.0` (a new `version/v2` from `develop`).
 - `pyproject.toml` `version` matches the tag (PEP 440 form, e.g. `1.0.0a1` for `v1.0.0-alpha.1`).
 - `CHANGELOG.md` follows *Keep a Changelog*; update `[Unreleased]` at the end of every stage.
 - Annotated tags only: `git tag -a v1.0.0-alpha.1 -m "Milestone 1: tailor + excel export"`.

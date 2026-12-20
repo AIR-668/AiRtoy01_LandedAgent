@@ -33,7 +33,7 @@
 
 ### 2.1 名称
 
-- 产品名 **Landed Agent**（两个单词，首字母大写）；口语简称 Landed。CLI 命令 `landed`，Python 包 `landed_agent`，仓库 `AIR01_LandedAgent`。
+- 产品名 **Landed Agent**（两个单词，首字母大写）；口语简称 Landed。CLI 命令 `landed`，Python 包 `landed_agent`，GitHub 仓库 `AiRtoy01_LandedAgent`（本地文件夹名 `AIR01_LandedAgent`）。
 - 不要写成：`LandedAgent`（仓库名除外）、`landed agent`、`Landed AI`、`LANDED`。
 - 一句话：*An AI job-search agent that helps you go from searching to landed.* ／「从找工作到上岸，一路帮你。」
 - 字标（v1 只用文字，无 logo 图片）：**Landed** 用 700 字重 + 品牌色，Agent 用 400 字重 + `ink-600`。终端横幅：`Landed Agent` 用 `ld.brand`，版本号用 `ld.muted`。

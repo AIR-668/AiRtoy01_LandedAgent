@@ -2206,8 +2206,8 @@ wherever the command runs: nested shells, substitutions, a here-doc or text fed 
 - iron rule 7: force pushes (`--force`, `--force-with-lease`, `-f`, `+ref`) and pushes that delete
   or prune remote refs (`--delete`, `-d`, `:ref`, `--mirror`, `--prune`);
 - the privacy gate: `--no-verify` (commit, push, merge, rebase, am, cherry-pick) and `commit -n`;
-- `git reset --hard`, `git clean -x` / `-X`, and `git commit` while the current branch is `main`
-  or `develop` (with `git -C <dir>`, the branch checked out in that folder; other commands such as
+- `git reset --hard`, `git clean -x` / `-X`, and `git commit` while the current branch is `main`,
+  `develop` or `version/*`, in any letter case (with `git -C <dir>`, the branch checked out in that folder; other commands such as
   `git -C <develop-worktree> merge` are not affected);
 - `gh api` with `-X` / `--method` DELETE, PUT or PATCH, and `gh repo|release|secret|variable|ruleset
   delete`;
