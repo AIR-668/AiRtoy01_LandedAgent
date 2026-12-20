@@ -633,6 +633,21 @@ def test_print_next_step_uses_the_design_system_label(
     assert lines[-1] == "          提示\\x1b[31m 一行"  # a hint goes through escape_controls
 
 
+def test_a_next_step_with_context_names_it_in_the_label(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`landed doctor`: 「下一步（简历母版等 2 项）：」, wrapped lines and hints after its colon."""
+    monkeypatch.setenv("COLUMNS", "80")
+    ui.print_next_step(
+        Text.assemble(("bash scripts/setup.sh", "ld.cmd")),
+        hints=["一行提示"],
+        context="简历母版等 2 项",
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "  下一步（简历母版等 2 项）：bash scripts/setup.sh"
+    assert lines[1] == " " * cell_len("  下一步（简历母版等 2 项）：") + "一行提示"
+
+
 LONG_ID = "contoso-payments-senior-backend-engineer-payments-20261219"
 
 

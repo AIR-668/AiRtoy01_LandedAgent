@@ -287,6 +287,7 @@ def test_a_half_hour_offset_is_reported_as_inexact(
     zone = config.detect_system_timezone()
     assert zone.name == "Etc/GMT-6" and not zone.exact
     assert zone.note is not None and "UTC+05:30" in zone.note and "半小时" in zone.note
+    assert "暂按 UTC+06:00 计算" in zone.note and "Etc/GMT" not in zone.note  # not read as UTC−6
     assert config.system_timezone() == "Etc/GMT-6"
     ZoneInfo(zone.name)
 

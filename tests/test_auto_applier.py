@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -3328,10 +3328,34 @@ def test_the_unconfirmed_fix_uses_the_agent_command_form() -> None:
     assert f"`uv run landed --json apply resolve {JOB_ID} --not-submitted`" in fix
 
 
+@contextmanager
+def _python_handlers(*numbers: int) -> Iterator[None]:
+    """A no-op Python handler on each signal for the block, then the old handler back.
+
+    `_signals_raise` / `_signals_blocked` leave an ignored signal alone, and a run started with
+    SIGINT or SIGHUP ignored (a script's `cmd &`, `nohup`, some CI runners) inherits that state:
+    a test that counts the handlers they set must not depend on how pytest was launched.
+    """
+
+    def quiet(_signum: int, _frame: object) -> None:
+        return None
+
+    previous = {number: signal.signal(number, quiet) for number in numbers}
+    try:
+        yield
+    finally:
+        for number, old in previous.items():
+            signal.signal(number, old)
+
+
 def test_one_handler_that_cannot_be_restored_leaves_the_others_restored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Code nit: each handler comes back on its own, and only then is the mask lifted."""
+    """Code nit: each handler comes back on its own, and only then is the mask lifted.
+
+    The three signals get Python handlers first: inherited SIG_IGN (pytest started in the
+    background) made the expected events depend on the shell, not on the code.
+    """
     real_signal, real_mask = signal.signal, signal.pthread_sigmask
     events: list[str] = []
 
@@ -3347,17 +3371,31 @@ def test_one_handler_that_cannot_be_restored_leaves_the_others_restored(
             events.append("unmask")
         return real_mask(how, numbers)
 
-    with aa._signals_raise():
-        with monkeypatch.context() as patch:
-            patch.setattr(signal, "signal", flaky)
-            patch.setattr(signal, "pthread_sigmask", mask)
-            with aa._signals_blocked():
-                events.clear()
-        assert events == ["restore SIGTERM failed", "set SIGHUP", "set SIGINT", "unmask"]
-        assert getattr(signal.getsignal(signal.SIGHUP), "__name__", "") != "remember"
-        assert getattr(signal.getsignal(signal.SIGINT), "__name__", "") != "remember"
-    assert getattr(signal.getsignal(signal.SIGTERM), "__name__", "") != "remember"
+    with _python_handlers(signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        with aa._signals_raise():
+            with monkeypatch.context() as patch:
+                patch.setattr(signal, "signal", flaky)
+                patch.setattr(signal, "pthread_sigmask", mask)
+                with aa._signals_blocked():
+                    events.clear()
+            assert events == ["restore SIGTERM failed", "set SIGHUP", "set SIGINT", "unmask"]
+            assert getattr(signal.getsignal(signal.SIGHUP), "__name__", "") != "remember"
+            assert getattr(signal.getsignal(signal.SIGINT), "__name__", "") != "remember"
+        assert getattr(signal.getsignal(signal.SIGTERM), "__name__", "") != "remember"
     assert signal.SIGTERM not in real_mask(signal.SIG_BLOCK, [])
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="POSIX signals")
+def test_an_ignored_signal_stays_ignored_through_both_helpers() -> None:
+    """SIGHUP ignored (`nohup`, a script's `cmd &`): neither `_signals_raise` nor
+    `_signals_blocked` puts a handler on it, so it is still SIG_IGN while they run and after."""
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with aa._signals_raise(), aa._signals_blocked():
+            assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, previous)
 
 
 def test_a_body_error_is_logged_before_a_held_signal_replaces_it(

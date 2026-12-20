@@ -34,7 +34,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 from landed_agent import ui
 from landed_agent.config import VaultPaths, get_settings
 from landed_agent.errors import VaultError
-from landed_agent.schemas import JobRecord, JobStatus
+from landed_agent.schemas import JobRecord, JobStatus, salary_display
 from landed_agent.vault_io import SECTION_TIMELINE, get_section, scan_jobs
 
 __all__ = ["COLUMNS", "FUNNEL_STAGES", "ColumnSpec", "ExportResult", "export_app", "export_tracker"]
@@ -200,7 +200,7 @@ def _write_jobs_sheet(ws: Worksheet, records: Sequence[JobRecord], vault: VaultP
             "applied_date": job.applied_date,
             "last_email_date": job.last_email_date,
             "location": job.location,
-            "salary_range": job.salary_range,
+            "salary_range": salary_display(job.salary_range),  # display only: $185k–$240k
             "source": job.source,
             "apply_url": "打开" if job.apply_url else None,
             "note": "笔记",
