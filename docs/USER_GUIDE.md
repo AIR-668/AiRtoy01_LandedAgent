@@ -245,11 +245,12 @@ Landed Agent 环境自检  2026-12-19 21:17
     ! 时区         本机时区（UTC+05:30）不是整小时，暂按 UTC+06:00 计算，「今天」在午夜前后可能
                    差 30 分钟
         修复：open -e ~/…/landed-agent/.env
-              加一行 LANDED_TIMEZONE=America/Los_Angeles，换成你的时区
+              加一行 LANDED_TIMEZONE=Asia/Kolkata，换成你的时区
   ```
 
-  偏移是整小时时，这一行写的是「没有找到本机时区的名字，暂按当前偏移（…）计算，夏令时切换后会差一小时」。
-  按提示在 `.env` 里写上你的 IANA 时区名（例如 `LANDED_TIMEZONE=Asia/Kolkata`）之后，这个警告就不再出现。
+  偏移是整小时时，这一行写的是「没有找到本机时区的名字，暂按当前偏移（…）计算，夏令时切换后会差一小时」，
+  修复里的例子是 `LANDED_TIMEZONE=America/Los_Angeles`。例子只是示范写法：按提示在 `.env` 里写上你自己的
+  IANA 时区名之后，这个警告就不再出现。
 
 在 Claude Code 里也可以输入 `/setup-check`：它运行同一个自检，先给结论，再逐条解释 `!` 和 `✗`，最后给出一条下一步命令。
 
@@ -834,24 +835,53 @@ uv run landed gmail sync --dry-run
 
 拒信、OA 和面试邀请在证据充分时照常自动更新。Offer 是例外：同步**从不**自动把岗位改成 Offer，因为一封提到
 offer 的邮件也可能是在说 Offer 给了别人。看起来和 Offer 有关的邮件一律列在「邮件待确认」里，状态不变；
-能对上岗位时，这一项的最后是你确认之后要运行的命令。晨报里的这一项类似（节选）：
+能对上岗位时，这一项的最后写着你确认之后要做什么。示例岗位 Fabrikam AI 还在 Screen（初面），而 Offer 只能从
+Onsite（或 Ghosted）改过来，所以这一项先让你补记终面。晨报里的这一项类似（节选）：
 
 ```text
-> - [ ] **Fabrikam AI？** 看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认 · `主题: Your offer: Senior Software Engineer, ML Platform`（fabrikam.example · 2026-12-19） · 候选 [[…|Senior Software Engineer, ML Platform]] · 确认后 `landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`
+> - [ ] **Fabrikam AI？** 看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认 · `主题: Your offer: Senior Software Engineer, ML Platform`（fabrikam.example · 2026-12-19） · 候选 [[…|Senior Software Engineer, ML Platform]] · 岗位现在是「Screen」，不能直接改成 Offer（Offer 只能从 Onsite 或 Ghosted 改过来）：确认后先运行 `landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-20261208 Onsite --date <面试那天>` 补记 Onsite，再运行 `landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`
 ```
 
-你打开邮件、确认这是给你的 Offer 之后，在 Landed Agent 文件夹里运行「确认后」那条命令，前面加上 `uv run`（§6.7）。
-`--date` 是收到邮件的那一天，时间线会记在那天。同一家公司有好几个岗位、看不出是哪一个时，命令里写的是 `'<job_id>'`：
-换成「候选」里对的那个岗位的 `job_id`。原样粘贴时，命令会以「找不到这个岗位」停下，什么都不会改。
-这条命令照样要过状态机：只有 Onsite（或 Ghosted）能直接改成 Offer。岗位还停在 Applied、OA 或 Screen 时会被拒绝，提示里列出能改成的状态；
-先用 `vault set-status` 把漏记的终面补成 Onsite（`--date` 写终面那天，§6.7），再运行这条命令。
+你打开邮件、确认这是给你的 Offer 之后，在 Landed Agent 文件夹里按顺序运行这两条命令，前面都加上 `uv run`（§6.7）。
+第一条里的 `<面试那天>` 换成终面那天（邮件里没有这个日期）；原样粘贴时 shell 会报语法错误，什么都不会改。
+第二条的 `--date` 是收到邮件的那一天，时间线会记在那天。岗位已经是 Onsite 时，这一项的最后只有一条命令：
+「确认后 `landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`」。
 
-下面这两种邮件也不会自动改状态，同样列在「邮件待确认」里，但不附命令（一条现成的命令就等于替你选了一边），
+「邮件待确认」里给出的命令都能通过状态检查，不会因为跳步被拒绝。其他邮件也是这样：
+
+- 岗位要先经过别的状态：先列出要补记的每一步，日期写成 `<定制简历那天>`、`<投递那天>` 或 `<面试那天>`，由你换成
+  实际的那一天。例如还是 Discovered 的岗位收到申请确认：「岗位现在是「Discovered」，不能直接改成 Applied（Applied
+  只能从 Tailored 改过来）」，后面先给补记 Tailored 的命令，再给改成 Applied 的命令；
+- 岗位已经是这个状态，或者已经过了这一步：「岗位已经是「Applied」，状态不用改」「岗位现在是「Screen」，已经过了
+  Applied 这一步，状态不用改」，不附命令；
+- 岗位改不过去：「岗位现在是「Rejected」，不能再改成 Offer（状态检查不允许）」，也不附命令。
+
+只有邮件线程，或者公司自己的域名 / 写明公司的招聘系统再加上岗位名称，能确定是哪个岗位时，这一项才只写这一个岗位。
+其他情况（例如只凭邮件里的公司名，或者邮件没写岗位名称），同一家公司的岗位都列在「候选」里。候选不止一个时，
+命令里写的是 `'<job_id>'`：换成「候选」里对的那个岗位的 `job_id`。原样粘贴时，命令会以「找不到这个岗位」停下，
+什么都不会改。要先补记一步的候选会单独写出，例如 Fabrikam AI 还有一个已经到 Onsite 的岗位、Offer 邮件里没写岗位名称时：
+
+```text
+确认是哪个岗位后运行 `landed vault set-status --date 2026-12-19 '<job_id>' Offer`；如果是 `fabrikam-ai-senior-software-engineer-ml-platform-20261208`（现在是「Screen」），要先运行 `landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-20261208 Onsite --date <面试那天>` 补记 Onsite
+```
+
+候选岗位都不用改、或者都改不过去时没有命令，开头是「候选岗位都不用改成 Applied：」「候选岗位都不能改成 Offer：」
+或「候选岗位都不用或不能改成 Offer：」，后面逐个说明每个岗位。
+
+下面这几种邮件也不会自动改状态，同样列在「邮件待确认」里，但不附命令（一条现成的命令就等于替你选了一边），
 而是写明两种读法分别对应的状态，例如「规则冲突：这封邮件既像「拒信」又像「Offer」，没有改状态；打开邮件确认是哪一种，
-再用 `landed vault set-status` 改成 Rejected 或 Offer」：
+再用 `landed vault set-status` 改成 Rejected 或 Offer」。即使能确定是哪个岗位，「候选」里也列出匹配到的所有岗位：
 
 - 同一封邮件里既有 Offer 或「Congratulations / 恭喜」，又有拒绝的说法（例如「恭喜你进入终面……很遗憾，这次不再推进」）；
-- 一封邮件同时像面试 / OA 邀请、又像拒信或 Offer（例如一个岗位没通过，同时邀请你面试另一个岗位）。
+- 一封邮件同时像面试 / OA 邀请、又像拒信或 Offer（例如一个岗位没通过，同时邀请你面试另一个岗位）；
+- 发件人在这封邮件里明确邀请你做电话面试（phone screen、phone interview、screening call），同时又有明确的拒信或
+  Offer 说法。例如「Unfortunately, we will not be moving forward with your application for the Backend Engineer,
+  Routing Platform role. We'd like to invite you to a phone screen for our Data Platform Engineer opening instead.」，
+  原因是「规则冲突：这封邮件既像「拒信」又像「面试邀请」，没有改状态；打开邮件确认是哪一种，再用
+  `landed vault set-status` 改成 Rejected 或 Screen」。
+
+拒信只是提到之前的电话面试（例如「thank you for taking the time to speak with us during the phone screen」）、
+引用了那封邀请，或者回复在电话面试那封邮件的线程里时，仍然是普通的拒信，照常改成 Rejected。
 
 **哪些内容会发给 OpenAI**
 
@@ -1008,8 +1038,8 @@ i 晨报预览（没有写入）：7 天内 2 项截止或面试，待人工确�
 ```
 
 **处理「待人工确认」**：晨报里 `## 待人工确认` 下的每一项都是需要你判断的事（证据不足的邮件、签证政策不明等）。
-核实后在晨报或总控台里勾选它；如果确实需要改状态，运行这一项「确认后」给出的命令（前面加 `uv run`，§6.7），
-没有给出命令的，按这一项的说明自己运行 `uv run landed vault set-status`。
+核实后在晨报或总控台里勾选它；如果确实需要改状态，按这一项最后的说明运行命令（前面加 `uv run`，§5.4、§6.7）。
+写着「状态不用改」的什么都不用运行；规则冲突这类没有给出命令的，按这一项的说明自己运行 `uv run landed vault set-status`。
 Claude 不会替你处理这些项，也不会用 `--force` 强行改状态。
 
 重新生成晨报时，你的勾选、「待人工确认」和「我的笔记」都会保留；手动改过的晨报会先备份再重写。
@@ -1315,9 +1345,10 @@ uv run landed apply start litware-cloud-software-engineer-ii-storage-services-20
 ### 6.7 面试之后：更新状态
 
 大多数状态变化由 `/sync-gmail` 根据邮件自动完成，Offer 除外：Offer 邮件只会列在晨报的「邮件待确认」里，
-状态不变。你看过邮件后，运行这一项「确认后」给出的命令，例如
-`uv run landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`
-（岗位要先到 Onsite，§5.4）。你自己知道结果时（例如电话里得知进入终面），也这样手动更新：
+状态不变。你看过邮件后，按这一项最后的说明运行命令（前面加 `uv run`）。岗位已经是 Onsite 时只有一条，例如
+`uv run landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`；
+岗位还在 Applied、OA 或 Screen 时，这一项先给出补记 Onsite 的命令，再给出这一条（§5.4）。
+你自己知道结果时（例如电话里得知进入终面），也这样手动更新：
 
 ```bash
 uv run landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-20261208 Onsite --note "电话面试通过，约了终面"
@@ -1650,6 +1681,9 @@ i 可用渲染器：chromium
   ≈ 按时薪/月薪折算成年薪 · — 表示 JD 没写薪资
 ```
 
+试运行最多列出 10 个新岗位。更多时，表格下面会写还有几个没列出，并给出列出全部岗位的命令：它就是这次试运行加上
+`--json`（写在 `landed` 后面），同样不写笔记、不标记已处理，可以放心再跑一次。
+
 A / B 岗位会建笔记和公司笔记；C / Skip 只标记为已处理，不建笔记。需要签证担保而 JD 明确不担保的岗位一律记为 Skip。
 关键词和城市还和示例一样时，`scout run` 不会抓取，以 `example_preferences` 停下（§4.3）。
 
@@ -1677,9 +1711,10 @@ A / B 岗位会建笔记和公司笔记；C / Skip 只标记为已处理，不�
 「Gmail 同步完成：更新 2 个岗位 · 1 封新邮件待你确认」；试运行时是「试运行：将更新 2 个岗位 · 1 封邮件待你确认（没有写入任何文件）」；
 没有新邮件时是「没有新的求职邮件（扫描 30 封，28 封已处理过）」。
 
-`gmail sync` 从不自动把岗位改成 Offer：Offer 邮件只列在「邮件待确认」里，你看过邮件后运行这一项「确认后」给出的
-`vault set-status` 命令（前面加 `uv run`，§5.4）。终端里列出的待确认邮件只有日期、
-发件域名和原因，命令在晨报里；`--json` 输出的 `pending[].action` 也是同一条命令。
+`gmail sync` 从不自动把岗位改成 Offer：Offer 邮件只列在「邮件待确认」里，你看过邮件后按这一项最后的说明运行
+`vault set-status` 命令（前面加 `uv run`，§5.4）。终端里列出的待确认邮件只有日期、发件域名和原因，命令和说明在晨报里。
+`--json` 输出的 `pending[].action` 是同样的内容：一条 `landed …` 命令；岗位要先补记别的状态、状态不用改或改不过去时，
+是一句说明（里面的命令放在反引号里）；规则冲突和疑似提示注入的邮件是 `null`。
 
 `gmail classify` 只显示每封邮件被分成哪一类，不改任何岗位（下面用的是测试用的虚构邮件）：
 
@@ -1814,7 +1849,8 @@ uv run landed schedule status
   下一步：uv run landed schedule install --time 08:00
 ```
 
-安装后会显示配置文件、日志目录、上次运行（以及结果）和下次运行时间。每天的日志在 `logs/daily/YYYY-MM-DD.log`（权限 600，
+安装后会显示配置文件、日志目录、上次运行（以及结果）和下次运行时间。下次运行时间按 Mac 的系统时区计算，
+因为 launchd 就按它运行；终端里设置的 `TZ` 不影响这个时间。每天的日志在 `logs/daily/YYYY-MM-DD.log`（权限 600，
 已脱敏，不进 Git）。`landed doctor` 的「定时晨报」一项也会显示同样的信息。
 
 Mac 在 08:00 处于睡眠时，launchd 会在唤醒后补跑一次；关机时不会补跑。
@@ -1993,6 +2029,7 @@ uv run landed llm budget
 | 9 | `/apply` 说「可以试填，但还不能提交：申请资料还是示例」，或终端里显示「1 提交（暂不可用：申请资料还是示例）」 | `Applicant_Profile.json` 还是示例 | 换成你的真实信息（§4.2） |
 | 10 | 提交未确认（`submit_unconfirmed`） | 点了提交但没看到确认页 | 去邮箱或招聘网站确认，再用 `apply resolve … --submitted` 或 `--not-submitted` 告诉 Landed；不要再提交一次（§6.5） |
 | 11 | 晨报的日期或「今天」比你的日历早一天或晚一天 | 明确设置的 `LANDED_TIMEZONE` 和 Mac 的系统时区不同（常见于旧版本 `.env` 里留下的那一行） | 看 `landed doctor` 的「时区」一行，按它的修复改 `.env`（§2.4、§5.2） |
+| 12 | 晨报里的 Offer 一项没有直接改成 Offer 的命令，而是先让你补记 Onsite | 岗位还在 Applied、OA 或 Screen，而 Offer 只能从 Onsite（或 Ghosted）改过来 | 把 `<面试那天>` 换成终面那天，按顺序运行这一项的两条命令，前面都加 `uv run`（§5.4） |
 
 ### 11.1 你可能遇到的错误码
 
