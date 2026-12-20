@@ -40,7 +40,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, model_validator
 
 from landed_agent import __version__, db, notifier
-from landed_agent.config import Settings, env_file_path, project_root
+from landed_agent.config import (
+    Settings,
+    SystemZone,
+    detect_system_timezone,
+    env_file_path,
+    project_root,
+)
 from landed_agent.config import today as config_today
 from landed_agent.errors import LandedError
 from landed_agent.preferences import load_preferences, same_searches
@@ -124,6 +130,8 @@ _WHERE_TO_GET = {
 }
 #: A hint fits on one line after ``      修复：`` at 80 columns.
 HINT_MAX_CELLS = 56
+#: The hint when the system zone has no exact name: the ``.env`` line, with an example zone.
+_TZ_HINT = "加一行 LANDED_TIMEZONE=America/Los_Angeles，换成你的时区"
 _LINK_COMMAND = (
     'mkdir -p "$HOME/.local/bin" && ln -sf "$(command -v {name})" "$HOME/.local/bin/{name}"'
 )
@@ -247,19 +255,6 @@ def _login_shell() -> str:
     return os.environ.get("SHELL", "")
 
 
-def _system_zone() -> str | None:
-    """The IANA zone the system shows (``TZ``, else the ``/etc/localtime`` link), if named."""
-    keys = [os.environ.get("TZ", "").lstrip(":")]
-    with contextlib.suppress(OSError):
-        link = str(Path("/etc/localtime").readlink())
-        keys.append(link.split("zoneinfo/", 1)[1] if "zoneinfo/" in link else "")
-    for key in filter(None, keys):
-        with contextlib.suppress(ZoneInfoNotFoundError, ValueError, OSError):
-            ZoneInfo(key)
-            return key
-    return None
-
-
 def _developer_tools() -> bool:
     """True when ``/usr/bin/python3`` (a stub on macOS) has a real Python behind it.
 
@@ -290,7 +285,8 @@ class Probes:
     gets (launchd's ``/usr/bin:/bin:/usr/sbin:/sbin`` plus the directories ``run_daily.sh``
     appends). ``developer_tools`` says whether macOS's ``/usr/bin/python3`` stub has a real
     Python behind it (the Xcode command line tools). ``home_uv`` finds uv where its installer
-    puts it, ``login_shell`` is ``$SHELL`` and ``system_zone`` the zone the system shows.
+    puts it, ``login_shell`` is ``$SHELL`` and ``system_zone`` the zone the system shows
+    (:func:`landed_agent.config.detect_system_timezone`: its name, and whether it is exact).
     """
 
     which: Callable[[str], str | None] = shutil.which
@@ -302,7 +298,7 @@ class Probes:
     developer_tools: Callable[[], bool] = _developer_tools
     home_uv: Callable[[], Path | None] = _home_uv
     login_shell: Callable[[], str] = _login_shell
-    system_zone: Callable[[], str | None] = _system_zone
+    system_zone: Callable[[], SystemZone] = detect_system_timezone
     python_version: tuple[int, int, int] = field(
         default_factory=lambda: (
             sys.version_info.major,
@@ -1264,14 +1260,32 @@ def _same_zone(a: str, b: str) -> bool:
 
 
 def _timezone(settings: Settings, probes: Probes, root: Path) -> Iterable[Check]:
-    """``LANDED_TIMEZONE`` set explicitly (shell or ``.env``) to another zone than the system's:
-    the brief's dates and 「今天」 follow it while the clock shows the system's."""
-    if "landed_timezone" not in settings.model_fields_set:
-        return
-    system = probes.system_zone()
+    """The zone the brief's dates and 「今天」 follow.
+
+    ``LANDED_TIMEZONE`` unset while the system zone is not exact (a half-hour offset, a POSIX
+    ``TZ`` rule with daylight saving, no zone name: only a whole-hour stand-in is known): ! with
+    the zone's note and the line to add. Set explicitly (shell or ``.env``) to another zone than
+    the system's: ! with the exact line to change, since the clock shows the system's. Set while
+    the system zone is not exact: no line (the setting is what makes the dates right).
+    """
+    zone = probes.system_zone()
     configured = settings.landed_timezone
-    if system is None:
+    if "landed_timezone" not in settings.model_fields_set:
+        if not zone.exact:
+            yield _check(
+                "timezone",
+                "Automation",
+                "时区",
+                "warning",
+                # the note's cause only: its 「在 .env 里设置…」 half is this row's fix and hint
+                (zone.note or "没有找到本机时区的名字").split("；", 1)[0],
+                f"open -e {shell_path(env_file_path(), root)}",
+                _TZ_HINT,
+            )
         return
+    if not zone.exact:
+        return
+    system = zone.name
     if _same_zone(configured, system):
         yield _check("timezone", "Automation", "时区", "success", f"{configured}（与系统一致）")
         return

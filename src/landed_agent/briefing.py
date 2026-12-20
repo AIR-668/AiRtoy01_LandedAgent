@@ -46,7 +46,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from landed_agent import board, db, notifier, ui, vault_io
+from landed_agent import board, db, doctor, notifier, ui, vault_io
 from landed_agent.config import Settings, VaultPaths
 from landed_agent.config import today as config_today
 from landed_agent.email_sync import PENDING_SECTION, SyncReport, sync_gmail
@@ -1428,17 +1428,35 @@ def _error_step(name: str, label: str, err: LandedError, at: str, **extra: Any) 
     )
 
 
-def _example_preferences_step(err: LandedError, at: str) -> StepResult:
-    """The radar did not scrape: ``Job_Preferences.md`` is still the example (a fictional
-    candidate's searches). Skipped with a warning and the fix; the rest of the brief runs."""
+def _preferences_step(settings: Settings, err: LandedError, at: str) -> StepResult | None:
+    """The radar did not scrape because ``Job_Preferences.md`` is missing or still the example
+    (a fictional candidate's searches): a warning (!) with ``landed doctor``'s cause and fix —
+    for a missing file the same ``cp -n`` copy of the example — and the rest of the brief runs.
+    ``None`` for any other error (a step that failed)."""
+    path = settings.paths.job_preferences
+    fix: str | None = err.fix
+    if err.code == EXAMPLE_PREFERENCES:  # the reason is doctor.example_reason's
+        summary = "已跳过：" + err.what.replace("`", "").removesuffix("。")
+    elif (
+        isinstance(err, VaultError) and err.details.get("path") == str(path) and not path.is_file()
+    ):
+        summary = f"已跳过：未找到 {path.name}，没有抓取新岗位"
+        command = doctor.copy_example_command(path)
+        if command:
+            fix = (
+                f"复制示例（不覆盖已有文件）：`{command}`\n"
+                "再把关键词和城市改成你自己的，然后运行 `landed doctor` 确认。"
+            )
+    else:
+        return None
     return StepResult(
         name="scout",
         label=STEP_LABELS["scout"],
         status="attention",
-        summary="已跳过：求职偏好还是示例内容（虚构候选人），没有抓取新岗位",
+        summary=summary,
         what=err.what,
         why=err.why or None,
-        fix=_clean_fix(err.fix),
+        fix=_clean_fix(fix),
         code=err.code,
         at=at,
         data={"not_run": True},
@@ -1816,10 +1834,8 @@ def run_morning_brief(  # noqa: PLR0912, PLR0915 - one linear pipeline, every st
             scout = run.scout(settings, day, dry_run)
             results.append(_scout_step(scout, at))
         except LandedError as err:
-            if err.code == EXAMPLE_PREFERENCES:
-                results.append(_example_preferences_step(err, at))
-            else:
-                results.append(_error_step("scout", STEP_LABELS["scout"], err, at))
+            skipped = _preferences_step(settings, err, at)
+            results.append(skipped or _error_step("scout", STEP_LABELS["scout"], err, at))
         except Exception as exc:
             results.append(_crash_step("scout", STEP_LABELS["scout"], exc, at))
     else:

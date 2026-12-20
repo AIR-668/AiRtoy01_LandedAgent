@@ -407,9 +407,31 @@ def test_example_preferences_skip_the_radar_with_a_fix(fakes: Fakes) -> None:
     result = run("brief", "run", "--skip-gmail")
     assert result.exit_code == 0, result.output
     out = result.stdout
-    assert "    ! 岗位雷达      已跳过：求职偏好还是示例内容（虚构候选人），没有" in out
+    assert "    ! 岗位雷达      已跳过：Job_Preferences.md 仍用示例的关键词和城市（虚构候选" in out
     assert "01_Profile_Base/Job_Preferences.md" in out and "landed doctor" in out
     assert "Traceback" not in result.output
     _, data = run_json("brief", "run", "--skip-gmail", "--no-notify")
     step = next(step for step in data["steps"] if step["name"] == "scout")
     assert step["status"] == "attention" and step["code"] == "example_preferences"
+
+
+@pytest.mark.parametrize("columns", [60, 80, 100])
+def test_missing_preferences_are_a_warning_with_the_copy_command(
+    fakes: Fakes, columns: int
+) -> None:
+    """No Job_Preferences.md: ! like `landed doctor` (not ✗), with doctor's `cp -n` command whole
+    on a line (copyable) and no 「1 步出错」."""
+    from landed_agent import doctor, scout
+
+    vault().job_preferences.unlink(missing_ok=True)  # the template has only the example
+    fakes.scout = functools.partial(  # type: ignore[method-assign]
+        lambda settings, day, dry_run: scout.run_scout(settings, today=day, dry_run=dry_run)
+    )
+    result = run("brief", "run", "--skip-gmail", columns=columns)
+    assert result.exit_code == 0, result.output
+    out = result.stdout
+    assert "    ! 岗位雷达      已跳过：未找到 Job_Preferences.md" in out
+    assert "出错" not in out and "✗" not in out
+    command = doctor.copy_example_command(vault().job_preferences)
+    assert command is not None
+    assert any(line.strip() == command for line in out.splitlines()), out
