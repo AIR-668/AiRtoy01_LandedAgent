@@ -1675,3 +1675,169 @@ Deviations from / additions to the contract above (all backwards-compatible):
   the company or role instead), and `macos_command` lets a short first or second bullet give the
   room it does not need to the other one.
   Dashboard: the 7-day table's 备战手册 cell says 「—」, not 「待生成」, once the interview is over.
+
+### Guard hook limits (v1.0)
+
+`.claude/hooks/guard.py` (PreToolUse, kept Python 3.9-compatible for `/usr/bin/python3`) refuses
+file-tool and Bash writes into what only the landed CLI writes. Each area has its own message:
+
+- `Master_Resume.md` (iron rule 1);
+- `vault/.landed/apply/` and `vault/99_Attachments/Receipts/` (iron rule 4: use `landed apply
+  abort` / `apply resolve`);
+- `vault/.landed/intel/` (iron rule 9: use `landed intel search` / `intel fetch`);
+- SQLite files: `*.db`, `*.sqlite`, `*.sqlite3` anywhere, and the exact `LANDED_DB_PATH` with its
+  `-wal` / `-shm` / `-journal` files. To look inside, use `sqlite3 <db> 'select …'` or
+  `landed --json vault list`; to back up, copy to a name that does not end in `.db`.
+
+Every path is checked as written and as resolved (`~`, `..`, symlinks). Bash commands are read by a
+tokenizer: newlines and `\`-continuations are joined, `$'…'` is decoded, `$IFS` splits words, and
+`bash -c` / `su -c` / `eval` / `| sh` / `<<<` / `sh -s` are unpacked, up to three levels. Text piped
+into a shell is read as printed, with printf / `echo -e` / zsh `print` escapes decoded and a leading
+`--` / `-` dropped (`printf 'rm x\n' | sh`, `print -r -- 'rm x' | zsh`). Commands in `$(…)`,
+backticks and `<(…)` are checked too, also inside double quotes, `${…}` and an unquoted here-doc
+body (the shell runs them there). A substitution inside double quotes stays one piece of its word,
+exactly as the scanner found it, so quotes inside it do not split the word
+(`eval "$(echo 'sh -c "rm -rf vault"')"` hands eval the whole substitution).
+
+Where the shell runs what a substitution prints (`$(…)` or backticks as the command itself,
+`eval $(…)`, `eval "$(…)"`, `sh -c "$(…)"`, `sh <(…)`, `source <(…)`, `. <(…)`), that output is
+checked as commands too. It is computed when it comes from `echo`, `printf`, zsh `print` or `cat`
+of a here-doc or here-string, and the shell does not expand anything in it first. Otherwise
+(another program, `$x`, a nested `$(…)` or backticks, unbalanced quotes) the guard asks, for
+`eval`, `sh -c`, `source` / a shell reading `<(…)`, and a substitution that is the whole command
+(`$(curl …)`). It does not ask when
+the output is only the program's name (`$(which python3) -m pytest`) or is not run at all
+(`x=$(…)`, `cd "$(git rev-parse --show-toplevel)"`, a commit message built with `$(cat <<'EOF' …)`).
+
+Here-doc bodies are found by a scanner that skips quotes, `$'…'`, comments, `${…}` and arithmetic
+(`((…))`, `$((…))`, `$[…]`), so `echo ${x//<<}` or `$[1<<2]` is not taken for a here-doc. A body ends
+at the line that is exactly its delimiter (after leading tabs for `<<-`), as in bash and zsh. Text
+in a body is not a command (`cat <<'EOF' > notes.md`), but the guard still reads a body as commands
+when it is not sure where the body ends: the delimiter never comes, the here-doc sits inside
+`$(…)` or backticks (bash 3.2 and zsh end those differently), or the scan ends inside a quote or
+bracket. A body fed to an interpreter is checked as code, and so is the rest of the command after
+an interpreter line whose `<<` the scan did not take for a here-doc. These are writes:
+
+- redirects: `>`, `>>`, `&>`, and zsh's `>|` / `>!` / `>>!` / `>>|`;
+- `tee`, `touch`, `rm`, `truncate`, `dd of=`, `sed -i`, sed's `w` command and `s///w` flag, and
+  awk's `> "file"` and `system()`;
+- `cp` / `mv` / `ln` / `rsync` / `install` / `ditto` / `scp`: the target, and the source's name
+  inside the target when the target is or may be a directory (a trailing `/`, an existing
+  directory, two or more sources, `-t` / `--target-directory`, rsync). Options are parsed GNU/BSD
+  style, so `-sSo out`, `-oout`, `--output=out` and `rsync … --exclude foo` all read right;
+- a folder copied, moved or unpacked (`tar -x -C`, `unzip -d`) onto a folder that is or holds
+  Landed state: `vault/.landed/`, `vault/99_Attachments/`, or any folder that holds `.landed/`,
+  `vault/.landed/` or `99_Attachments/Receipts/` (the vault, the project folder, another checkout,
+  an earlier backup). This has its own message, which says the target already holds Landed state;
+- `curl -o` / `--output` / `-c` / `-D`, `wget -O` / `-P`, `tar -c -f <file>` and `tar -x -C <dir>`,
+  `unzip -d <dir>`, `patch <file>` / `-o` (and the files named in a here-doc diff), and
+  `python -m json.tool in out`;
+- `sqlite3` on a database (any non-option argument, and any file named by `attach` / `.open` /
+  `.backup` / `.output` …) with SQL that writes (`insert`, `update`, `delete`, `drop`, `alter`,
+  `create`, statement-initial `replace`, `vacuum`, `.import`, `.restore` …) or with SQL it cannot
+  see (`-init`, `< q.sql`, a pipe). String literals and comments are stripped first, so
+  `like '%update%'` and `replace(company, …)` are reads. Every sqlite3 value option (`-cmd`,
+  `-key`, `-nonce`, `-lookaside N N` …) is skipped correctly;
+- code that python / node / perl / ruby / php / … runs (`-c`, `-e`, a here-doc, `echo … |
+  python3`) and that both writes and names the protected path: `open()` with a `w` / `a` / `x` /
+  `+` mode, `os.open` with write flags, `Path(…).write_*` / `.open('w')` / `.replace(` /
+  `.rename(` / `.unlink(`, `os.remove` / `shutil.*`, node's `fs.*Sync` writes and
+  `createWriteStream`, perl's `open F, ">path"`; SQL passed to `.execute(` / `.executemany(` /
+  `.executescript(` (node: `.exec(` / `.prepare(`) that writes, judged on the call's string
+  literals with SQL quotes and comments dropped (all of the code's literals when the SQL is built
+  at run time); and a command passed to `os.system` / `subprocess.*` / `Popen` / `execSync` /
+  perl-ruby-php `system()`, when that command, read as a shell command, writes protected state, or
+  when it is built at run time (a variable, `+`, an f-string, `"$var"`) and the code names a
+  protected path.
+
+Reads stay allowed: `cat`, `jq`, `open(path)` / `json.load(open(path))`, `platform.system()`,
+`subprocess.run(['git', 'status'])`, `dict.update(…)`, `sqlite3.connect(db).execute('select …')`,
+`cp` out of the state to a name that is not a database, `sqlite3 … 'select …'`, `tar -t` /
+`unzip -l`, `test -f` / `ls` alone. The landed CLI itself (`uv run landed … --out …`) and commit
+messages are not affected. (A separate check, the apply prompt, still asks about a `python3 -c '…'`
+whose quoted code names a word `landed` next to spaces, such as a `vault/.landed/landed.db` path;
+the same code in a here-doc is not asked about.)
+
+Secrets are refused by their own name or by the name a symlink resolves to (Read / Grep / Bash
+too); only the exact `.env.example` is a template (`.env.example.bak`, `.env.production.local` are
+secrets). An existence check (`test -f .env`, `[ -e .env ]`, `ls -la`) passes only when it is the
+whole segment, so `ls x; cat .env` is refused.
+
+Git, gh and vault rules are read from the words of each command, quotes and backslashes removed,
+wherever the command runs: nested shells, substitutions, a here-doc or text fed to a shell, code's
+`os.system(…)`, and behind a runner (`uv run`, `uvx`, `xargs`, `find -exec`, `watch`, `parallel`,
+`poetry` / `pipx` / `hatch` / `pdm run`, `npx`, `xcrun`, `script` (also `script -c`), `sudo`, `doas`,
+`nice`, `nohup`, `time`, `timeout`, `caffeinate`, `arch -arm64`, `stdbuf` …). They are:
+
+- iron rule 7: force pushes (`--force`, `--force-with-lease`, `-f`, `+ref`) and pushes that delete
+  or prune remote refs (`--delete`, `-d`, `:ref`, `--mirror`, `--prune`);
+- the privacy gate: `--no-verify` (commit, push, merge, rebase, am, cherry-pick) and `commit -n`;
+- `git reset --hard`, `git clean -x` / `-X`, and `git commit` while the current branch is `main`
+  or `develop` (with `git -C <dir>`, the branch checked out in that folder; other commands such as
+  `git -C <develop-worktree> merge` are not affected);
+- `gh api` with `-X` / `--method` DELETE, PUT or PATCH, and `gh repo|release|secret|variable|ruleset
+  delete`;
+- deleting `vault/` or anything in it (`rm`, `rmdir`, `unlink`, `trash`, `shred`, `srm`,
+  `find vault … -delete` or `-exec rm`, `git rm` without `--cached`) and moving it (`mv` or `git mv`
+  with a vault source). The folder name is matched in any case (`Vault`, `VAULT`), as macOS file
+  names ignore case; a name that only contains it (`/tmp/vault-scratch`) is not the vault.
+
+So a flag counts however it is written: `"--delete"`, `'--force'`, `\--delete`, `--"force"`, `-"n"`,
+the refspecs `":main"` and `"+main"`, an abbreviation git accepts (`--forc`, `--del`, `--har`) or a
+flag after `--`. Text that only mentions a rule is not a command, so these stay allowed: an
+option's value (`git commit -m "fix: refuse git push --force"`, `git commit -F -n.txt`,
+`git tag -a v1 -m 'push --force docs'`, `git push -o "--force"`), a here-doc copied to a file
+(`cat > msg.txt <<'EOF'` with `rm -f vault/x` in it) and `echo` text.
+
+**Fail-safe by choice:**
+
+- Every `*.db` / `*.sqlite` / `*.sqlite3` file counts as the database, wherever it is, because
+  `LANDED_DB_PATH` may name any file and may be set only in `.env`, which the guard never reads. So
+  `cp vault/.landed/landed.db /tmp/landed-backup.db` is refused, and
+  `cp vault/.landed/landed.db /tmp/landed.db.bak` is the way to back it up.
+- Re-running a vault backup into the same folder is refused once that folder holds `.landed/`
+  (`rsync -a vault/ backup/`, `cp -R vault/. backup`), and so is copying another checkout over the
+  project (`rsync -a other/proj/ ./`): the guard cannot tell an old backup from live state. Back up
+  into a new, empty folder each time (a fresh dated one).
+- A command over 256 KB is not split into words (that took seconds): it is refused when its text
+  names protected state at all (`.landed/apply`, `.landed/intel`, `99_Attachments/Receipts`, a
+  `*.db` / `*.sqlite` name, `Master_Resume.md`, `LANDED_DB_PATH`'s file name), and its writes are
+  not checked otherwise. Everything else stays fast (a 1 MB word takes about 0.3 s).
+- Where the guard does not read words (a command over 256 KB, nesting deeper than three levels),
+  the git / gh / vault rules are searched in the raw text instead, so there a message that only
+  mentions `git push --force` is refused too.
+- Claude Code lets a call run when its hook times out, so the guard stops itself after 15 s and
+  asks the user instead (headless: denies).
+
+It is a tripwire, not a sandbox. Known limits:
+
+- **Hard links.** A hard link to `.env`, a session file or the database has its own name and path,
+  so neither the written nor the resolved path shows what it is.
+- **A protected folder that is itself a symlink to a folder with a different name** (for example
+  `vault/.landed/apply -> /data/sessions`): paths written through the link resolve to
+  `/data/sessions/…`, which no longer holds the protected name.
+- **Words the shell builds at run time:** variables (`$D/x.db`), globs (`.landed/ap*ly`), brace
+  expansion, and a path made by command substitution (`cp x "$(echo vault/.landed)/landed.db"`);
+  code that builds the path or the mode (`Path("vault") / ".landed" / "apply"`, `open(p, mode)`);
+  and a run-time command in code whose protected path is built in pieces too.
+- **Where a command runs, and names it does not spell out:** `cd` inside the command (paths
+  resolve against the session's cwd), `curl -O` and `wget` without `-O` (the name comes from the
+  URL), `tar -x` without `-C` and `unzip` without `-d` (names come from the archive), and `patch`
+  reading its diff from a file (`patch -i x.diff`, `patch < x.diff`).
+- **Commands read from files or other programs:** `sh script.sh`, `python3 script.py` (also a
+  script the same command writes first: `cat > x.sh <<'EOF' … EOF; sh x.sh`), `cat cmds.txt | sh`,
+  perl / ruby backticks, and node's async `require('child_process').exec(…)` / `spawn(…)` (only
+  `execSync` / `spawnSync` / `child_process.x(…)` are read). Writes behind `xargs`, `find -exec`,
+  `xcrun` and `script` are not followed either (the git / gh / vault rules are). For the same reason,
+  `sqlite3` on a database is refused when its SQL is not on the command line.
+- **Output run as a command that the guard cannot compute, when it is only part of the command**
+  (`$(cmd) args`, `if $(cmd); then`), and output run as a file (`sh $(…)`, `python3 <(…)`): not
+  asked about and not checked.
+- **git aliases:** `git -c alias.p='push --force' p` and aliases in the git config are not expanded.
+  `git branch -D` is allowed (local, and recoverable from the reflog).
+- **More than three levels of nesting** (`bash -c "sh -c '…'"`, `$(…)` inside `$(…)`): deeper
+  levels are not read.
+- **Commands over 256 KB** are only searched as text (see above).
+- **`LANDED_DB_PATH` counts only when it is set in the hook's own environment.** The guard never
+  reads `.env` to find it; a custom path set only in `.env` is protected only if its name ends in
+  `.db` / `.sqlite` / `.sqlite3`.
