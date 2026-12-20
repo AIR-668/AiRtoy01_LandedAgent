@@ -2955,7 +2955,10 @@ def test_signals_wait_until_the_record_is_written() -> None:
     previous = signal.signal(signal.SIGTERM, handler)
     try:
         with aa._signals_blocked():
-            os.kill(os.getpid(), signal.SIGTERM)
+            # Aimed at this thread, so it is held by this thread's mask. A process-wide kill
+            # could be taken by any other thread of the test run (CI has some), which is the
+            # next test's case.
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
             order.append("record")
         order.append("after")
         assert signal.getsignal(signal.SIGTERM) is handler
@@ -2980,7 +2983,10 @@ def test_a_signal_taken_by_another_thread_still_waits() -> None:
 
     def send() -> None:
         go.wait(5)
-        os.kill(os.getpid(), signal.SIGTERM)
+        # The sender takes the signal itself (its mask does not hold SIGTERM). A process-wide
+        # kill would let the kernel pick any thread, and one that is slow to take it makes
+        # the handler run only after the block.
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
 
     sender = threading.Thread(target=send)
     sender.start()  # its signal mask is the old one: SIGTERM is not held there
@@ -3424,7 +3430,9 @@ def test_a_body_error_is_logged_before_a_held_signal_replaces_it(
         aa._signals_raise(),
         aa._signals_blocked(),
     ):
-        os.kill(os.getpid(), signal.SIGTERM)
+        # Aimed at this thread: a process-wide kill can be taken by another thread on Linux
+        # (CI has a few), and then the handler may run only after the block has ended.
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
         raise ValueError(secret)
     assert info.value.code == 128 + signal.SIGTERM
     assert isinstance(info.value.__context__, ValueError)

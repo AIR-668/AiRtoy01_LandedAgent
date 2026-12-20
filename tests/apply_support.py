@@ -19,6 +19,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -246,17 +247,34 @@ class CdpChrome:
             f"--remote-debugging-port={self.port}",
             f"--remote-debugging-address={auto_applier.CDP_HOST}",
             f"--user-data-dir={profile_dir}",
+            # Ubuntu runners restrict unprivileged user namespaces, so Chromium's sandbox cannot
+            # start there and the browser exits at once (Playwright's own launch adds this flag)
+            *(["--no-sandbox"] if sys.platform.startswith("linux") else []),
             *OFFLINE_ARGS,
             "about:blank",
         ]
         # Its own process group, so stop() ends the helpers too, and a watchdog that ends the
         # group when this test process dies without running stop() (killed by a timeout or
-        # SIGKILL), so an interrupted run never leaves a headless browser behind.
-        self.proc = subprocess.Popen(
-            args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
-        )
+        # SIGKILL), so an interrupted run never leaves a headless browser behind. Its stderr
+        # goes to a file next to the profile, quoted when the port never opens.
+        self.stderr_path = profile_dir.with_name(profile_dir.name + "-stderr.log")
+        with self.stderr_path.open("wb") as stderr:
+            self.proc = subprocess.Popen(
+                args, stdout=subprocess.DEVNULL, stderr=stderr, start_new_session=True
+            )
         self.profile_dir = profile_dir
         self._watchdog = _group_watchdog(self.proc.pid)
+
+    def _diagnosis(self) -> str:
+        """Exit code and the last lines Chromium wrote to stderr (for a failed start)."""
+        code = self.proc.poll()
+        state = "still running" if code is None else f"exited with code {code}"
+        try:
+            lines = self.stderr_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        tail = " | ".join(line.strip() for line in lines[-12:] if line.strip())
+        return f"Chromium {state}; stderr: {tail or '(empty)'}"
 
     def wait_ready(self, timeout: float = 20.0) -> None:
         """Wait until ``/json/version`` answers (fails the test when it never does)."""
@@ -268,8 +286,9 @@ class CdpChrome:
                 if "Browser" in httpx.get(self.url + "/json/version", timeout=1.0).json():
                     return
             time.sleep(0.2)
+        diagnosis = self._diagnosis()
         self.stop()
-        pytest.fail("headless Chromium did not open its CDP port")
+        pytest.fail(f"headless Chromium did not open its CDP port ({diagnosis})")
 
     def stop(self) -> None:
         """Terminate the browser's whole process group, its watchdog, and remove its profile."""
