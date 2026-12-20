@@ -3424,7 +3424,9 @@ def test_a_body_error_is_logged_before_a_held_signal_replaces_it(
         aa._signals_raise(),
         aa._signals_blocked(),
     ):
-        os.kill(os.getpid(), signal.SIGTERM)
+        # Aimed at this thread: a process-wide kill can be taken by another thread on Linux
+        # (CI has a few), and then the handler may run only after the block has ended.
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
         raise ValueError(secret)
     assert info.value.code == 128 + signal.SIGTERM
     assert isinstance(info.value.__context__, ValueError)

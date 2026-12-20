@@ -389,9 +389,10 @@ def test_a_leftover_lock_file_nobody_holds_is_not_a_lock(
 def test_a_killed_run_releases_the_lock(fake_env: dict[str, str], tmp_path: Path) -> None:
     lock = tmp_path / "logs" / ".daily.lock"
     lock.parent.mkdir(parents=True)
-    holder = subprocess.Popen(  # takes the lock the way run_daily.sh does, then hangs
-        ["/bin/bash", "-c", 'exec 9>>"$1"; /usr/bin/lockf -s -t 0 9 && exec sleep 60', "x", lock]
-    )
+    # Takes the lock the way run_daily.sh does (lockf on macOS, flock on Linux), then hangs.
+    take = "if [[ -x /usr/bin/lockf ]]; then /usr/bin/lockf -s -t 0 9; else flock -n 9; fi"
+    script = f'exec 9>>"$1"; {take} && exec sleep 60'
+    holder = subprocess.Popen(["/bin/bash", "-c", script, "x", lock])
     try:
         deadline = time.monotonic() + 10
         while lock_is_free(lock):
