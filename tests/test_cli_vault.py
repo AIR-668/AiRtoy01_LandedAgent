@@ -732,7 +732,7 @@ def test_the_copy_fix_quotes_paths_with_spaces_and_quotes(
 
 
 def test_powershell_quoting_doubles_every_single_quote() -> None:
-    assert cli_vault._ps_quote("C:/Users/Avery/JD notes") == "'C:/Users/Avery/JD notes'"
+    assert cli_vault._ps_quote("C:/Users/someone/JD notes") == "'C:/Users/someone/JD notes'"
     assert cli_vault._ps_quote("Avery's JD") == "'Avery''s JD'"
     assert cli_vault._ps_quote("Avery’s ‘JD’") == "'Avery’’s ‘‘JD’’'"  # typographic quotes too
 

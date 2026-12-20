@@ -117,6 +117,7 @@ V1X_MODULES = frozenset(
         "test_apply_support.py",
         "test_auto_applier.py",
         "test_cli_apply.py",
+        "test_e2e.py",  # the rehearsal of the whole daily workflow drives /apply too
         "test_form_filler.py",
         "test_submit_guard.py",
         "test_scheduler.py",
@@ -166,6 +167,12 @@ def _isolate(
         monkeypatch.setenv("LANDED_ENABLE_V1X", "1")
     monkeypatch.setenv("TZ", TEST_TZ)
     time.tzset()  # the C library (datetime.now().astimezone()) follows TZ too
+    # Without NOTIFY_CHANNELS the default depends on the OS (macOS only on a Mac); every test
+    # sees the Mac default, so the Linux CI runners give the same results as a Mac.
+    # tests/test_windows_compat.py checks the per-platform rule itself.
+    from landed_agent import config as config_module
+
+    monkeypatch.setattr(config_module, "default_notify_channels", lambda: ["macos"])
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
     monkeypatch.setattr(socket.socket, "connect_ex", _guarded_connect_ex)
     monkeypatch.setattr(socket, "getaddrinfo", _guarded_getaddrinfo)

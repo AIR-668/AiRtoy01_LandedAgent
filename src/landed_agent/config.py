@@ -42,11 +42,13 @@ __all__ = [
     "SystemZone",
     "VaultPaths",
     "config_app",
+    "default_notify_channels",
     "detect_system_timezone",
     "get_settings",
     "masked_settings",
     "package_root",
     "parts_within",
+    "platform_notify_channels",
     "project_root",
     "reset_settings_cache",
     "system_timezone",
@@ -216,6 +218,17 @@ _SECRET_FIELDS = (
     "discord_webhook_url",
     "telegram_bot_token",
 )
+
+
+def platform_notify_channels(platform_name: str) -> list[str]:
+    """Default channels on ``platform_name``: macOS notifications on a Mac, none elsewhere
+    (Windows and Linux have no macOS notification centre)."""
+    return ["macos"] if platform_name == "darwin" else []
+
+
+def default_notify_channels() -> list[str]:
+    """The channels used when ``NOTIFY_CHANNELS`` is not set at all, on this computer."""
+    return platform_notify_channels(sys.platform)
 
 
 _CHANNELS_ENV = "NOTIFY_CHANNELS"
@@ -431,9 +444,9 @@ class Settings(BaseSettings):
     resume_renderer: Literal["auto", "weasyprint", "chromium"] = "auto"
     resume_template: str = "modern_clean"
     # Notifications
-    # macOS notifications exist only on a Mac; elsewhere no channel until the user picks one
     notify_channels: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: ["macos"] if sys.platform == "darwin" else []
+        # looked up at call time (not bound here), so the test suite can pin the default
+        default_factory=lambda: default_notify_channels()  # noqa: PLW0108
     )
     slack_webhook_url: SecretStr | None = None
     feishu_webhook_url: SecretStr | None = None

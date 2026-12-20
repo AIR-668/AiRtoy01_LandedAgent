@@ -1401,8 +1401,8 @@ def _lock_unsupported_error(job_id: str) -> LandedError:
         "辅助投递只支持 macOS，这台电脑上什么都没有做",
         why="`landed apply` 是 v1.x 功能，靠 macOS 的文件锁（flock）保证同一个岗位不会被重复投递；"
         "Windows 没有这种文件锁。",
-        fix="在招聘网站上自己投递，再用 "
-        f"`{AGENT_CLI} vault set-status {job_id} Applied` 记下来；或者在 Mac 上使用辅助投递。",
+        fix="在招聘网站上自己投递，再按 docs/USER_GUIDE.md「追踪申请状态」把这个岗位记为已投递；"
+        "或者在 Mac 上使用辅助投递。",
         code="apply_unsupported_platform",
         title="这台电脑不支持辅助投递",
         details={"job_id": job_id, "platform": sys.platform},

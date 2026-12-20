@@ -98,7 +98,8 @@ def test_the_apply_job_lock_refuses_cleanly_on_windows(
     assert error.code == "apply_unsupported_platform"
     assert "辅助投递只支持 macOS" in error.what
     assert "v1.x" in error.why
-    assert f"vault set-status {JOB_ID} Applied" in error.fix
+    assert "「追踪申请状态」" in error.fix
+    assert "set-status" not in error.fix  # the apply modules never suggest it (test_auto_applier)
     assert not (tmp_path / "vault").exists()  # nothing was created
 
 
@@ -183,6 +184,16 @@ def test_doctor_fixes_open_files_with_the_platform_editor(
     assert doctor.edit_file_command("'.env'") == edit
     assert doctor.open_url_command("obsidian://open?vault=v") == url
     assert doctor.install_command("claude", "win32") == "winget install Anthropic.ClaudeCode"
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected"), [("darwin", ["macos"]), ("win32", []), ("linux", [])]
+)
+def test_notifications_default_to_macos_only_on_a_mac(platform: str, expected: list[str]) -> None:
+    from landed_agent import config
+
+    # The suite pins default_notify_channels to the Mac default (conftest); the rule itself:
+    assert config.platform_notify_channels(platform) == expected
 
 
 def test_cli_output_leaves_a_stream_without_reconfigure_alone(
