@@ -1390,6 +1390,121 @@ def test_create_new_text_fallback_cleans_up_a_failed_write(
     assert list(folder.iterdir()) == []
 
 
+def test_create_new_text_on_windows_falls_back_on_any_link_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """exFAT USB drives and network shares on Windows refuse hard links with codes outside
+    _NO_HARDLINKS (here EINVAL): the exclusive create is used, and it still never overwrites."""
+    folder = tmp_path / "out"
+    folder.mkdir()
+
+    def no_links(self: Path, target: Path) -> None:
+        raise OSError(errno.EINVAL, "Incorrect function")
+
+    monkeypatch.setattr(Path, "hardlink_to", no_links)
+    monkeypatch.setattr(v.sys, "platform", "win32")
+    target = folder / "note.md"
+    v.create_new_text(target, "first\n")
+    assert target.read_text(encoding="utf-8") == "first\n"
+    with pytest.raises(FileExistsError):
+        v.create_new_text(target, "second\n")
+    assert target.read_text(encoding="utf-8") == "first\n"
+    assert sorted(p.name for p in folder.iterdir()) == ["note.md"]
+
+
+def test_create_new_text_elsewhere_still_reports_unknown_link_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_links(self: Path, target: Path) -> None:
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    folder = tmp_path / "out"
+    folder.mkdir()
+    monkeypatch.setattr(Path, "hardlink_to", no_links)
+    monkeypatch.setattr(v.sys, "platform", "darwin")
+    with pytest.raises(VaultError):
+        v.create_new_text(folder / "note.md", "x\n")
+    assert list(folder.iterdir()) == []
+
+
+def _locked_replace(monkeypatch: pytest.MonkeyPatch, fail_times: int) -> list[float]:
+    """``os.replace`` raises PermissionError ``fail_times`` times (a file open in Excel on
+    Windows), then works; returns the recorded retry sleeps."""
+    real_replace = os.replace
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    def replace(src: Any, dst: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] <= fail_times:
+            raise PermissionError(13, "The process cannot access the file")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(v.os, "replace", replace)
+    monkeypatch.setattr(v, "sleep", sleeps.append)
+    return sleeps
+
+
+def test_atomic_write_on_windows_retries_while_the_file_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "note.md"
+    path.write_text("original\n", encoding="utf-8")
+    monkeypatch.setattr(v.sys, "platform", "win32")
+    sleeps = _locked_replace(monkeypatch, fail_times=2)
+    v.atomic_write_text(path, "new\n")
+    assert path.read_text(encoding="utf-8") == "new\n"
+    assert sleeps == [v.REPLACE_RETRY_DELAY_S] * 2
+    assert _leftovers(tmp_path) == []
+
+
+def test_atomic_write_on_windows_explains_a_file_that_stays_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "tracker.md"
+    path.write_text("original\n", encoding="utf-8")
+    monkeypatch.setattr(v.sys, "platform", "win32")
+    sleeps = _locked_replace(monkeypatch, fail_times=99)
+    with pytest.raises(VaultError) as info:
+        v.atomic_write_text(path, "new\n")
+    assert info.value.code == "file_in_use"
+    assert "文件正被其他程序打开（例如 Excel）" in info.value.what
+    assert "Windows" in info.value.why
+    assert "关闭" in info.value.fix and "重试" in info.value.fix
+    assert len(sleeps) == v.REPLACE_ATTEMPTS - 1
+    assert path.read_text(encoding="utf-8") == "original\n"
+    assert _leftovers(tmp_path) == []
+
+
+def test_a_permission_error_elsewhere_is_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS / Linux: a PermissionError is a folder without write access; no retry helps."""
+    path = tmp_path / "note.md"
+    path.write_text("original\n", encoding="utf-8")
+    monkeypatch.setattr(v.sys, "platform", "darwin")
+    sleeps = _locked_replace(monkeypatch, fail_times=1)
+    with pytest.raises(VaultError) as info:
+        v.atomic_write_text(path, "new\n")
+    assert info.value.code != "file_in_use"
+    assert "写权限" in info.value.fix
+    assert sleeps == []
+    assert path.read_text(encoding="utf-8") == "original\n"
+
+
+@pytest.mark.parametrize(
+    ("company", "stem"),
+    [("CON", "CON_"), ("nul", "nul_"), ("Com1", "Com1_"), ("aux.io", "aux_.io")],
+)
+def test_company_notes_never_get_a_windows_device_name(
+    vault: VaultPaths, company: str, stem: str
+) -> None:
+    path = v.ensure_company_note(vault, company)
+    assert path == vault.companies / f"{stem}.md"
+    assert path.is_file()
+    assert v.read_note(path).metadata["name"] == stem
+
+
 def test_find_job_refuses_paths_outside_the_jobs_folder(vault: VaultPaths, tmp_path: Path) -> None:
     outside = tmp_path / "outside.md"
     shutil.copy(job_path(vault), outside)

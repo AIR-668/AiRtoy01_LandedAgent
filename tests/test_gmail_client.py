@@ -711,6 +711,20 @@ def test_secure_token_file_refuses_when_chmod_fails(
         load_credentials(path)
 
 
+def test_secure_token_file_is_skipped_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Windows has no group / other bits (st_mode reads 666): nothing to fix, no warning."""
+    path = write_json(tmp_path / "token.json", token_info(), 0o666)
+    chmods: list[int] = []
+    monkeypatch.setattr(Path, "chmod", lambda self, mode: chmods.append(mode))
+    monkeypatch.setattr(gmail_client.sys, "platform", "win32")
+    caplog.set_level(logging.WARNING)
+    assert secure_token_file(path) is False
+    assert chmods == []
+    assert caplog.text == ""
+
+
 # ── load_credentials ────────────────────────────────────────────────────────────────────────
 
 
@@ -1000,6 +1014,19 @@ def test_status_with_valid_files(landed_home: Path) -> None:
     assert status.expired is False
     assert status.has_refresh_token is True
     assert status.expiry == datetime(2099, 1, 1, tzinfo=UTC)
+
+
+def test_status_on_windows_never_claims_a_permission_fix(
+    landed_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`gmail status` must not show 「已从不安全的权限修复」 for every Windows token."""
+    client_secrets(landed_home / "credentials.json")
+    write_json(landed_home / "token.json", token_info(), 0o666)
+    monkeypatch.setattr(gmail_client.sys, "platform", "win32")
+    status = credential_status(get_settings(), now=datetime(2026, 12, 19, tzinfo=UTC))
+    assert status.token_mode_fixed is False
+    assert status.token_problem is None
+    assert status.readonly and status.authorized
 
 
 def test_status_reports_problems(landed_home: Path) -> None:

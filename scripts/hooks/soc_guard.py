@@ -306,9 +306,39 @@ def check_command(command: str, cwd: str = "", rules: Optional[Dict[str, Any]] =
     return ""
 
 
+def read_payload() -> Any:
+    """The hook input: JSON that Claude Code sends as UTF-8.
+
+    Read as bytes (``sys.stdin.buffer``), so json decodes UTF-8 itself: text-mode stdin would use
+    the Windows console code page (cp1252, cp936 ...) and fail, or garble the command, as soon
+    as it holds a non-ASCII character, and the check would be skipped. A plain text stream
+    (tests) is read as it is.
+
+    Raises:
+        ValueError: not JSON, or not UTF-8 (``UnicodeDecodeError`` is a ``ValueError``).
+    """
+    return json.load(getattr(sys.stdin, "buffer", sys.stdin))
+
+
+def write_reason(text: str) -> None:
+    """Write the block reason to stderr as UTF-8 bytes, whatever the console code page.
+
+    The reason can quote the command (a heredoc delimiter, a host name): on a Windows console
+    code page a non-ASCII one would raise UnicodeEncodeError, and a crashed hook (exit 1) lets
+    the command run. Claude Code reads hook output as UTF-8.
+    """
+    buffer = getattr(sys.stderr, "buffer", None)
+    if buffer is None:  # a plain text stream (tests): no encoding step to fail
+        sys.stderr.write(text)
+        return
+    sys.stderr.flush()
+    buffer.write(text.encode("utf-8", "backslashreplace"))
+    buffer.flush()
+
+
 def main() -> int:
     try:
-        payload = json.load(sys.stdin)
+        payload = read_payload()
     except ValueError:
         return 0
     if not isinstance(payload, dict) or payload.get("tool_name") != "Bash":
@@ -320,7 +350,7 @@ def main() -> int:
     cwd = payload.get("cwd")
     reason = check_command(command, cwd if isinstance(cwd, str) else "")
     if reason:
-        sys.stderr.write("Blocked by " + HOOK_NAME + ": " + reason + "\n")
+        write_reason("Blocked by " + HOOK_NAME + ": " + reason + "\n")
         return 2
     return 0
 

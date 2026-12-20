@@ -71,10 +71,14 @@ LOG_DIR_RELATIVE = Path("logs/daily")
 LAUNCHCTL_TIMEOUT_S = 30.0
 HEADLESS_ENV = "LANDED_HEADLESS"
 #: The smallest ``PATH`` the scheduled run has: launchd's ``_PATH_STDPATH`` (``<paths.h>``)
-#: plus the directories ``scripts/run_daily.sh`` appends.
-DAILY_PATH = ":".join(
+#: plus the directories ``scripts/run_daily.sh`` appends. Joined with ``os.pathsep`` (``:`` on
+#: macOS), so ``shutil.which(…, path=DAILY_PATH)`` in ``doctor`` splits it right everywhere.
+DAILY_PATH = os.pathsep.join(
     [
-        "/usr/bin:/bin:/usr/sbin:/sbin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
         str(Path.home() / ".local/bin"),
         "/opt/homebrew/bin",
         "/usr/local/bin",
@@ -410,13 +414,13 @@ def status(
     plist = (agents_dir or default_agents_dir()) / PLIST_NAME
     supported = runner is not None or launchd_available()
     runner = runner or run_launchctl
-    uid = os.getuid() if uid is None else uid
     log_dir = repo / LOG_DIR_RELATIVE
     installed = plist.is_file()
     at, installed_repo, problem = _read_installed(plist) if installed else (None, None, None)
     last_log, last_at, last_exit, skipped = _last_run(log_dir)
     next_run: datetime | None = None
-    loaded = supported and _is_loaded(runner, uid)
+    # the uid only when launchd is there: Windows has no os.getuid (status reports unsupported)
+    loaded = supported and _is_loaded(runner, _current_uid() if uid is None else uid)
     if at is not None and loaded:
         hour, minute = (int(part) for part in at.split(":"))
         next_run = _next_run(hour, minute, now or datetime.now().astimezone())
@@ -451,6 +455,15 @@ def _unsupported() -> ConfigError:
         code="launchd_unavailable",
         title="不支持定时任务",
     )
+
+
+def _current_uid() -> int:
+    """``os.getuid()`` for ``gui/<uid>``; :func:`_unsupported` where there is none (Windows,
+    which has no launchd either) instead of an ``AttributeError``."""
+    getuid: Callable[[], int] | None = getattr(os, "getuid", None)
+    if getuid is None:
+        raise _unsupported()
+    return getuid()
 
 
 def _launchctl_error(action: str, result: subprocess.CompletedProcess[str], fix: str) -> Exception:
@@ -585,7 +598,7 @@ def install(
             title="找不到晨报脚本",
         )
     data = render_plist(repo=repo, hour=hour, minute=minute)
-    uid = os.getuid() if uid is None else uid
+    uid = _current_uid() if uid is None else uid
     plist = (agents_dir or default_agents_dir()) / PLIST_NAME
     existed = plist.is_file()
     retry = f"`uv run landed schedule install --time {_format_time(hour, minute)}`"
@@ -639,7 +652,7 @@ def uninstall(
         if not launchd_available():
             raise _unsupported()
         runner = run_launchctl
-    uid = os.getuid() if uid is None else uid
+    uid = _current_uid() if uid is None else uid
     plist = (agents_dir or default_agents_dir()) / PLIST_NAME
     existed = plist.is_file()
     was_loaded = _is_loaded(runner, uid)

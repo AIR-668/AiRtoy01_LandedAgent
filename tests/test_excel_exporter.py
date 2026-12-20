@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from openpyxl import load_workbook
 
-from landed_agent import ui
+from landed_agent import ui, vault_io
 from landed_agent.config import VaultPaths
 from landed_agent.errors import VaultError
 from landed_agent.excel_exporter import COLUMNS, export_tracker
@@ -187,3 +187,28 @@ def test_invalid_notes_are_reported_as_skipped(vault: VaultPaths) -> None:
     broken.write_text("---\ntype: job\nstatus: Nope\n---\n", encoding="utf-8")
     result = export_tracker(vault)
     assert broken in result.skipped
+
+
+def test_a_tracker_open_in_excel_on_windows_is_explained(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows: Excel locks the tracker it shows, so os.replace raises PermissionError. After a
+    few quick retries the user is told to close it; the old tracker and no temp file remain."""
+    export_tracker(vault)
+    before = vault.tracker_xlsx.read_bytes()
+    sleeps: list[float] = []
+
+    def locked(src: object, dst: object) -> None:
+        raise PermissionError(13, "The process cannot access the file")
+
+    monkeypatch.setattr(vault_io.sys, "platform", "win32")
+    monkeypatch.setattr(vault_io.os, "replace", locked)
+    monkeypatch.setattr(vault_io, "sleep", sleeps.append)
+    with pytest.raises(VaultError) as info:
+        export_tracker(vault)
+    assert info.value.code == "file_in_use"
+    assert "tracker.xlsx" in info.value.what and "Excel" in info.value.what
+    assert "关闭" in info.value.fix
+    assert len(sleeps) == vault_io.REPLACE_ATTEMPTS - 1
+    assert vault.tracker_xlsx.read_bytes() == before
+    assert [p.name for p in vault.tracker_xlsx.parent.glob(".tracker-*")] == []

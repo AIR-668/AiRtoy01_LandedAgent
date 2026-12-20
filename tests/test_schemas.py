@@ -27,6 +27,7 @@ from landed_agent.schemas import (
     single_line,
     to_wikilink,
     wikilink_target,
+    windows_safe_name,
 )
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "vault_template"
@@ -395,6 +396,46 @@ def test_clean_company_name_caps_bytes_without_splitting_characters() -> None:
     cleaned = clean_company_name(raw)
     assert 110 < len(cleaned.encode("utf-8")) <= 120
     assert raw.startswith(cleaned)  # cut on a character boundary, nothing garbled
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # Windows device names, any case, also before an extension
+        ("CON", "CON_"),
+        ("prn", "prn_"),
+        ("Aux", "Aux_"),
+        ("NUL", "NUL_"),
+        ("com1", "com1_"),
+        ("LPT9", "LPT9_"),
+        ("nul.ai", "nul_.ai"),
+        ("CON.tar.gz", "CON_.tar.gz"),
+        ("CON .md", "CON_ .md"),
+        # ordinary names stay as they are
+        ("Console", "Console"),
+        ("Aux Labs", "Aux Labs"),
+        ("COM10", "COM10"),
+        ("COM0", "COM0"),
+        ("Contoso.CON", "Contoso.CON"),
+        ("CON_", "CON_"),
+        ("", ""),
+    ],
+)
+def test_windows_safe_name(raw: str, expected: str) -> None:
+    assert windows_safe_name(raw) == expected
+    assert windows_safe_name(expected) == expected  # idempotent
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("CON", "CON_"), ("  nul  ", "nul_"), ("Aux.io", "Aux_.io"), ("PRN?", "PRN_")],
+)
+def test_company_names_are_never_windows_device_names(raw: str, expected: str) -> None:
+    """On every platform, so a vault made on a Mac still opens and syncs on Windows."""
+    assert clean_company_name(raw) == expected
+    assert clean_company_name(expected) == expected
+    assert company_link(raw) == f"[[{expected}]]"
+    assert company_link(f"[[{raw.strip()}|Alias]]") == f"[[{expected}|Alias]]"
 
 
 @pytest.mark.parametrize(

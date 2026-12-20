@@ -38,6 +38,7 @@ import logging
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -170,8 +171,8 @@ _DOMAIN_RE = re.compile(rf"(?:{_DOMAIN_LABEL}\.)*{_DOMAIN_LABEL}")
 _DOMAIN_MAX = 253
 _QUERY_UNSAFE = re.compile(r'["(){}\[\]\\]')
 _EXPIRY_SKEW = timedelta(minutes=5)
-#: Where the OAuth set-up is explained (DESIGN_SYSTEM §7.3 calls the chapter「配置凭证」).
-USER_GUIDE_REF = "docs/USER_GUIDE.md「配置凭证」"
+#: Where the OAuth set-up is explained (the deploy guide's credentials appendix).
+USER_GUIDE_REF = "docs/DEPLOY_GUIDE.md「附录 B 配置凭证」"
 SETUP_COMMAND = "landed setup gmail"
 _SETUP_FIX = f"运行 `{SETUP_COMMAND}` 重新授权（步骤见 {USER_GUIDE_REF}）。"
 _GMAIL_TITLE = "无法读取 Gmail"
@@ -515,11 +516,18 @@ def secure_token_file(path: Path) -> bool:
     """Make sure only the owner can read the token; return True when its mode had to be fixed.
 
     A token readable by the group or by others is chmod-ed to 600 and a warning is logged.
+    On Windows this is skipped (always False, no warning).
 
     Raises:
         ConfigError: the mode is unsafe and cannot be fixed (e.g. the file belongs to another
             user), so the token is not loaded.
     """
+    if sys.platform == "win32":
+        # Windows has no group / other permission bits: st_mode is always 666 (444 when
+        # read-only) and chmod only toggles the read-only flag, so the check would "fix" every
+        # token and still protect nothing. Access is decided by the file's ACL, inherited from
+        # its folder: a checkout inside the user's profile (C:\Users\<name>) is private to them.
+        return False
     mode = _mode(path)
     if not mode & 0o077:
         return False

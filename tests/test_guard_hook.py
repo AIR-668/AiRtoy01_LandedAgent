@@ -2038,3 +2038,59 @@ def test_the_commit_rule_reads_the_branch_of_the_git_c_folder(repo: Path, tmp_pa
     ):
         result = run_guard("Bash", {"command": command}, cwd=develop)
         assert result.returncode == 0, (command, result.stderr)
+
+
+# ── a Windows console code page (cp1252, cp936 …) never crashes the guard ────────────────────
+
+
+def run_guard_on_code_page(
+    tool: str, tool_input: dict[str, str], *, cwd: Path, headless: bool = False
+) -> subprocess.CompletedProcess[bytes]:
+    """The guard with cp1252 standard streams, fed raw UTF-8 JSON as Claude Code sends it.
+
+    ``服`` is E6 9C 8D in UTF-8, and cp1252 cannot decode 0x8D: text-mode stdin would raise.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in {"LANDED_HEADLESS", "LANDED_HOME"}}
+    env["PYTHONIOENCODING"] = "cp1252"
+    if headless:
+        env["LANDED_HEADLESS"] = "1"
+    payload = {"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd)}
+    return subprocess.run(
+        [sys.executable, str(GUARD)],
+        input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        capture_output=True,
+        env=env,
+        timeout=20,
+        check=False,
+    )
+
+
+def test_a_non_ascii_command_is_still_checked_on_a_code_page_console(repo: Path) -> None:
+    result = run_guard_on_code_page(
+        "Bash", {"command": "git push --force origin develop  # 服务器"}, cwd=repo
+    )
+    assert result.returncode == 2
+    assert "force push is forbidden" in result.stderr.decode("utf-8")
+    ordinary = run_guard_on_code_page("Bash", {"command": "echo 服务器"}, cwd=repo)
+    assert ordinary.returncode == 0 and ordinary.stdout == b""
+
+
+def test_the_permission_prompt_json_is_ascii_on_a_code_page_console(repo: Path) -> None:
+    """「提交」 cannot be encoded in cp1252: the JSON escapes it instead of crashing the guard."""
+    result = run_guard_on_code_page(
+        "Bash",
+        {"command": "uv run landed --json apply submit acme-x --nonce 123  # 服务"},
+        cwd=repo,
+    )
+    assert result.returncode == 0
+    assert result.stdout.isascii()
+    output = json.loads(result.stdout)["hookSpecificOutput"]
+    assert output["permissionDecision"] == "ask"
+    assert "「提交」 for exactly this job" in output["permissionDecisionReason"]
+
+
+def test_a_refusal_naming_a_non_ascii_path_reaches_claude_as_utf8(repo: Path) -> None:
+    outside = str(repo / "简历草稿.md")
+    result = run_guard_on_code_page("Read", {"file_path": outside}, cwd=repo, headless=True)
+    assert result.returncode == 2
+    assert result.stderr.decode("utf-8").endswith(outside + "\n")

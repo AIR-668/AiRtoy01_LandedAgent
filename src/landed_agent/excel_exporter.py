@@ -35,7 +35,7 @@ from landed_agent import ui
 from landed_agent.config import VaultPaths, get_settings
 from landed_agent.errors import VaultError
 from landed_agent.schemas import JobRecord, JobStatus, salary_display
-from landed_agent.vault_io import SECTION_TIMELINE, get_section, scan_jobs
+from landed_agent.vault_io import SECTION_TIMELINE, get_section, replace_file, scan_jobs
 
 __all__ = ["COLUMNS", "FUNNEL_STAGES", "ColumnSpec", "ExportResult", "export_app", "export_tracker"]
 
@@ -440,7 +440,8 @@ def export_tracker(
     tmp = Path(tmp_name)
     try:
         wb.save(tmp)
-        tmp.replace(target)
+        # Windows: Excel locks the tracker it shows; retried, then a clear "close Excel" error.
+        replace_file(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
 

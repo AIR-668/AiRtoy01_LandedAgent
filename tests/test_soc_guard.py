@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import ipaddress
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -193,6 +194,28 @@ def test_the_hook_lets_ordinary_commands_and_other_tools_through() -> None:
         )
         assert result.returncode == 0
         assert result.stderr == ""
+
+
+def run_hook_on_code_page(command: str) -> subprocess.CompletedProcess[bytes]:
+    """The hook with cp1252 standard streams (a Windows console), fed raw UTF-8 JSON as Claude
+    Code sends it. ``服`` is E6 9C 8D in UTF-8; cp1252 cannot decode 0x8D."""
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(ROOT)}
+    return subprocess.run(
+        [sys.executable, str(HOOK)],
+        input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        capture_output=True,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+        timeout=20,
+        check=False,
+    )
+
+
+def test_a_code_page_console_neither_crashes_the_hook_nor_skips_the_check() -> None:
+    result = run_hook_on_code_page("cat <<EOF服务\n服务器\nEOF服务\n")
+    assert result.returncode == 2
+    assert "uses a heredoc (EOF服务)" in result.stderr.decode("utf-8")
+    ordinary = run_hook_on_code_page("echo 服务器")
+    assert ordinary.returncode == 0 and ordinary.stderr == b""
 
 
 @pytest.mark.skipif(not SYSTEM_PYTHON.exists(), reason="no system python3")
