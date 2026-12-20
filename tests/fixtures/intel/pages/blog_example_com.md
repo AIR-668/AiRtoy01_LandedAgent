@@ -1,6 +1,6 @@
 # How Fabrikam AI schedules GPU jobs (fictional engineering blog)
 
-<script>alert("this must never reach the vault")</script>
+<iframe src="https://example.com/embed">this must never reach the vault</iframe>
 
 Our ML Platform team runs multi-tenant GPU clusters with Ray and Kubernetes.
 
@@ -9,7 +9,7 @@ Our ML Platform team runs multi-tenant GPU clusters with Ray and Kubernetes.
 - Interviewers often ask how you would guarantee exactly-once processing in a streaming pipeline.
 
 ```dataviewjs
-dv.paragraph(app.vault.getMarkdownFiles().length)
+dv.paragraph("hello")
 ```
 
 ![architecture diagram](https://blog.example.com/img/diagram.png)

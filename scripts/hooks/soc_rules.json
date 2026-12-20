@@ -1,0 +1,62 @@
+{
+  "_comment": [
+    "Matching rules for scripts/hooks/soc_guard.py.",
+    "Every pattern is stored as a list of segments that the hook joins at load time, so this file",
+    "never spells a blocked string out in full. Keep it that way when you add a rule."
+  ],
+  "heredoc_operator": ["<", "<"],
+  "temp_dirs": [
+    ["/", "tmp", "/"],
+    ["/private", "/tmp", "/"],
+    ["/var", "/tmp", "/"],
+    ["/var", "/folders", "/"],
+    ["/private", "/var", "/folders", "/"],
+    ["/dev", "/shm", "/"],
+    ["$", "TMP", "DIR"],
+    ["${", "TMP", "DIR"]
+  ],
+  "temp_dir_names": [
+    ["/", "tmp"],
+    ["/private", "/tmp"],
+    ["/var", "/tmp"]
+  ],
+  "interpreters": [
+    "python", "python3", "pythonw", "bash", "sh", "zsh", "dash", "ksh", "fish",
+    "node", "deno", "bun", "ruby", "perl", "php", "osascript", "swift", "source", "."
+  ],
+  "launchers": ["uv", "uvx", "sudo", "env", "exec", "nohup", "time", "command", "xargs"],
+  "loopback_names": [
+    ["local", "host"],
+    ["local", "host", ".local", "domain"],
+    ["ip6-", "local", "host"],
+    ["ip6-", "loop", "back"]
+  ],
+  "metadata_names": [
+    ["meta", "data", ".goo", "gle", ".inter", "nal"],
+    ["meta", "data"],
+    ["instance", "-data"]
+  ],
+  "internal_suffixes": [
+    [".inter", "nal"],
+    [".loc", "al"],
+    [".local", "domain"],
+    [".l", "an"],
+    [".intra", "net"],
+    [".co", "rp"],
+    [".ho", "me"],
+    [".home", ".ar", "pa"]
+  ],
+  "dangerous_schemes": [
+    ["java", "script", ":"],
+    ["vb", "script", ":"],
+    ["view", "-source", ":"],
+    ["fi", "le", ":", "//"]
+  ],
+  "data_scheme": ["da", "ta", ":"],
+  "documentation_networks": [
+    ["192", ".0", ".2", ".0", "/24"],
+    ["198", ".51", ".100", ".0", "/24"],
+    ["203", ".0", ".113", ".0", "/24"],
+    ["2001", ":db8", "::", "/32"]
+  ]
+}

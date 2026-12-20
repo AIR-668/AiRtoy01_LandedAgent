@@ -1,5 +1,46 @@
 # CLAUDE.md — Landed Agent
 
+## ⛔ 安全红线（最高优先级，任何 Stage、subagent、skill 都不得违反）
+
+开发环境可能受终端安全监控（EDR），终端命令与网络行为都可能被记录和分析。
+曾经发生过：一次“安全审查”在 `/tmp` 写了 probe 脚本，把 SSRF/XSS 载荷传给 URL 校验函数，触发了安全告警。以下规则用来杜绝同类事件：
+
+1. **禁止任何攻击载荷测试或探测**。命令行、脚本、测试代码、fixture、文档示例中都不得出现：
+   - 本机回环地址及其各种变体、云元数据地址、内网 IP 段、内部主机名；
+   - 读取系统文件的 `file://` 路径、`javascript:` / `data:` 等危险 scheme；
+   - XSS、SQL/命令/模板注入字符串、路径穿越串；
+   - 端口扫描、服务探测、凭据或密钥猜测/探测。
+2. **禁止“安全审查 / 渗透式自测”**：不写 probe 脚本（尤其不在 `/tmp` 下），不运行 `/security-review` 一类会主动构造攻击输入的流程，不运行 fuzz 工具。`security-reviewer` subagent 只能 **静态阅读代码**（Read/Grep/Glob），不执行任何命令。
+3. **不访问本机调试端口、内网或元数据服务**：开发期间不启动、不连接 Chrome 远程调试端口（包括 `scripts/launch_chrome.sh`），不扫描本机或局域网，不读取 `/etc`、`~/.ssh`、钥匙串等系统敏感文件。
+4. **URL 校验等安全逻辑只用无害示例写单元测试**：
+   - 允许的示例：`https://example.com/jobs/123`、`https://www.example.org/careers`、`http://example.net`（判定为非 https 时拒绝）、`ftp://example.com/file`（不支持的 scheme）、空字符串、`not a url`。
+   - “应被拒绝的内网/本机地址”这类逻辑，用 **mock 掉的 DNS 解析结果** 或 RFC 5737 文档保留地址段（`192.0.2.x`）+ 注入的判定函数来测，不在测试里写真实的回环/元数据地址。
+5. **依赖与密钥扫描放在 GitHub Actions CI 里跑**（gitleaks、pip-audit 等），不在本机终端手动运行。
+6. **确实需要安全测试时，先停下来问用户**，得到明确同意后再做，并由用户决定在哪台机器上跑。
+
+### 附录：SOC-safe 开发习惯
+
+上面的红线说“不能做什么”，这里是日常操作的习惯，让终端记录里只有普通的开发命令：
+
+- **写文件只用 Write / Edit 工具**，不用 heredoc（`cat <<EOF`、`python - <<EOF`）、`echo … >` 或
+  一长串 `sed -i` 生成文件；Bash 只跑短而直白的命令（git、uv、pytest、ruff、landed）。
+- **不在临时目录运行脚本**：`/tmp`、`/private/tmp`、`$TMPDIR` 下不放、不跑脚本。确实需要一次性脚本时，
+  用 Write 写到仓库外的笔记目录或 `.claude/scratch/`（已被 Git 忽略），用完删除。
+- **不碰凭据**：不运行钥匙串 / `security` 命令，不运行 `git credential fill/approve`，不用 shell 读
+  `.env`、`token.json`、`credentials.json` 或任何 key 文件；需要密钥时让用户自己配置。
+- **不下载执行**：不用 `curl … | sh`、PowerShell `iex`，不运行下载来的可执行文件，不解除隔离属性。
+  工具一律用包管理器安装（brew、winget、uv）。
+- **不在本机做安全扫描**：gitleaks、pip-audit、端口扫描、fuzz 都只在 CI 里跑。
+- **不扫进程和端口**：不跑 `ps` / `pgrep` / `lsof` 之类的扫描，不连接本机或局域网服务。
+- **不装系统级定时任务**：LaunchAgent、`launchctl`、`crontab` 只由用户本人安装或移除。
+- `scripts/hooks/soc_guard.py`（`.claude/settings.json` 的 PreToolUse hook）会拦截 heredoc、
+  在临时目录运行脚本、本机回环 / 元数据 / 内网地址和危险 scheme。被拦下时换成合规做法，
+  不要绕过；确实需要时把命令交给用户自己决定。
+
+---
+
+<!-- 以下为项目其余说明（Stage 0 生成的 CLAUDE.md v0 内容）放在本节之后，保持上面的安全红线位于文件顶部。 -->
+
 > An AI job-search agent that helps you go from searching to landed.
 > Obsidian vault (single source of truth) + Claude Code slash commands + the `landed` Python CLI.
 
@@ -74,8 +115,8 @@ bash scripts/ci_local.sh          # the full local merge gate
   with `--verbose`.
 - External calls: timeout + `tenacity` retry + rate limit + injectable client.
 - Logs never contain email bodies, phone numbers or API keys (redaction filter in `logging_setup`).
-- Fake secrets in tests are assembled at runtime (`"sk-" + "x" * 40`); a corporate secret scanner
-  and gitleaks block literal key-shaped strings.
+- Fake secrets in tests are assembled at runtime (`"sk-" + "x" * 40`); a local secret-scanning hook
+  and CI's gitleaks block literal key-shaped strings.
 - UI follows `docs/DESIGN_SYSTEM.md` via `landed_agent.ui` (status colors, labels, icons).
 
 ## 6. Runtime manual (for the job-search agent)

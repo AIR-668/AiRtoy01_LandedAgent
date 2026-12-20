@@ -35,7 +35,7 @@
 | `test-engineer` | 写 pytest 单测/集成测试、fixture、mock | Read/Edit/Write/Bash（pytest） | sonnet |
 | `ui-ux-designer` | 负责所有用户可见界面的设计与验收（见第 6 部分）：Obsidian 看板、简历模板、Excel、终端输出、通知、文档排版 | Read/Edit/Write/Bash（渲染截图） | opus |
 | `code-reviewer` | 每个 PR 合并前审查：正确性、可读性、类型、边界条件 | **只读**（Read/Grep/Glob/Bash 只跑 lint/test） | opus |
-| `security-reviewer` | 检查密钥泄露、PII、权限范围、浏览器/邮件安全护栏 | **只读** | opus |
+| `security-reviewer` | **静态阅读代码**检查密钥泄露、PII、权限范围、浏览器/邮件安全护栏；遵守 `CLAUDE.md`「安全红线」，不运行任何命令、不写 probe 脚本、不构造攻击载荷 | **只读**（仅 Read/Grep/Glob，无 Bash） | opus |
 | `docs-writer` | README（中英双语）、使用说明、CHANGELOG | Read/Edit/Write | sonnet |
 
 委派规则：
@@ -44,6 +44,7 @@
 - subagent 返回后，你必须自己运行 `uv run pytest -q` 和 `uv run ruff check .` 验证，**不直接相信 subagent 的“已完成”**。
 - 每个 feature 分支合并前必须经过 `code-reviewer`；涉及 Gmail / 浏览器 / 密钥 / 文件写入的，再加 `security-reviewer`；涉及用户可见界面的，再加 `ui-ux-designer` 验收。
 - 互不依赖的子任务可并行派给多个 subagent，但同一个文件不要同时派给两个 subagent。
+- **安全红线**（开发环境可能受终端安全监控（EDR））：任何会话和 subagent 都禁止攻击载荷测试/探测（回环/元数据/内网地址、`file://` 系统文件、`javascript:`、XSS/注入串、端口扫描、凭据探测），禁止安全审查式 probe 脚本（尤其 `/tmp` 下），禁止访问 Chrome 调试端口、本机或内网服务、系统敏感文件。URL 校验等安全逻辑只用 `example.com` 一类无害示例写单测。确需安全测试，**先停下来问我**。详见 `CLAUDE.md` 顶部。
 
 ---
 
@@ -194,7 +195,7 @@ Refs: #12
 - [ ] `docs/CONTRIBUTING.md`：写入第 1 部分规范
 - [ ] `docs/PROGRESS.md`（复制本文件所有 Stage ToDo 作为追踪表，另设「待凭证验证」「已知问题」「需要我手动做」三个区块）和 `CHANGELOG.md`
 - [ ] 创建 `.claude/agents/` 下 7 个开发 subagent（见 0.2，写清 description、tools、model、工作守则）
-- [ ] `CLAUDE.md` v0：项目简介、目录约定、Git 规范摘要、「只有主会话做 git 操作」「测试不联网」「简历零编造」、常用命令；之后每个 Stage 增量更新
+- [ ] `CLAUDE.md` v0：**文件顶部第一节是「安全红线」（原样保留，不得删改）**，然后是项目简介、目录约定、Git 规范摘要、「只有主会话做 git 操作」「测试不联网」「简历零编造」、常用命令；之后每个 Stage 增量更新
 - [ ] `.claude/settings.json`：命令白名单（`uv`、`pytest`、`ruff`、`mypy`、`git` 常用子命令、`gh api`、`bash scripts/*`），PreToolUse hook 禁止读写 `.env`/`credentials.json`/`token.json` 内容、禁止 `git push --force`、禁止在 main/develop 上直接 commit
 - [ ] `.env.example` 初版 + 在对话中列出第 3 部分「凭证清单」（一次性）
 - [ ] 派 `repo-researcher` 完成第 2 部分调研，产出 `docs/REFERENCES.md`（每项：是否存在、URL、License、Star、最近更新、可借用点、借用方式：依赖 / 拷贝并注明 / 仅借鉴思路）
@@ -217,8 +218,8 @@ Refs: #12
 - [ ] `logging_setup.py`：统一日志格式，PII 脱敏过滤器（邮箱、手机号、Key 正则）
 - [ ] `vault_template/`：完整目录（00–05、99），`01_Profile_Base/` 三个 `.example` 文件、`STAR_Stories/STAR_Template.md`、`02_Jobs/_Job_Template.md`；`.obsidian/` 预置推荐插件清单（dataview、obsidian-kanban、obsidian-tasks-plugin）、`appearance.json` 与 CSS snippet 占位（Stage 8 精修）。示例数据用一位明显虚构的候选人，内容完整真实可信，方便我第一眼就看懂怎么填
 - [ ] `scripts/setup.sh`：检查/安装 uv → `uv sync --all-extras` → `uv run playwright install chromium` → `vault_template/` 复制为 `vault/`（**不覆盖已有文件**）→ `.env.example` 复制为 `.env`（不存在时）→ 安装 pre-commit；`set -euo pipefail`，可重复执行，每步彩色输出 ✓/✗ 与修复提示
-- [ ] `.pre-commit-config.yaml`：ruff、ruff-format、`gitleaks`、本地 hook `scripts/check_privacy.py`（阻断暂存区中的 `vault/` 路径、真实邮箱/手机号正则、`sk-` 等 Key 特征；对 `vault_template/` 中明显虚构的示例数据设白名单）
-- [ ] `.github/workflows/ci.yml`：push/PR 到 develop、main 时跑 ruff、mypy、pytest（Python 3.11 / 3.12）和 gitleaks
+- [ ] `.pre-commit-config.yaml`：ruff、ruff-format、本地 hook `scripts/check_privacy.py`（阻断暂存区中的 `vault/` 路径、真实邮箱/手机号正则、`sk-` 等 Key 特征；对 `vault_template/` 中明显虚构的示例数据设白名单）
+- [ ] `.github/workflows/ci.yml`：push/PR 到 develop、main 时跑 ruff、mypy、pytest（Python 3.11 / 3.12）、gitleaks 和 pip-audit（**这类扫描只在 CI 跑，不在本机终端运行**）
 - [ ] 单测：config、隐私检查（正反例）、预算护栏（mock）、CLI 错误提示
 
 **验收**：全新 clone 后 `bash scripts/setup.sh && uv run landed --help && uv run pytest` 全部通过；CI 绿灯；暂存含假 Key 的文件时 commit 被阻断。
@@ -298,7 +299,7 @@ Refs: #12
 - [ ] `.mcp.json.example`：可选的 Gmail MCP（只读）与 Tavily/Exa MCP 配置模板
 - [ ] 在 `docs/USER_GUIDE.md` 草稿中写好 Google Cloud 创建 Desktop OAuth Client 的分步说明（只勾 `gmail.readonly`）
 - [ ] 单测：假邮件 fixture 覆盖每个分类、日期抽取、幂等、无法匹配分支
-- [ ] `security-reviewer`：scope 只读、token 文件权限 600、日志不含正文
+- [ ] `security-reviewer`（静态阅读代码，不运行命令）：scope 只读、token 文件权限 600、日志不含正文
 
 **验收**：fixture 全通过；若 `credentials.json` 已存在，真实同步过去 14 天并核对结果，否则登记「待凭证验证」。
 **Tag**：`v1.0.0-alpha.3`（Milestone 2：同步 develop → test 跑全量）→ 继续。
@@ -315,7 +316,7 @@ Refs: #12
 - [ ] `star_matcher.py`：公司价值观（如 Amazon LP）↔ STAR 故事映射（关键词 + 可选 embedding），输出映射表和缺口（哪些价值观没有对应故事，并建议补写方向）
 - [ ] 产品 subagent `.claude/agents/intel-researcher.md`（只读 + 搜索/抓取 CLI；每条信息标注来源 URL 与时间，区分「多源印证」与「单一来源」）
 - [ ] `.claude/commands/prep.md`：搜索 → 抓取 → 汇总高频 Coding / System Design / BQ 题 → STAR 映射 → 生成 `04_Interviews/<date>_<Company>_<Stage>_Prep.md`（含 Tasks 插件格式的倒计时复习计划，视觉按 DESIGN_SYSTEM：callout 分区、清晰目录）→ 更新 `03_Companies/<Company>.md` → 回写岗位笔记 `prep_doc`
-- [ ] 单测：假网页清洗、缓存命中、STAR 映射与缺口
+- [ ] 单测：假网页清洗、缓存命中、STAR 映射与缺口；URL 校验只用无害示例（`https://example.com/...` 通过，`ftp://example.com`、空串、`not a url` 拒绝），不写任何攻击载荷
 
 **验收**：fixture 下生成完整 prep 文档，所有结论带来源链接，在 Obsidian 中显示美观；有搜索 Key 时对一家真实公司跑一次。
 **Tag**：`v1.0.0-beta.1` → 继续。
@@ -326,7 +327,7 @@ Refs: #12
 
 **分支**：`feature/chrome-launcher`、`feature/auto-applier`、`feature/apply-command`
 
-- [ ] `scripts/launch_chrome.sh`：独立 `--user-data-dir="$HOME/.landed-agent-chrome-profile"`、`--remote-debugging-port=9222`、只监听 127.0.0.1；检测端口占用；自动探测 macOS Chrome 路径
+- [ ] `scripts/launch_chrome.sh`：独立 `--user-data-dir="$HOME/.landed-agent-chrome-profile"`、`--remote-debugging-port=9222`、只监听本机；检测端口占用；自动探测 macOS Chrome 路径。**开发期间 Claude Code 不得运行此脚本、不得连接调试端口**，相关逻辑用 mock 测试；真实启动留给我按 USER_GUIDE 自己执行
 - [ ] 确认 `browser-use` 当前 CDP 连接方式；`auto_applier.py`：连接 Chrome → 打开 `apply_url` → 用 `Applicant_Profile.json` 填表 → 上传对应 PDF
 - [ ] **SubmitGuard 状态机**：`NAVIGATING → FILLING → REVIEW_REQUIRED → SUBMITTING → SUBMITTED / ABORTED`。遇到验证码、登录失效、首次注册、开放式主观题（Why us 等）、**最终 Submit 按钮前**，一律进入 `REVIEW_REQUIRED`，暂停并在终端 + 通知中等我确认。默认 `APPLY_MODE=assist`（永远不自动点提交）；`APPLY_MODE=auto` 只在我显式配置后生效，且仍对验证码暂停
 - [ ] 人工确认界面：终端里用 `rich` 清晰展示「已填字段一览 / 待确认问题 / 简历文件 / 截图路径」，给出 `[提交] [修改] [放弃]` 选项
@@ -334,8 +335,8 @@ Refs: #12
 - [ ] 回执存档：提交后截图 + 页面文本存 `99_Attachments/Receipts/`，链接写入岗位笔记
 - [ ] 投递成功：状态 `Applied`、`applied_date`、时间线、去重库标记（防止重复投递）、导出 Excel
 - [ ] `.claude/commands/apply.md`：前置检查（PDF 存在且已通过审计、Chrome 已启动、未投递过）→ 执行 → 汇报
-- [ ] 测试：状态机单测；本地静态 HTML 假申请表的 Playwright 集成测试（不访问真实网站）
-- [ ] `security-reviewer`：CDP 只绑本地、默认不自动提交、日志无个人信息
+- [ ] 测试：状态机单测；本地静态 HTML 假申请表的 Playwright 集成测试（用 `page.set_content()` 加载，不启本地 HTTP 服务、不连 Chrome 调试端口、不访问真实网站）
+- [ ] `security-reviewer`（静态阅读代码，不运行命令）：CDP 只绑本地、默认不自动提交、日志无个人信息
 
 **验收**：本地假表单端到端通过并在提交前正确暂停。真实网站验证登记到「待凭证验证」，留给我按使用说明亲自体验。
 **Tag**：`v1.0.0-beta.2` → 继续。
@@ -369,7 +370,7 @@ Refs: #12
 **分支**：`feature/e2e-tests`、`feature/docs-readme`
 
 - [ ] `test` 分支跑端到端演练（假 vault）：scout(fixture) → tailor → apply(假表单) → sync-gmail(假邮件) → prep(假网页) → morning-brief → Excel
-- [ ] `security-reviewer` 全仓审计：`gitleaks detect` 全历史无泄露、`pip-audit` 依赖漏洞、权限最小化
+- [ ] `security-reviewer` 全仓**静态**审计（只读代码，不运行任何扫描或探测命令）：权限最小化、无硬编码密钥、日志脱敏；gitleaks 全历史与 pip-audit 结果**看 CI 报告**，不在本机运行。不做渗透式自测，如认为需要安全测试，先停下来问我
 - [ ] `code-reviewer` 全仓审查，修复高优先级问题
 - [ ] `ui-ux-designer` 全面走查（第 6 部分清单逐项打勾），修复问题
 - [ ] `docs-writer`：中英双语 `README.md`（一句话价值、截图、架构图、30 分钟快速开始、命令速查、安全设计、成本说明、致谢与参考项目许可证）、`docs/COMMANDS.md`、`docs/TROUBLESHOOTING.md`
@@ -417,8 +418,9 @@ Refs: #12
 4. **不自动乱投**：默认 `assist` 模式，最终提交需人工确认；定时任务绝不投递。
 5. **Excel 只读派生**：数据只从 vault 流向 Excel。
 6. **测试不联网**，外部调用全部可 mock。
-7. **不可逆操作先问**：force push、删除远程分支、改写已 push 历史、删除真实 vault 数据。除此之外一路推进，不等待。
-8. **不凭记忆写第三方库 API**：使用前查当前文档或源码。
+7. **安全红线**：不做任何攻击载荷测试、探测或渗透式自测，不访问调试端口/内网/元数据地址/系统敏感文件；需要安全测试先问我（见 `CLAUDE.md` 顶部）。
+8. **不可逆操作先问**：force push、删除远程分支、改写已 push 历史、删除真实 vault 数据。除此之外一路推进，不等待。
+9. **不凭记忆写第三方库 API**：使用前查当前文档或源码。
 
 ---
 

@@ -41,7 +41,7 @@
       "match": ["面经", "behavioral"]
     },
     {
-      "url": "javascript:alert(1)",
+      "url": "ftp://example.com/file",
       "title": "Not a web page",
       "match": ["interview questions"]
     },

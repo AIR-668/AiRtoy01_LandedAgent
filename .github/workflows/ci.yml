@@ -63,6 +63,11 @@ jobs:
         run: uv run mypy src
 
       - name: Tests with coverage
+        # Tests that open a local port (headless Chromium's debugging port, a dummy listener,
+        # scripts/launch_chrome.sh) run here only, never on the development machine
+        # (tests/local_ports.py, 安全红线 rule 3 in CLAUDE.md).
+        env:
+          LANDED_LOCAL_PORT_TESTS: "1"
         run: uv run pytest -q --cov --cov-report=term-missing
 
   secrets:

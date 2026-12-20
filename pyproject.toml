@@ -85,6 +85,8 @@ ignore = [
 "tests/**" = ["S101", "S105", "S106", "S108", "S603", "S607", "PLR0915", "PLC0415"]
 "scripts/**" = ["S603", "S607", "T201"]
 ".claude/hooks/**" = ["S603", "S607", "UP", "PTH"]
+# Claude Code hooks run on the system python3 (3.9+): no 3.10+ syntax, os.path is fine
+"scripts/hooks/**" = ["S603", "S607", "UP", "PTH"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -112,6 +114,7 @@ addopts = "-ra --strict-markers"
 testpaths = ["tests"]
 markers = [
   "browser: needs Playwright Chromium installed (skipped when unavailable)",
+  "local_port: opens or connects to a local TCP port; runs only with LANDED_LOCAL_PORT_TESTS=1 (CI)",
   "e2e: the end-to-end rehearsal of the whole daily workflow (tests/test_e2e.py)",
   "pdf: needs a working PDF renderer (WeasyPrint or Playwright Chromium)",
   "slow: slower integration tests",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import shlex
 import shutil
@@ -965,7 +966,9 @@ def test_default_cdp_probe_only_dials_loopback(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(socket, "create_connection", fake_connect)
     assert doctor.Probes().cdp_listening(9222) is False
-    assert dialed == [(("127.0.0.1", 9222), doctor.CDP_TIMEOUT_S)]
+    [((host, port), timeout)] = dialed
+    assert ipaddress.ip_address(host).is_loopback  # never a name, never another machine
+    assert (port, timeout) == (9222, doctor.CDP_TIMEOUT_S)
 
 
 # ── automation ──────────────────────────────────────────────────────────────────────────────

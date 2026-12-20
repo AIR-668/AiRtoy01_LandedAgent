@@ -37,7 +37,7 @@
 | 2026-12-19 | 简历渲染增加 Playwright Chromium 降级 | 本机无 pango，WeasyPrint 无法加载；同一套 HTML/CSS 两种渲染器 |
 | 2026-12-19 | Kanban 看板为自动生成的派生视图；看板/总控台过滤用 `tier != "Skip"`（DESIGN.md 示例里的 `status != "Skip"` 是笔误）；Tier B 文案为「常规投递」 | 状态只在 frontmatter 修改，避免双向同步；铁律 4 不暗示自动投递 |
 | 2026-12-19 | `APPLY_ENGINE=playwright`（确定性填表）为默认，browser-use 为可选（已被下方「v1.0 完全停用 browser-use」取代） | browser-use 1.0 以本机用户身份执行 LLM 生成的 Python，存在提示注入风险 |
-| 2026-12-19 | 测试中的假密钥在运行时拼接 | 本机有企业级 Block Secrets pre-commit/pre-push hook，CI 也跑 gitleaks |
+| 2026-12-19 | 测试中的假密钥在运行时拼接 | 本机另有一个 secret 扫描的 pre-commit/pre-push hook，CI 也跑 gitleaks |
 | 2026-12-19 | 定时任务用 `claude --restricted` + 专用 `scripts/headless.settings.json`；guard hook 在 `LANDED_HEADLESS=1` 下只放行单条只读 `landed --json` 命令 | 安全审查发现 `--allowedTools` 只能追加权限，开发者白名单会泄漏进无人值守运行 |
 | 2026-12-19 | guard hook 额外拦截删除远程分支/`--mirror`/`--prune`、修改型 `gh api`、`--no-verify`、`git clean -x`、对 `vault/` 的 rm/find/mv | 铁律 7：不可逆操作先问用户；隐私门禁只在 git hook 里，不能被跳过 |
 | 2026-12-19 | LLM 预算在 SQLite `BEGIN IMMEDIATE` 内先预留最坏估算再调用，失败调用按估算记账 | 代码审查证明「先查后调」在并发下可超支 3.5×，且失败调用被记为 $0 |
@@ -64,11 +64,12 @@
 | 2026-12-20 | `LANDED_TIMEZONE` 默认跟随系统时区（已有 `.env` 里取消注释的值保持不变） | 原默认 `America/Los_Angeles` 让不在西海岸的用户「今天」和 08:00 定时错位 |
 | 2026-12-20 | **偏离 ROADMAP**：用长期分支 `version/v1` 代替 `release/v1.0.0`：候选版本 `v1.0.0-rc.N` 打在 `version/v1`，你测试确认后才 `--no-ff` 合入 `main` 并在合并提交上打 `v1.0.0`；之后的小版本从 `version/v1` 拉 `fix/*`，测试后再进 `main` 并回合 `develop`；guard hook 禁止直接提交 `version/*` | 你的要求：先在版本分支上测试，没问题再和 main 合并，之后在 Version1 上继续迭代小版本 |
 | 2026-12-20 | GitHub 远程改为 `AIR-668/AiRtoy01_LandedAgent`（公开）；首次推送前把本地未推送历史里的工作邮箱改写为 GitHub noreply 地址（作者名不变），并把 `docs/DESIGN.md`、`docs/ROADMAP_v1.0.0.md` 里的本机用户目录换成 `~/`；远程已有的 `d0896b7` 不改；改写前完整备份到 `~/Backups/` | 公开仓库不应暴露工作邮箱和本机账户名；发布不可撤回，本地改写可以从备份恢复 |
+| 2026-12-20 | **安全红线**（开发环境可能受终端安全监控（EDR））写入 `CLAUDE.md` 顶部、ROADMAP、DESIGN：不做攻击载荷测试 / 探测 / 渗透式自测；测试只用无害示例（`example.com`、RFC 5737 文档地址 `192.0.2.x`、mock 的 DNS 结果）；会打开或连接本机端口的测试（带调试端口的无头 Chromium、假监听程序、`scripts/launch_chrome.sh`）标记 `local_port`，只在 GitHub Actions 里跑（`LANDED_LOCAL_PORT_TESTS=1`），本机 `uv run pytest` 时跳过，conftest 在本机连回环地址也拦截；gitleaks 移出 pre-commit 和 `scripts/ci_local.sh`，只在 CI 跑；`security-reviewer` 只读代码、无 Bash | 一次安全审查在 `/tmp` 写 probe 脚本、把 SSRF/XSS 载荷传给 URL 校验函数，触发了安全告警 |
 
 ## 需要我手动做
 
 1. **测试 `version/v1` 上的 `v1.0.0-rc.1`，没问题再告诉我「OK」**：推送权限已经恢复（你修好了凭证）。我只推送 `develop`、`test`、`version/v1` 和 alpha / beta / rc 这些 tag，`main` 和正式 tag 都不动。你按 `docs/USER_GUIDE.md` 的「15 分钟上手」走一遍；你说 OK 后，我把 `version/v1` 用 `--no-ff` 合入 `main`，在合并提交上打 `v1.0.0`，再合回 `develop`，然后推送 `main` 和 `v1.0.0`（或者你自己运行 `bash scripts/publish_to_github.sh --with-main`）。GitHub Release 需要 `gh`（见 #2），没有 `gh` 时在网页上「Releases → Draft a new release」选 `v1.0.0`，正文贴 `CHANGELOG.md` 的 `[1.0.0]`。
-2. **安装 Homebrew 依赖**：`brew install gh pango`（gh：PR / 分支保护 / Release；pango：WeasyPrint 渲染，未安装时自动用 Chromium 渲染）。gitleaks 已由我下载官方 release（校验 SHA-256）安装到 `~/.local/bin/gitleaks`，无需再装。
+2. **安装 Homebrew 依赖**：`brew install gh pango`（gh：PR / 分支保护 / Release；pango：WeasyPrint 渲染，未安装时自动用 Chromium 渲染）。按「安全红线」，gitleaks 只在 GitHub Actions 里运行，本机不运行；我之前装在 `~/.local/bin/gitleaks` 的那份不再使用，你可以自己删掉。
 
 3. **在 Obsidian 里看一眼示例 vault**：用 Obsidian 打开 `vault/`（`bash scripts/setup.sh` 已生成），在「设置 → 第三方插件」安装并启用 Dataview、Kanban、Tasks，在「外观 → CSS 代码片段」启用 `landed`；打开 `00_Dashboard/🎯 求职总控台.md` 确认 KPI 卡片和表格正常显示（我无法操作 Obsidian 图形界面）。另外请逐项确认下面这些（`docs/assets/` 里的 PNG 只是静态预览，不是 Obsidian 实际截图）：
    - 「设置 → 外观」里关掉「显示行内标题」，否则总控台和晨报的标题会重复一次（Obsidian 文档没写这个设置在配置文件里的键名，所以模板没替你关）；

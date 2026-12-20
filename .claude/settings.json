@@ -79,6 +79,15 @@
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\""
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/soc_guard.py\""
+          }
+        ]
       }
     ]
   }

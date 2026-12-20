@@ -179,7 +179,6 @@ def client_secrets(path: Path, kind: str = "installed", **overrides: Any) -> Pat
         "client_secret": CLIENT_SECRET,
         "auth_uri": "https://accounts.google.com/o/oauth2/auth",
         "token_uri": "https://oauth2.googleapis.com/token",
-        "redirect_uris": ["http://localhost"],
     }
     body.update(overrides)
     return write_json(path, {kind: body}, 0o644)
@@ -232,7 +231,7 @@ def test_sources_never_mention_a_write_scope_or_method() -> None:
         ("Chloe Lee <chloe.lee@example.com>", "…"),
         ("chloe.lee@example.com\nInjected: line", "…"),
         ("chloe.lee@" + "a" * 250 + ".com", "…"),
-        ("chloe.lee@localhost", "…"),
+        ("chloe.lee@example", "…"),  # a domain without a dot
         ("not-an-address", "…"),
         ("@example.com", "…"),
         ("", "…"),
@@ -409,7 +408,7 @@ def test_email_message_domain_from_sender_domain_only() -> None:
     assert msg.sender_email == ""
 
 
-@pytest.mark.parametrize("bad_id", ["", "has space", "../etc", "x" * 200])
+@pytest.mark.parametrize("bad_id", ["", "has space", "has/slash", "x" * 200])
 def test_email_message_rejects_unsafe_ids(bad_id: str) -> None:
     with pytest.raises(ValueError, match=r"message_id|thread_id|ID|id"):
         EmailMessage(message_id=bad_id, date="2026-12-01T00:00:00Z")
@@ -905,7 +904,7 @@ def test_authorize_saves_a_private_readonly_token(tmp_path: Path) -> None:
     flow, calls = FakeFlow(FakeCreds([READONLY])), []
     authorize(creds_path, token_path, flow_factory=_factory(flow, calls), open_browser=False)
     assert calls == [(str(creds_path), [READONLY])]
-    assert flow.kwargs["host"] == "localhost"
+    assert flow.kwargs["host"] == gmail_client.OAUTH_REDIRECT_HOST
     assert flow.kwargs["port"] == 0
     assert flow.kwargs["open_browser"] is False
     assert flow.kwargs["prompt"] == "consent"

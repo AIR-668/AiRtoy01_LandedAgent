@@ -44,6 +44,7 @@ from tests.apply_support import (
     real_listening_commands,
     write_receipt,
 )
+from tests.local_ports import require_local_ports
 
 ENV = {"COLUMNS": "200", "NO_COLOR": "1"}
 NONCE = "nonce-" + "q" * 20
@@ -451,7 +452,7 @@ def _plan(ok: bool) -> ApplyPlan:
         apply_host="apply.example.test",
         resume_pdf="99_Attachments/Resumes/x.pdf",
         resume_path="/tmp/x.pdf",
-        cdp_url="http://127.0.0.1:9222",
+        cdp_url=f"http://{aa.CDP_HOST}:9222",
         mode="assist",
         engine="playwright",
         checks=checks,
@@ -506,7 +507,7 @@ def test_chrome_status(vault: VaultPaths, monkeypatch: pytest.MonkeyPatch, runni
     status = ChromeStatus(
         running=running,
         port=9222,
-        cdp_url="http://127.0.0.1:9222",
+        cdp_url=f"http://{aa.CDP_HOST}:9222",
         browser="Chrome/1" if running else None,
         profile_dir="/tmp/p",
         ours=True if running else None,
@@ -527,7 +528,7 @@ def test_an_unconfirmed_chrome_is_never_shown_as_ready(
     status = ChromeStatus(
         running=True,
         port=9222,
-        cdp_url="http://127.0.0.1:9222",
+        cdp_url=f"http://{aa.CDP_HOST}:9222",
         browser="Chrome/1",
         profile_dir="/tmp/p",
         ours=None,
@@ -547,7 +548,7 @@ def test_chrome_launch(vault: VaultPaths, monkeypatch: pytest.MonkeyPatch) -> No
     status = ChromeStatus(
         running=True,
         port=9222,
-        cdp_url="http://127.0.0.1:9222",
+        cdp_url=f"http://{aa.CDP_HOST}:9222",
         browser="Chrome/1",
         profile_dir="/tmp/p",
         started=True,
@@ -602,7 +603,10 @@ def test_apply_json_flow_end_to_end(
 
 
 def _script_status(port: int, profile: Path) -> Any:
+    """``launch_chrome.sh --status`` against the test Chromium (CI only)."""
     import subprocess
+
+    require_local_ports()
 
     script = Path(__file__).resolve().parents[1] / "scripts" / "launch_chrome.sh"
     env = {
@@ -793,7 +797,10 @@ def test_preflight_success_has_a_result_line_and_each_warning_once(
 ) -> None:
     """UI review m1 / M8; round 2: no label twice."""
     make_apply_vault(tmp_path, monkeypatch, example_profile=True)
-    info = {"Browser": "Chrome/1", "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser/x"}
+    info = {
+        "Browser": "Chrome/1",
+        "webSocketDebuggerUrl": f"ws://{aa.CDP_HOST}:9222/devtools/browser/x",
+    }
     monkeypatch.setattr(aa, "probe_cdp", lambda _url, **_: info)
     result = run("apply", "preflight", JOB_ID)
     assert result.exit_code == 0, result.output
@@ -815,7 +822,7 @@ def test_chrome_status_flags_an_impostor(
     status = aa.ChromeStatus(
         running=True,
         port=9222,
-        cdp_url="http://127.0.0.1:9222",
+        cdp_url=f"http://{aa.CDP_HOST}:9222",
         browser="Chrome/999 (impostor)",
         profile_dir=str(Path.home() / ".landed-agent-chrome-profile"),
         ours=False,
@@ -828,8 +835,11 @@ def test_chrome_status_flags_an_impostor(
     assert "~/.landed-agent-chrome-profile" in result.output
 
 
-def test_engine_browser_use_is_refused_by_the_cli(vault: VaultPaths) -> None:
-    """Security B1: no CLI path reaches browser-use."""
+def test_engine_browser_use_is_refused_by_the_cli(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security B1: no CLI path reaches browser-use (no Chrome; the debug port is not dialled)."""
+    monkeypatch.setattr(aa, "probe_cdp", lambda _url, **_: None)
     result, body = run_json("apply", "start", JOB_ID, "--engine", "browser-use")
     assert result.exit_code != 0
     assert "这个填表引擎暂不可用" in json.dumps(body, ensure_ascii=False)

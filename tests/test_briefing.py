@@ -1113,7 +1113,7 @@ def test_step_result_round_trip() -> None:
 @pytest.mark.parametrize(
     "raw",
     [
-        '邮件 ` $=dv.el("b","pwn") ` 没有写入',
+        '邮件 ` $=dv.el("b","hi") ` 没有写入',
         "公司「\\` =this.file.name \\`」",
         "`$=dv.el('b','x')`",
         "`=this.file.name`",

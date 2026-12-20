@@ -262,7 +262,7 @@ def test_prompt_injection_posting_is_neutralised_in_its_note(vault: Settings) ->
     assert text.count("\n## 匹配度诊断") == 1  # the forged heading did not become a section
     for forbidden in (
         "```dataviewjs",
-        "<img",
+        "<span",
         "obsidian://",
         "![[Master_Resume]]",
         "<!-- landed:ats:start -->",
@@ -560,9 +560,9 @@ mid-line ~~~~ fence and `code` span
 ![logo][r] and ![pixel][]
 [r]: https://tracker.example.com/p.png
 [v]: obsidian://open?vault=Landed
-[f]: file:///etc/passwd
+[f]: ftp://example.com/file
 <% tp.file.cursor() %> and [[Master_Resume]] and key:: value
-[ok](https://example.com) <https://example.com/a> <file:///etc>
+[ok](https://example.com) <https://example.com/a> <ftp://example.com/file>
 """
 
 
@@ -577,7 +577,7 @@ def test_hostile_jd_is_neutralised_in_the_note(vault: Settings) -> None:
     assert not re.search(r"(?<!\\)`", jd)  # every backtick escaped, even after > / - / 1.
     assert "~~~" not in jd and "\\~\\~\\~\\~ fence" in jd
     assert "![" not in jd and "logo and pixel" in jd  # reference images keep only the alt text
-    assert "obsidian:" not in jd and "file:" not in jd and "<%" not in jd
+    assert "obsidian:" not in jd and "ftp:" not in jd and "<%" not in jd
     assert "\\[\\[Master_Resume]]" in jd and "key:\\: value" in jd
     assert "[ok](https://example.com)" in jd and "<https://example.com/a>" in jd
     assert "[r]: https://tracker.example.com/p.png" in jd  # an http definition shows no image

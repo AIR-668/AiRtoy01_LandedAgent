@@ -31,7 +31,7 @@
 | RenderCV | https://github.com/rendercv/rendercv(`sinaatalay/rendercv` 已迁移) | Yes(**已迁移**) | MIT | 18,153 | 2026-12-14 | ideas-only(YAML→PDF 的设计、字号/间距层级);MIT 允许 copy | 3 |
 | Awesome-CV | https://github.com/posquit0/Awesome-CV | Yes | **LPPL-1.3c**(LaTeX 项目公共许可证,非 BSD/MIT) | 29,138 | 2026-10-30 | **ideas-only**(版式与章节层级;不拷 `.cls`) | 3 |
 | WeasyPrint | https://github.com/Kozea/WeasyPrint | Yes | BSD-3-Clause | 9,855 | 2026-12-17 | dependency | 3 |
-| gitleaks | https://github.com/gitleaks/gitleaks | Yes | MIT | 31,936 | 2026-12-09 | dependency(pre-commit hook + CI Action,不拷代码) | 1 |
+| gitleaks | https://github.com/gitleaks/gitleaks | Yes | MIT | 31,936 | 2026-12-09 | dependency(只在 CI 里运行,不拷代码) | 1 |
 
 ## 2. License conclusions
 
@@ -102,7 +102,7 @@ FastAPI + Next.js + Redis/Arq,基于 `browser-use` 1.0.11 的实盘投递引擎�
 ### 3.7 依赖类(JobSpy / browser-use / crawl4ai / google-api-python-client / tavily / exa / weasyprint / gitleaks)
 - 全部通过 `pyproject.toml` 安装,不拷源码。JobSpy 已迁移到 `speedyapply/JobSpy`(PyPI `python-jobspy` 1.5.0)。
 - 使用前按项目规则重新查阅**当前** API(尤其 `browser-use` 1.x 与 `openai` 3.x 的接口与旧版差异很大)。
-- gitleaks:通过 `.pre-commit-config.yaml` 的官方 hook 与 CI 的 `gitleaks/gitleaks-action` 使用。
+- gitleaks:只在 CI(GitHub Actions)里运行官方 release(校验 SHA-256);按 `CLAUDE.md`「安全红线」,不在本机 pre-commit 或终端里运行。
 
 ### 3.8 Obsidian 插件
 - Dataview(MIT,最近一次推送 2025-11-17,较慢但稳定):用于仪表盘查询 `TABLE … FROM "02_Jobs" WHERE status = …`。

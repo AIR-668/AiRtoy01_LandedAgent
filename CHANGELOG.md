@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Security
+- 安全红线 for development environments that may be under endpoint security monitoring (EDR), at
+  the top of `CLAUDE.md` and in
+  the ROADMAP / DESIGN: no attack-payload tests, probes or penetration-style self-tests; tests use
+  harmless examples only (`example.com`, RFC 5737 documentation addresses, mocked DNS results).
+- Tests that open or connect to a local port (headless Chromium with a debugging port, a dummy
+  listener, `scripts/launch_chrome.sh`) are marked `local_port` and run in GitHub Actions only
+  (`LANDED_LOCAL_PORT_TESTS=1`); on the development machine the test network guard now blocks
+  loopback too.
+- gitleaks runs in CI only (removed from pre-commit and `scripts/ci_local.sh`); the
+  `security-reviewer` subagent reads code only (no Bash).
+- `CLAUDE.md` appendix 「SOC-safe 开发习惯」 and a second PreToolUse hook,
+  `scripts/hooks/soc_guard.py` (Bash only): it blocks heredocs, scripts run from temp
+  directories, loopback / metadata / internal-network hosts and dangerous URL schemes. Its
+  patterns are stored as segments in `scripts/hooks/soc_rules.json`.
+
 ## [1.0.0-rc.1] - 2026-12-20
 
 First release candidate of v1.0.0, tagged on `version/v1` for the maintainer to test.

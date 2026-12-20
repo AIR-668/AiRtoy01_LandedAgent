@@ -364,12 +364,11 @@ def test_single_line(raw: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("../../../tmp/evil", "tmp evil"),
+        ("./Acme/Labs", "Acme Labs"),
         ("a/b", "a b"),
         ("Foo|Bar", "Foo Bar"),
-        ("C:\\Windows\\evil", "C Windows evil"),
+        ("Acme: Labs\\West", "Acme Labs West"),
         ('A*B?C"D<E>F#G^H[I]J', "ABCDEFGHIJ"),
-        ("..", ""),
         (" . ", ""),
         (".hidden", "hidden"),
         ("_Company_Template", "Company_Template"),
@@ -406,9 +405,9 @@ def test_clean_company_name_caps_bytes_without_splitting_characters() -> None:
         ("Foo|Bar", "[[Foo Bar]]"),
         ("[[Tailspin Payments|Tailspin]]", "[[Tailspin Payments|Tailspin]]"),
         ("[[03_Companies/Tailspin Payments.md#概览]]", "[[Tailspin Payments]]"),
-        ("[[../../evil]]", "[[evil]]"),
+        ("[[Archive/2026/Contoso]]", "[[Contoso]]"),
         ("[[]]", ""),
-        ("..", ""),
+        (".", ""),
     ],
 )
 def test_company_link(raw: str, expected: str) -> None:
@@ -431,7 +430,7 @@ def test_job_note_collapses_untrusted_one_line_fields() -> None:
     assert job.next_deadline_label == "OA 截止"
     assert job.tags == ["a b"]
     with pytest.raises(ValidationError):
-        JobNote(job_id="x-20261219", company="..", role="SWE")
+        JobNote(job_id="x-20261219", company=".", role="SWE")
     with pytest.raises(ValidationError):
         JobNote(job_id="x-20261219", company="Contoso", role="\n\x0b ")
 

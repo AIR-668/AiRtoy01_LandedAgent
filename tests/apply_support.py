@@ -1,8 +1,11 @@
 """Shared helpers for the Stage 7 (/apply) tests: an offline fake job site and Chromium.
 
 Every page comes from ``tests/fixtures/apply`` through a catch-all Playwright route (fulfil
-known paths, abort the rest). Chromium also runs with a dead proxy and a resolver that maps
-every host to "not found", so even a request that slips past the route never leaves the machine.
+known paths, abort the rest). Chromium also runs with a resolver that maps every host to "not
+found", so even a request that slips past the route never leaves the machine.
+
+:class:`CdpChrome` (a real Chromium with a debugging port) runs in GitHub Actions only: see
+``tests/local_ports.py`` and the 安全红线 at the top of ``CLAUDE.md``.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from landed_agent import auto_applier, vault_io
 from landed_agent.auto_applier import cdp_connector as real_cdp_connector
 from landed_agent.config import VaultPaths, get_settings, project_root, reset_settings_cache
 from landed_agent.schemas import JobStatus
+from tests.local_ports import require_local_ports
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "apply"
@@ -43,8 +47,7 @@ RESUME_NAME = "2026-12-19_Litware-Cloud_Software-Engineer-II.pdf"
 
 #: Flags that keep Chromium offline and quiet.
 OFFLINE_ARGS = [
-    "--proxy-server=127.0.0.1:9",
-    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+    "--host-resolver-rules=MAP * ~NOTFOUND",
     "--disable-background-networking",
     "--disable-component-update",
     "--disable-sync",
@@ -191,9 +194,10 @@ async def site_context(site: FakeSite) -> AsyncIterator[Any]:
 
 
 def free_port() -> int:
-    """A free TCP port on 127.0.0.1 (bind only; nothing connects)."""
+    """A free TCP port on ``CDP_HOST`` (bind only; nothing connects). CI only."""
+    require_local_ports()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
+        sock.bind((auto_applier.CDP_HOST, 0))
         return int(sock.getsockname()[1])
 
 
@@ -226,20 +230,21 @@ def _group_watchdog(pgid: int) -> subprocess.Popen[bytes]:
 
 
 class CdpChrome:
-    """A real headless Chromium with a CDP port on 127.0.0.1 (stands in for the user's Chrome).
+    """A real headless Chromium with a CDP port on ``CDP_HOST`` (stands in for the user's Chrome).
 
     The browser survives between connections, exactly like the job-search Chrome survives
-    between ``apply start`` and ``apply submit``.
+    between ``apply start`` and ``apply submit``. CI only (``tests/local_ports.py``).
     """
 
     def __init__(self, executable: str, profile_dir: Path) -> None:
+        require_local_ports()
         self.port = free_port()
-        self.url = f"http://127.0.0.1:{self.port}"
+        self.url = f"http://{auto_applier.CDP_HOST}:{self.port}"
         args = [
             executable,
             "--headless=new",
             f"--remote-debugging-port={self.port}",
-            "--remote-debugging-address=127.0.0.1",
+            f"--remote-debugging-address={auto_applier.CDP_HOST}",
             f"--user-data-dir={profile_dir}",
             *OFFLINE_ARGS,
             "about:blank",
@@ -410,10 +415,11 @@ def make_apply_vault(
 
 
 def cdp_chrome_session(tmp_path_factory: pytest.TempPathFactory) -> Iterator[CdpChrome]:
-    """Body of a module-scoped fixture: headless Chromium on a 127.0.0.1 CDP port.
+    """Body of a module-scoped fixture: headless Chromium on a local CDP port.
 
-    Skips cleanly when Chromium is not installed.
+    Skips cleanly when Chromium is not installed, and outside CI (``tests/local_ports.py``).
     """
+    require_local_ports()
     executable = require_chromium()
     chrome = CdpChrome(executable, tmp_path_factory.mktemp("cdp-profile"))
     chrome.wait_ready()

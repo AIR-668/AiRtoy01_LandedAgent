@@ -288,7 +288,7 @@ claude
 
 `vault/`、`.env` 和 `.env.*`（`.env.example` 除外）、`credentials.json`、`token.json`、
 `client_secret*.json`、`.mcp.json`、`.claude/settings.local.json`、数据库文件（`*.db`、`*.sqlite`）、`logs/`、`.landed/`。
-提交前，`scripts/check_privacy.py` 和 gitleaks 会拦截这些路径、像密钥的字符串和真实的邮箱或电话。
+提交前，`scripts/check_privacy.py` 会拦截这些路径、像密钥的字符串和真实的邮箱或电话；推送后 GitHub Actions 里的 gitleaks 再扫一遍全部历史（密钥扫描只在 CI 跑，不在本机运行）。
 
 ### 成本说明
 
@@ -677,8 +677,9 @@ the safe choice.
 `vault/`, `.env` and `.env.*` (except `.env.example`), `credentials.json`, `token.json`,
 `client_secret*.json`, `.mcp.json`, `.claude/settings.local.json`, database files (`*.db`, `*.sqlite`),
 `logs/`, `.landed/`. Before every commit,
-`scripts/check_privacy.py` and gitleaks block these paths, key-shaped strings and real-looking
-e-mail addresses or phone numbers.
+`scripts/check_privacy.py` blocks these paths, key-shaped strings and real-looking
+e-mail addresses or phone numbers; after a push, gitleaks in GitHub Actions scans the whole history
+(secret scans run in CI only, never on this machine).
 
 ### Costs
 

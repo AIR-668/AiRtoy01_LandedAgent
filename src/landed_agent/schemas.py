@@ -130,8 +130,8 @@ def clean_company_name(value: str) -> str:
     ``/``, backslash and ``|`` become spaces; characters that are illegal in file names or break a
     wikilink (``:*?"<>#^[]``) and the inline-code / comment marks (backtick, ``%``) are removed;
     ``.`` / ``..`` path segments and leading ``._`` are dropped; the result is capped at
-    :data:`COMPANY_NAME_MAX_BYTES`. ``"a/b"`` → ``"a b"``, ``"../../tmp/evil"`` → ``"tmp evil"``,
-    ``"Evil`= this.file.name` %%x"`` → ``"Evil= this.file.name x"``. Returns ``""`` when nothing
+    :data:`COMPANY_NAME_MAX_BYTES`. ``"a/b"`` → ``"a b"``, ``"./Acme/Labs"`` → ``"Acme Labs"``,
+    ``"Acme`= this.file.name` %%x"`` → ``"Acme= this.file.name x"``. Returns ``""`` when nothing
     usable is left.
     """
     text = unicodedata.normalize("NFC", single_line(value))

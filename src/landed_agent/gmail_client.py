@@ -148,6 +148,8 @@ LIST_PAGE_MAX = 500  # messages.list maxResults upper bound (discovery document)
 DEFAULT_PAGE_SIZE = 100
 DEFAULT_MIN_INTERVAL_S = 0.05  # ≤ 20 requests/s, far below the per-user quota
 OAUTH_TIMEOUT_S = 300
+#: Where the OAuth redirect server listens: this machine only (never a LAN address).
+OAUTH_REDIRECT_HOST = "localhost"
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 _HTTP_UNAUTHORIZED = 401
 _HTTP_FORBIDDEN = 403
@@ -779,7 +781,7 @@ def authorize(
     flow = flow_factory(str(credentials_path), scopes=list(SCOPES))
     try:
         creds = flow.run_local_server(
-            host="localhost",
+            host=OAUTH_REDIRECT_HOST,
             port=port,
             open_browser=open_browser,
             timeout_seconds=timeout_seconds,

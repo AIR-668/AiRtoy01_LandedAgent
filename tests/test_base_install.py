@@ -26,10 +26,19 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 # Blocks the given top-level modules, imports every landed_agent module (a command made lazy later
-# is still covered), then runs the CLI with the remaining arguments.
+# is still covered), then runs the CLI with the remaining arguments. The child has no network at
+# all (loopback included): `doctor` must not dial the Chrome debugging port (安全红线 rule 3).
 _RUNNER = """
-import importlib, importlib.abc, pkgutil, sys
+import importlib, importlib.abc, pkgutil, socket, sys
 blocked = set(sys.argv[1].split(","))
+
+def _offline(*args, **kwargs):
+    raise OSError("network access is disabled in this test")
+
+socket.create_connection = _offline
+socket.getaddrinfo = _offline
+socket.socket.connect = _offline
+socket.socket.connect_ex = _offline
 
 class _Block(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path=None, target=None):

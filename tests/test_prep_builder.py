@@ -131,7 +131,7 @@ def backups(settings: Settings) -> list[Path]:
 
 def test_safe_inline_neutralizes_untrusted_text() -> None:
     raw = (
-        "Do `rm -rf` [[Master_Resume]] ![[x]] key:: v #tag a|b %%hide%% <% tp %> "
+        "Do `make test` [[Master_Resume]] ![[x]] key:: v #tag a|b %%hide%% <% tp %> "
         "[link](https://evil.example/x) \\[esc\\] 📅 2027-01-01 ✅ **bold**\nnext"
     )
     safe = safe_inline(raw)
@@ -198,7 +198,7 @@ def test_question_item_validation() -> None:
         {
             "category": "System Design",
             "text": " Design a feed\n",
-            "sources": [A, {"url": f"{A}?utm_source=x"}, "javascript:alert(1)", B],
+            "sources": [A, {"url": f"{A}?utm_source=x"}, "ftp://example.com/file", B],
             "quote_source": "ftp://nope",
         }
     )
@@ -216,11 +216,11 @@ def test_question_item_validation() -> None:
 @pytest.mark.parametrize(
     "url",
     [
-        "file:///etc/passwd",
+        "ftp://example.com/file",
         "http://exa mple.com/",
         "https://www.example.com:99999/",
         "https://bad_host!.example.com/",
-        "http://[::1]/",
+        "http://[2001:db8::1]/",
     ],
 )
 def test_source_ref_rejects_unsafe_urls(url: str) -> None:
@@ -709,7 +709,7 @@ def test_render_prep_doc_layout(vault: Settings) -> None:
         warnings=warnings,
         my_notes="我的记录",
         extra_frontmatter={"rating": 4, "stage": "ignored", "tags": ["mine"]},
-        failed=[(ONSITE, "离线数据里没有这个网址"), ("javascript:alert(1)", "x")],
+        failed=[(ONSITE, "离线数据里没有这个网址"), ("ftp://example.com/file", "x")],
     )
     assert text.startswith("---\ntype: interview_prep\n")
     assert 'company: "[[Fabrikam AI]]"' in text
@@ -765,7 +765,7 @@ def test_render_prep_doc_layout(vault: Settings) -> None:
     sources = text.split("\n## 来源\n", 1)[1]
     assert f"> [!warning]- 情报质量提示（{len(warnings)}）" in sources
     assert "（例如「Recruiter call first" in sources  # names the first dropped item
-    assert "javascript" not in text
+    assert "ftp:" not in text
     assert text.rstrip().endswith(
         "## 我的笔记\n> 重新运行 /prep 时，这一节、你自己加的章节和已勾选的任务都会保留；"
         "手册里其他地方的改动会先备份到 `.landed/prep/backup/`。\n\n我的记录"
@@ -1691,7 +1691,7 @@ def test_sources_link_the_url_as_given_minus_trackers() -> None:
     tracked = B + "?page=2&utm_source=newsletter&utm_content=Northwind-p99-420ms&fbclid=Y#post-3"
     ref = SourceRef(url=tracked)
     assert ref.url == B + "?page=2" and ref.link == B + "?page=2#post-3"
-    assert SourceRef(url=B, link="javascript:alert(1)").link == B
+    assert SourceRef(url=B, link="ftp://example.com/file").link == B
     assert SourceRef(url=B, link=B + "?utm_campaign=SECRET&gclid=1&mc_eid=2").link == B
     summary = IntelSummary(
         company="X",

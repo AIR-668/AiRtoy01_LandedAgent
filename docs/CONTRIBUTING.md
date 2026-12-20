@@ -111,4 +111,4 @@ Refs: #12
 
 ## 7. Test-data hygiene
 
-Fake secrets in tests must be **assembled at runtime** (e.g. `"sk-" + "x" * 40`) so that no literal key-shaped string is ever committed — corporate and CI secret scanners would (rightly) block it. Fictional people use `example.com` addresses and `555-01xx` phone numbers.
+Fake secrets in tests must be **assembled at runtime** (e.g. `"sk-" + "x" * 40`) so that no literal key-shaped string is ever committed — local and CI secret scanners would (rightly) block it. Fictional people use `example.com` addresses and `555-01xx` phone numbers.

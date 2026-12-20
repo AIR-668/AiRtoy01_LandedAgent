@@ -525,8 +525,8 @@ def test_status_reports_an_unreadable_plist(repo: Path, agents: Path) -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        {"ProgramArguments": ["/bin/sh", "-c", "echo pwned"]},
-        {"Program": "/tmp/evil"},
+        {"ProgramArguments": ["/bin/sh", "-c", "echo hello"]},
+        {"Program": "/tmp/other-program"},
         {"EnvironmentVariables": {"LANDED_HEADLESS": "1", "BASH_ENV": "/tmp/x"}},
         {"KeepAlive": True},
     ],

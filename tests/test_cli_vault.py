@@ -818,7 +818,7 @@ def test_no_copy_over_a_name_already_in_the_jd_folder(
 
 @pytest.mark.parametrize(
     "where",
-    ["Library/Keychains/login", "etc/passwd", "project/env.local", "exports/notes.json"],
+    ["Library/Preferences/login", "config/accounts", "project/env.local", "exports/notes.json"],
 )
 def test_copy_is_only_suggested_for_jd_like_files(
     vault: VaultPaths, tmp_path: Path, where: str
@@ -1064,12 +1064,12 @@ def test_new_job_writes_nothing_when_the_company_note_fails(vault: VaultPaths) -
 @pytest.mark.parametrize(
     ("raw", "stem"),
     [
-        ("../../../tmp/evil", "tmp evil"),
+        ("./Acme/Labs", "Acme Labs"),
         ("a/b", "a b"),
         ("Foo|Bar", "Foo Bar"),
         ("Ünïcödé" * 40, None),
     ],
-    ids=["traversal", "slash", "pipe", "long"],
+    ids=["dot-segment", "slash", "pipe", "long"],
 )
 def test_new_job_links_the_company_note_it_creates(
     vault: VaultPaths, raw: str, stem: str | None
@@ -1089,7 +1089,7 @@ def test_new_job_links_the_company_note_it_creates(
 def test_new_job_rejects_a_company_name_with_nothing_usable(vault: VaultPaths) -> None:
     jobs_before = sorted(p.name for p in vault.jobs.iterdir())
     companies_before = sorted(p.name for p in vault.companies.iterdir())
-    result = run("vault", "new-job", "-c", "..", "-r", "SWE")
+    result = run("vault", "new-job", "-c", ".", "-r", "SWE")
     assert result.exit_code == 4
     assert "公司名无效" in result.stderr
     assert sorted(p.name for p in vault.jobs.iterdir()) == jobs_before
@@ -1303,7 +1303,7 @@ def test_set_status_note_is_made_harmless_in_the_timeline(
     put HTML, a Dataview query, a wikilink or a tag into the note; older entries stay as written."""
     path = vault.jobs / "2026-12-15_Woodgrove-Bank_Senior-Software-Engineer-Core-Banking.md"
     older = "- **2026-12-15**：发现岗位（来源 Glassdoor），评分 74，B 档"
-    note = '<img src=x onerror="alert(1)"> `= this.file.name` [[Secret]] #urgent %%x%% a|b'
+    note = '<span class="x">text</span> `= this.file.name` [[Secret]] #urgent %%x%% a|b'
     result, data = run_json(
         "vault", "set-status", WOODGROVE_ID, "Applied", "--note", note, "--date", "2026-12-18"
     )
@@ -1312,7 +1312,7 @@ def test_set_status_note_is_made_harmless_in_the_timeline(
     assert entry.startswith("- **2026-12-18**：状态 Tailored → Applied（")
     for bad in ("<", "`", "[[", "]]", "#urgent", "%%", "|", "="):
         assert bad not in entry, bad
-    assert "img src" in entry and "Secret" in entry and "urgent" in entry
+    assert "span class" in entry and "Secret" in entry and "urgent" in entry
     text = path.read_text(encoding="utf-8")
     assert entry in text and older in text
     assert store.calls[0]["note"] == note  # the local history keeps the text as typed

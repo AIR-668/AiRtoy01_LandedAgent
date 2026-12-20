@@ -794,7 +794,7 @@ def test_models_normalise_lookalike_digits_and_allow_micro() -> None:
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("job_id", "../facts"), ("job_id", "Tailspin_Job"), ("template", "../x"), ("template", "A")],
+    [("job_id", "jobs/facts"), ("job_id", "Tailspin_Job"), ("template", "x/y"), ("template", "A")],
 )
 def test_job_id_and_template_are_path_safe(bank: FactBank, field: str, value: str) -> None:
     data = faithful(bank).model_dump() | {field: value}
