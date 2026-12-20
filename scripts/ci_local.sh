@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Local merge gate: mirrors .github/workflows/ci.yml. Run before every merge into develop/main.
+# Local merge gate: mirrors .github/workflows/ci.yml except the secret scan, which runs in CI only.
+# Run before every merge into develop/main.
 # Usage: scripts/ci_local.sh
 set -euo pipefail
 
@@ -34,11 +35,8 @@ step "mypy src" uv run mypy src
 step "pytest (with coverage)" uv run pytest -q --cov --cov-report=term-missing:skip-covered
 step "privacy gate" python3 scripts/check_privacy.py --all
 
-if command -v gitleaks >/dev/null 2>&1; then
-  # --log-opts="--all": every branch and tag, not only the commits reachable from HEAD.
-  step "gitleaks (full history)" gitleaks git --redact --verbose --exit-code 1 --log-opts="--all" .
-else
-  echo "${YELLOW}! gitleaks skipped — install with brew install gitleaks${RESET}"
-fi
+# Secret and dependency scans (gitleaks, pip-audit) run only in GitHub Actions, never on this
+# machine: see the 安全红线 at the top of CLAUDE.md (rule 5).
+echo "${YELLOW}! gitleaks runs in GitHub Actions only — check the CI run for the result${RESET}"
 
 echo "${GREEN}${BOLD}✓ all checks passed${RESET} in $((SECONDS - START))s"

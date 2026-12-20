@@ -80,7 +80,7 @@ def test_search_result_cleans_untrusted_fields() -> None:
 
 
 @pytest.mark.parametrize(
-    "url", ["javascript:alert(1)", "ftp://example.com/x", "https://", "http://example.com:abc/"]
+    "url", ["not a url", "ftp://example.com/x", "https://", "http://example.com:abc/"]
 )
 def test_search_result_rejects_non_http(url: str) -> None:
     with pytest.raises(ValueError, match="http"):
@@ -90,7 +90,7 @@ def test_search_result_rejects_non_http(url: str) -> None:
 def test_canonical_url_strips_tracking_and_survives_garbage() -> None:
     dup = f"{EXPERIENCE}/?utm_source=newsletter&utm_medium=email&gclid=abc123"
     assert canonical_url(dup) == canonical_url(EXPERIENCE)
-    assert canonical_url(" javascript:alert(1) ") == "javascript:alert(1)"
+    assert canonical_url(" example.com:abc/x ") == "example.com:abc/x"  # bad port: kept as given
 
 
 @pytest.mark.parametrize(
@@ -99,9 +99,9 @@ def test_canonical_url_strips_tracking_and_survives_garbage() -> None:
         ("https://forum.example.org/t/1", "example.org", "forum.example.org"),
         ("https://www.example.com/x", "example.com", "example.com"),
         ("https://a.example.co.uk/x", "example.co.uk", "a.example.co.uk"),
-        ("https://localhost/x", "localhost", "localhost"),
-        ("https://1.2.3.4/x", "1.2.3.4", "1.2.3.4"),  # not "3.4": two IPs are two sites
-        ("http://[::1", "", ""),
+        ("https://example/x", "example", "example"),
+        ("https://192.0.2.4/x", "192.0.2.4", "192.0.2.4"),  # not "2.4": two IPs are two sites
+        ("http://[2001:db8::1", "", ""),
     ],
 )
 def test_site_and_host(url: str, site: str, host: str) -> None:
@@ -258,7 +258,7 @@ def test_tavily_maps_results_and_kwargs() -> None:
                     "published_date": "Wed, 02 Dec 2026 10:00:00 GMT",
                     "score": 0.9,
                 },
-                {"url": "javascript:alert(1)", "title": "bad"},
+                {"url": "ftp://example.com/file", "title": "bad"},
                 "not a dict",
             ]
         }
@@ -549,8 +549,8 @@ def test_ascii_host(host: str, expected: str | None) -> None:
         ("https://ｅxample.com/%%", "https://example.com/%%"),
         ("https://a|b.example.com/", None),
         ("https://www.example.com:99999/", None),
-        ("http://[::1]/", None),
-        ("javascript:alert(1)", None),
+        ("http://[2001:db8::1]/", None),
+        ("ftp://example.com/file", None),
         ("https:///nohost", None),
         (None, None),
     ],

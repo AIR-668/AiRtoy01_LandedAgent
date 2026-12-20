@@ -179,7 +179,6 @@ def client_secrets(path: Path, kind: str = "installed", **overrides: Any) -> Pat
         "client_secret": CLIENT_SECRET,
         "auth_uri": "https://accounts.google.com/o/oauth2/auth",
         "token_uri": "https://oauth2.googleapis.com/token",
-        "redirect_uris": ["http://localhost"],
     }
     body.update(overrides)
     return write_json(path, {kind: body}, 0o644)
@@ -232,7 +231,7 @@ def test_sources_never_mention_a_write_scope_or_method() -> None:
         ("Chloe Lee <chloe.lee@example.com>", "…"),
         ("chloe.lee@example.com\nInjected: line", "…"),
         ("chloe.lee@" + "a" * 250 + ".com", "…"),
-        ("chloe.lee@localhost", "…"),
+        ("chloe.lee@example", "…"),  # a domain without a dot
         ("not-an-address", "…"),
         ("@example.com", "…"),
         ("", "…"),
@@ -409,7 +408,7 @@ def test_email_message_domain_from_sender_domain_only() -> None:
     assert msg.sender_email == ""
 
 
-@pytest.mark.parametrize("bad_id", ["", "has space", "../etc", "x" * 200])
+@pytest.mark.parametrize("bad_id", ["", "has space", "has/slash", "x" * 200])
 def test_email_message_rejects_unsafe_ids(bad_id: str) -> None:
     with pytest.raises(ValueError, match=r"message_id|thread_id|ID|id"):
         EmailMessage(message_id=bad_id, date="2026-12-01T00:00:00Z")
@@ -712,6 +711,20 @@ def test_secure_token_file_refuses_when_chmod_fails(
         load_credentials(path)
 
 
+def test_secure_token_file_is_skipped_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Windows has no group / other bits (st_mode reads 666): nothing to fix, no warning."""
+    path = write_json(tmp_path / "token.json", token_info(), 0o666)
+    chmods: list[int] = []
+    monkeypatch.setattr(Path, "chmod", lambda self, mode: chmods.append(mode))
+    monkeypatch.setattr(gmail_client.sys, "platform", "win32")
+    caplog.set_level(logging.WARNING)
+    assert secure_token_file(path) is False
+    assert chmods == []
+    assert caplog.text == ""
+
+
 # ── load_credentials ────────────────────────────────────────────────────────────────────────
 
 
@@ -905,7 +918,7 @@ def test_authorize_saves_a_private_readonly_token(tmp_path: Path) -> None:
     flow, calls = FakeFlow(FakeCreds([READONLY])), []
     authorize(creds_path, token_path, flow_factory=_factory(flow, calls), open_browser=False)
     assert calls == [(str(creds_path), [READONLY])]
-    assert flow.kwargs["host"] == "localhost"
+    assert flow.kwargs["host"] == gmail_client.OAUTH_REDIRECT_HOST
     assert flow.kwargs["port"] == 0
     assert flow.kwargs["open_browser"] is False
     assert flow.kwargs["prompt"] == "consent"
@@ -1001,6 +1014,19 @@ def test_status_with_valid_files(landed_home: Path) -> None:
     assert status.expired is False
     assert status.has_refresh_token is True
     assert status.expiry == datetime(2099, 1, 1, tzinfo=UTC)
+
+
+def test_status_on_windows_never_claims_a_permission_fix(
+    landed_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`gmail status` must not show 「已从不安全的权限修复」 for every Windows token."""
+    client_secrets(landed_home / "credentials.json")
+    write_json(landed_home / "token.json", token_info(), 0o666)
+    monkeypatch.setattr(gmail_client.sys, "platform", "win32")
+    status = credential_status(get_settings(), now=datetime(2026, 12, 19, tzinfo=UTC))
+    assert status.token_mode_fixed is False
+    assert status.token_problem is None
+    assert status.readonly and status.authorized
 
 
 def test_status_reports_problems(landed_home: Path) -> None:

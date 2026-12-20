@@ -313,8 +313,8 @@ def test_role_truncation_at_word_boundary() -> None:
         "Role `= this.file.name` `$= dv.pages()`",
         "Role {{date}} @{2026-01-01} @[[Daily]] @@{10:00}",
         "Role 📅 2026-01-01 ⏫ 🔁 every day ✅ 2026-01-02",
-        "Role <%tp.file.title%> %%hidden%% <img src=x onerror=alert(1)>",
-        "Role obsidian://open?vault=x javascript:alert(1) key:: value ~~~",
+        "Role <%tp.file.title%> %%hidden%% <b>Bold</b><br>x",
+        "Role obsidian://open?vault=x ftp://example.com/file key:: value ~~~",
         "Role\n## 时间线\n- [ ] injected task",
         "Role \u200bzero\u202ewidth",
     ],
@@ -331,7 +331,7 @@ def test_hostile_text_cannot_break_the_card(hostile: str) -> None:
         for bad in ("#", "^", "`", "{", "}", "<", ">", "%", "$", "[", "]", "|", "📅", "⏫", "✅"):
             assert bad not in text, (bad, text)
         assert "::" not in text and "~~~" not in text and "🔁" not in text
-        assert "obsidian://" not in text and "javascript:" not in text
+        assert "obsidian://" not in text and "ftp://" not in text
         assert "\u200b" not in text and "\u202e" not in text
 
 

@@ -23,6 +23,7 @@ from landed_agent.config import (
     today,
 )
 from landed_agent.errors import ConfigError
+from tests.local_ports import LOCAL_PORT_TESTS
 
 
 def fake_openai_key() -> str:
@@ -438,7 +439,7 @@ def test_masked_settings(monkeypatch: pytest.MonkeyPatch) -> None:
 # ── test isolation (conftest) ────────────────────────────────────────────────────────────────
 
 
-def test_network_is_blocked_but_loopback_is_allowed() -> None:
+def test_network_is_blocked() -> None:
     import socket
 
     from tests.conftest import NetworkBlockedError
@@ -448,9 +449,6 @@ def test_network_is_blocked_but_loopback_is_allowed() -> None:
         pytest.raises(NetworkBlockedError),
     ):
         sock.connect(("203.0.113.10", 443))  # TEST-NET-3, never routable
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(1)
-        assert isinstance(sock.connect_ex(("127.0.0.1", 9)), int)  # allowed (port closed)
     with (
         socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock,
         pytest.raises(NetworkBlockedError),
@@ -458,7 +456,25 @@ def test_network_is_blocked_but_loopback_is_allowed() -> None:
         sock.connect_ex(("example.com", 80))
 
 
-def test_dns_is_blocked_but_loopback_resolves() -> None:
+@pytest.mark.skipif(LOCAL_PORT_TESTS, reason="local-port tests (CI) may reach loopback")
+def test_loopback_is_blocked_outside_ci() -> None:
+    """安全红线 rule 3: on the development machine no test reaches a local port either. The
+    guard refuses before any packet is sent (the address is the applier's own CDP host)."""
+    import socket
+
+    from landed_agent.auto_applier import CDP_HOST
+    from tests.conftest import NetworkBlockedError
+
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock,
+        pytest.raises(NetworkBlockedError),
+    ):
+        sock.connect_ex((CDP_HOST, 9))
+    with pytest.raises(NetworkBlockedError):
+        socket.getaddrinfo(CDP_HOST, 80)
+
+
+def test_dns_is_blocked() -> None:
     import socket
 
     from tests.conftest import NetworkBlockedError
@@ -471,10 +487,7 @@ def test_dns_is_blocked_but_loopback_resolves() -> None:
         socket.gethostbyname("example.com")
     with pytest.raises(NetworkBlockedError):
         socket.gethostbyname_ex("example.com")
-    assert socket.getaddrinfo("localhost", 80)
-    assert socket.getaddrinfo("127.0.0.1", 80, type=socket.SOCK_STREAM)
-    assert socket.getaddrinfo(None, 0, flags=socket.AI_PASSIVE)  # binding a local port
-    assert socket.gethostbyname("127.0.0.1") == "127.0.0.1"
+    assert socket.getaddrinfo(None, 0, flags=socket.AI_PASSIVE)  # binding: no lookup
 
 
 def test_settings_env_vars_are_cleared(monkeypatch: pytest.MonkeyPatch) -> None:

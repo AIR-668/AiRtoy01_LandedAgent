@@ -22,12 +22,8 @@ repos:
       - id: detect-private-key
       - id: check-merge-conflict
 
-  # gitleaks is a Go program; pre-commit builds it itself (it downloads a Go toolchain when no
-  # system Go is installed), so no manual install is needed. The first run takes a minute.
-  - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.30.1
-    hooks:
-      - id: gitleaks
+  # gitleaks (secret scan) runs only in GitHub Actions, never on this machine: see the
+  # 安全红线 at the top of CLAUDE.md (rule 5).
 
   - repo: local
     hooks:

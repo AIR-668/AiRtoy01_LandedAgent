@@ -6,6 +6,70 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Changed
+- v1.0 scope: the four core flows (find jobs, organise them, build application material, track
+  status). `/apply` (`landed apply`, `landed chrome`) and the daily schedule (`landed schedule`)
+  are v1.x features, off by default: they refuse with exit 2 `feature_disabled` unless
+  `LANDED_ENABLE_V1X=1`, are hidden from `landed --help`, and `doctor` no longer checks the
+  job-search Chrome, the applicant profile or the schedule while they are off. Their tests are
+  marked `v1x` and run in GitHub Actions only (`LANDED_V1X_TESTS=1`).
+- ROADMAP Part 7: v1.0 scope, feature freeze between v1.0.0 and v1.1 (bug fixes only), and the
+  Git Flow `release/vX.Y.Z` branch for release candidates.
+- `scripts/setup.sh` and the `doctor` fixes install tools with a package manager only (Homebrew,
+  winget, pipx); they never pipe a downloaded script into a shell.
+- Tests that start a real browser (`browser`, `pdf`, `e2e`) run in GitHub Actions only
+  (`LANDED_BROWSER_TESTS=1`), like the local-port tests.
+- `.env.example` no longer sets `NOTIFY_CHANNELS=macos`: without the line the default is macOS
+  notifications on a Mac and none elsewhere.
+
+### Added
+- `vault set-status --deadline <YYYY-MM-DD> [--deadline-label "…"]` (a label without a date is
+  exit 2 `deadline_label_without_date`) and `vault new-job --salary "…"`.
+- `resume facts`, `resume build` and scout scoring warn while `Master_Resume.md` is still the
+  example (`example_resume` in JSON).
+- `docs/DEPLOY_GUIDE.md`: installation for macOS and Windows (PowerShell), package managers only;
+  the credential steps moved there (appendix B). `docs/USER_GUIDE.md` is rewritten for
+  non-developers around the four core flows; `docs/RC2_TEST_CHECKLIST.md` lists what to try on
+  macOS and Windows. README links both guides and lists `/apply` and the schedule as v1.x.
+- Tests: `tests/test_core_flows.py` (offline rehearsal of the four v1.0 flows),
+  `tests/test_views.py`, `tests/test_windows_compat.py` (Windows simulated on macOS / Linux).
+
+### Fixed
+- Discovered → Applied is a legal transition, for `vault set-status` and for Gmail application
+  confirmations of a Discovered job (the user applied with a résumé of their own).
+- The Kanban board and `tracker.xlsx` are refreshed by every command that writes job notes, through
+  one shared helper (`landed_agent.views`); a tracker open in Excel is a warning with its fix and
+  never undoes the write.
+- `/tailor` no longer runs `resume ats` before a PDF exists.
+- The `jd_file_not_allowed` copy command uses the resolved JD folder and also gives a Windows
+  PowerShell form.
+- Windows: `landed` starts on Windows (no top-level `fcntl` or POSIX-only `os` flags); the v1.x
+  job lock and schedule refuse with a clear error instead of crashing; JD files are read safely
+  without `dir_fd`; a file held open by another program (e.g. `tracker.xlsx` in Excel) is retried
+  and then reported as `file_in_use`; hardlink checks fall back on filesystems without links;
+  company names that are reserved device names (`CON`, `NUL` …) get a `_`; the Gmail token is
+  not chmod-ed; the guard hooks read and write UTF-8 whatever the console code page; CLI output
+  is UTF-8 when piped or redirected; `tzdata` is installed on Windows; notifications default to
+  none outside macOS.
+- CI: the Chromium used by the CDP tests starts with `--no-sandbox` on Linux runners (it exited
+  before opening its port), and pytest failures are posted as run annotations.
+
+### Security
+- 安全红线 for development environments that may be under endpoint security monitoring (EDR), at
+  the top of `CLAUDE.md` and in
+  the ROADMAP / DESIGN: no attack-payload tests, probes or penetration-style self-tests; tests use
+  harmless examples only (`example.com`, RFC 5737 documentation addresses, mocked DNS results).
+- Tests that open or connect to a local port (headless Chromium with a debugging port, a dummy
+  listener, `scripts/launch_chrome.sh`) are marked `local_port` and run in GitHub Actions only
+  (`LANDED_LOCAL_PORT_TESTS=1`); on the development machine the test network guard now blocks
+  loopback too.
+- gitleaks runs in CI only (removed from pre-commit and `scripts/ci_local.sh`); the
+  `security-reviewer` subagent reads code only (no Bash).
+- `CLAUDE.md` appendix 「SOC-safe 开发习惯」 and a second PreToolUse hook,
+  `scripts/hooks/soc_guard.py` (Bash only): it blocks heredocs, scripts run from temp
+  directories, loopback / metadata / internal-network hosts and dangerous URL schemes. Its
+  patterns are stored as segments in `scripts/hooks/soc_rules.json`.
+
 ## [1.0.0-rc.1] - 2026-12-20
 
 First release candidate of v1.0.0, tagged on `version/v1` for the maintainer to test.

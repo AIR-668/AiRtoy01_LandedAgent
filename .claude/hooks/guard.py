@@ -101,6 +101,7 @@ import shlex
 import signal
 import subprocess
 import sys
+from typing import TextIO
 
 SECRET_BASENAMES = {"credentials.json", "token.json", ".mcp.json"}
 SECRET_TOKEN_RE = re.compile(
@@ -378,8 +379,24 @@ def _protected_branch_message(cwd: str) -> str:
     )
 
 
+def _write_utf8(stream: TextIO, text: str) -> None:
+    """Write ``text`` to ``stream`` as UTF-8 bytes, whatever the console code page.
+
+    On Windows the standard streams use the console code page (cp1252, cp936 ...): a reason
+    naming a non-ASCII file would raise UnicodeEncodeError there, and a guard that crashes lets
+    the call run. Claude Code reads hook output as UTF-8.
+    """
+    buffer = getattr(stream, "buffer", None)
+    if buffer is None:  # a plain text stream (tests): no encoding step to fail
+        stream.write(text)
+        return
+    stream.flush()
+    buffer.write(text.encode("utf-8", "backslashreplace"))
+    buffer.flush()
+
+
 def deny(reason: str) -> None:
-    sys.stderr.write("Blocked by .claude/hooks/guard.py: " + reason + "\n")
+    _write_utf8(sys.stderr, "Blocked by .claude/hooks/guard.py: " + reason + "\n")
     sys.exit(2)
 
 
@@ -2368,7 +2385,9 @@ def ask(reason: str) -> None:
             "permissionDecisionReason": reason,
         }
     }
-    sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
+    # ASCII-only JSON (non-ASCII text goes out as backslash-u escapes, which Claude Code
+    # decodes): no Windows console code page can fail to encode it
+    sys.stdout.write(json.dumps(output, ensure_ascii=True) + "\n")
     sys.exit(0)
 
 
@@ -2481,9 +2500,22 @@ def _arm_watchdog() -> bool:
     return True
 
 
+def read_payload() -> object:
+    """The hook input: JSON that Claude Code sends as UTF-8.
+
+    Read as bytes (``sys.stdin.buffer``), so json decodes UTF-8 itself: text-mode stdin would use
+    the Windows console code page (cp1252, cp936 ...) and fail, or garble the command, as soon
+    as it holds a non-ASCII character. A plain text stream (tests) is read as it is.
+
+    Raises:
+        ValueError: not JSON, or not UTF-8 (``UnicodeDecodeError`` is a ``ValueError``).
+    """
+    return json.load(getattr(sys.stdin, "buffer", sys.stdin))
+
+
 def main() -> None:
     try:
-        payload = json.load(sys.stdin)
+        payload = read_payload()
     except ValueError:
         payload = None
     if not isinstance(payload, dict) or not isinstance(payload.get("tool_input") or {}, dict):

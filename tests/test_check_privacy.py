@@ -1,7 +1,7 @@
 """Tests for scripts/check_privacy.py.
 
 Fake secrets, real-looking e-mails and real-looking phone numbers are assembled at runtime on
-purpose: this file is itself scanned by the gate, gitleaks and a corporate secret scanner.
+purpose: this file is itself scanned by the gate, gitleaks and a local secret-scanning hook.
 Everything the gate must *allow* is written literally, so the file doubles as a regression check.
 """
 
@@ -271,7 +271,7 @@ def test_fictional_phone_does_not_hide_a_real_one() -> None:
         "iso 2026-12-19T12:30:45.123456+08:00 and 2026-12-19 13:45:12Z",
         "eu date 01-12-2026 10:30 and 01.12.2026",
         "version 1.0.0a0, 3.11.9, v10.4.2, gitleaks 8.30.1",
-        "ip 192.168.100.123 and 127.0.0.1:9222 and localhost:8080",
+        "ip 198.51.100.123 and 192.0.2.1:8443 and example.com:8080",
         "sha " + "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
         "uuid 01234567-89ab-cdef-0123-456789abcdef",
         "id 1234567890123456",

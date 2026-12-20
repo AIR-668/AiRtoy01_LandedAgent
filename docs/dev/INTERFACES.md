@@ -325,6 +325,7 @@ identical (date, text) entry is a no-op.
 ### 2.2 State machine
 ```
 Discovered → Tailored → Applied → {OA, Screen, Onsite}
+Discovered → Applied   (applied with a résumé of the user's own, no /tailor)
 OA → {Screen, Onsite} · Screen → {OA, Onsite} · Onsite → {Offer}
 any non-terminal → {Rejected, Ghosted} · Ghosted → {OA, Screen, Onsite, Offer, Rejected}
 Offer → {Rejected}   (offer rescinded / declined)
@@ -333,6 +334,9 @@ same status → same status: allowed no-op
 Anything else raises `InvalidTransitionError` whose `fix` lists the allowed targets and mentions
 `--force` (manual override, recorded in the timeline as 「手动改，跳过了状态检查」,
 `state_machine.MANUAL_OVERRIDE`; entries written before Stage 9 keep their "(manual override)").
+Discovered → Applied is legal for `vault set-status` and for `gmail sync` alike: an application
+confirmation for a Discovered job moves it to Applied (`applied_date` = the mail's day), with no
+Tailored step in between. Sync still never sets Offer.
 
 ### 2.3 `01_Profile_Base/Master_Resume.md` (parsed into the Fact Bank)
 ```markdown
@@ -615,8 +619,9 @@ def export_tracker(vault: VaultPaths, *, out: Path | None = None, today: date | 
 
 ### CLI (Stage 2)
 `landed vault validate` (exit 4 on errors) · `landed vault list [--status S] [--tier T]` ·
-`landed vault show <ref>` · `landed vault new-job --company C --role R [--url --location --source --tier --score --jd-file --date]` ·
-`landed vault set-status <ref> <status> [--note] [--date] [--force]` · `landed export excel [--out PATH]`.
+`landed vault show <ref>` · `landed vault new-job --company C --role R [--url --location --salary --source --tier --score --jd-file --date]` ·
+`landed vault set-status <ref> <status> [--note] [--date] [--deadline YYYY-MM-DD] [--deadline-label TEXT] [--force]` ·
+`landed export excel [--out PATH]`.
 
 As built (fix round, `cli_vault.py`):
 - Usage errors raised by a command body are `cli_vault.VaultUsageError` (`LandedError`, exit 2,
@@ -629,8 +634,13 @@ As built (fix round, `cli_vault.py`):
   - a path (resolved; symlinks count where they point) outside the JD folder. Membership is
     `config.parts_within` (device and inode of each parent), so `VAULT/…` on a case-insensitive
     disk is the vault. `fix` gives the exact commands, each on its own line, paths
-    single-quoted: `mkdir -p '<vault>/.landed/jd' && cp '<the file>' '<vault>/.landed/jd/'`,
-    then `--jd-file '<vault>/.landed/jd/<name>'` — but only when the copy would pass every rule
+    single-quoted: `mkdir -p '<vault>/.landed/jd' && cp '<the file>' '<vault>/.landed/jd/'`
+    (macOS / Linux), the same copy for Windows PowerShell (`New-Item -ItemType Directory -Force
+    -Path '<jd>' | Out-Null; Copy-Item -LiteralPath '<the file>' -Destination '<jd>\<name>'`,
+    every `'` and typographic single quote doubled, `cli_vault._ps_quote`), then
+    `--jd-file '<vault>/.landed/jd/<name>'` (quoted for this system's shell). The JD folder is
+    the resolved one (`Path.resolve()`: no `..` part, no link in the vault path) and the file
+    keeps the name it was given, its folder resolved — but only when the copy would pass every rule
     (`_may_copy`): a regular file (resolved) with one link and a JD-like extension (`.md`,
     `.markdown`, `.txt`, `.text`, `.html`, `.htm`, both names), outside the JD folder (the path
     and its target), no hidden part anywhere in the path (`~/.ssh`, `~/.aws`, `.landed`; `..` is
@@ -662,7 +672,21 @@ As built (fix round, `cli_vault.py`):
     `aws_secret_access_key` (any case) → `jd_file_not_allowed`, naming what was found.
   Over 1 MiB → `jd_file_too_large` (exit 2). Not UTF-8 → `jd_file_unreadable` (exit 1).
 - `set-status --date` after today (`config.today()`, `LANDED_TIMEZONE`) → exit 2 `future_date`
-  (`details`: `date`, `today`).
+  (`details`: `date`, `today`); its fix points at `--deadline` for a future interview or deadline.
+- `set-status --deadline YYYY-MM-DD [--deadline-label TEXT]` writes `next_deadline` /
+  `next_deadline_label` in the same atomic write as the status (`vault_io.set_status(...,
+  extra=...)`); the two are a pair (a date without a label clears the label), the label is one
+  line (`single_line`), and a past day is allowed. `--deadline-label` without `--deadline` →
+  exit 2 `deadline_label_without_date` (`details.option`), nothing written. With the same
+  status, only the deadline is written (no timeline line, no history row); with neither change
+  it is a no-op. A refused transition's commands repeat `--deadline` / `--deadline-label`.
+  JSON adds `next_deadline`, `next_deadline_label`, `deadline_changed`.
+- `new-job --salary TEXT` stores `salary_range` (one line; blank stores nothing).
+- After a write, `new-job` and `set-status` (when the status or the deadline changed) refresh
+  the Kanban board and `tracker.xlsx` through `views.refresh_views` (see `views.py` below);
+  JSON adds `board_refreshed`, `board_warning`, `board_backup_path`, `excel_refreshed`,
+  `excel_warning`, and `warnings` (one `what。fix` line per view that was not refreshed, plus the
+  board backup). A refresh failure never fails the command or undoes the note.
 - `new-job --json` `job` is the note as written (`vault_io.load_job`), `cssclasses` included.
 - Human output names statuses as 中文 + English (`从 已定制 Tailored 改为 已投递 Applied`, `已经是
   在线测评 OA`; `已获 Offer` alone; `state_machine.status_label`). JSON keeps the machine values.
@@ -837,8 +861,14 @@ def format_pct(value: float) -> str        # whole percent, half rounded up (Dec
 `landed resume facts [--out]` · `landed resume audit <tailored.json>` (exit 4 on violations) ·
 `landed resume build <tailored.json> [--template] [--renderer] [--fit] [--job <ref>] [--out] [--replace]` —
 with `--job`: PDF → `99_Attachments/Resumes/<job note name>.pdf` (`resume_engine.job_pdf_name`), job
-`resume_pdf` set, ATS report written to 匹配度诊断, status → Tailored (when Discovered), Excel
-re-exported ·
+`resume_pdf` set, ATS report written to 匹配度诊断, status → Tailored (when Discovered), the
+Kanban board and `tracker.xlsx` regenerated (`views.refresh_views`; JSON adds its fields, a failure
+is a `warnings` entry with its fix, never a failed build). `facts` and `build` add `example_resume`
+(bool) and, while `Master_Resume.md` is still the example (`doctor.example_resume_warning`, the rule
+of `doctor.example_reason`), a first `warnings` entry 「Master_Resume.md 仍是示例内容（虚构候选人）：
+简历和评分用的是示例里虚构候选人的经历，不是你的。在 Obsidian 里打开
+`01_Profile_Base/Master_Resume.md`，换成你自己的经历和事实…」 (the human output: a ! warning with that
+fix); never an error ·
 `landed resume ats --job <ref> [--pdf] [--keywords k1,k2]` · `landed resume preview <pdf> [--out]` ·
 `landed resume templates`.
 
@@ -1037,8 +1067,13 @@ still work) and behaviour choices the contract left open:
   file with OpenAI), so both backends end with `scout ingest`. `scout run` also writes
   `vault/.landed/scout/<date>_raw.json` (input for `scout score`).
 - **Ingest** skips jobs already seen (re-ingesting is a no-op). A job whose note fails is not
-  marked seen, so the next run retries it. After new notes the Excel tracker is re-exported (best
-  effort, a warning on failure).
+  marked seen, so the next run retries it. After new notes the Kanban board and the Excel tracker
+  are regenerated (`views.refresh_views`; `ScoutReport.board_refreshed` / `excel_refreshed`, a
+  failure is a `warnings` entry with its fix). `run_scout(..., refresh_views=False)` /
+  `ingest_packet(..., refresh_views=False)` skip it: the morning brief refreshes both itself.
+  Scoring (`run_scout`, `score_file`) reads `Master_Resume.md` through `build_profile_text`,
+  which adds doctor's example-résumé warning first while it is the example
+  (`ScoutReport.example_resume`).
 - **Stage 9 UX fixes.**
   - `score_file` dedupes the raw file with the batch rules of `scout run` (`dedupe(jobs, None)`:
     same `url_hash`, or same company + title fingerprint): `duplicates` is now an int for `score`
@@ -1307,16 +1342,17 @@ As built (review round s9):
   suggested command for this (the literals, and every `action` `_pending_action` can build, whose
   placeholders the literal scan cannot see). **A suggested command is never refused** (s10): when
   the job cannot go straight to the e-mail's status (`can_transition` false: an offer for a job in
-  Applied / OA / Screen, a confirmation for a Discovered job, …), `action` is a sentence instead,
+  Applied / OA / Screen, an OA invite for a Discovered job, …), `action` is a sentence instead,
   its commands in code spans, shown in the briefing as it is (no 「确认后 `…`」 around it). It gives
   the shortest legal way (`email_sync._route`, never through Rejected / Ghosted): each status to
-  record first, dated by a placeholder as its last word (`<定制简历那天>` Tailored, `<投递那天>`
-  Applied, `<面试那天>` Onsite: the real day is not in the mail), then the usual command:
+  record first, dated by a placeholder as its last word (`<投递那天>` Applied, `<面试那天>`
+  Onsite: the real day is not in the mail; Discovered → Applied needs no Tailored step, so a
+  route never records Tailored), then the usual command:
   「岗位现在是「Screen」，不能直接改成 Offer（Offer 只能从 Onsite 或 Ghosted 改过来）：确认后先运行
   `landed vault set-status <id> Onsite --date <面试那天>` 补记 Onsite，再运行
   `landed vault set-status --date <day> <id> Offer`」 (several steps: 「确认后先依次运行 `…`、`…` 补记
-  Tailored、Applied，再运行 `…`」). The parenthesis lists every status the target may follow, from
-  `ALLOWED_TRANSITIONS` (`email_sync._only_from`): 「（Applied 只能从 Tailored 改过来）」, 「（OA 只能从
+  Applied、Onsite，再运行 `…`」). The parenthesis lists every status the target may follow, from
+  `ALLOWED_TRANSITIONS` (`email_sync._only_from`): 「（Applied 只能从 Discovered 或 Tailored 改过来）」, 「（OA 只能从
   Applied、Screen 或 Ghosted 改过来）」. Nothing to change: no command — 「岗位已经是「Applied」，状态
   不用改」 when the job is at that status already (a confirmation for an Applied job), 「岗位现在是
   「Onsite」，已经过了 OA 这一步，状态不用改」 for a status the job is already past, else 「岗位现在是
@@ -2242,6 +2278,11 @@ Deviations from / additions to the contract above (all backwards-compatible):
     Job_Preferences.example.md` (the vault's own copy only when the template is missing): a
     user who edits the vault's example and copies it with the fix below is not refused. The profile checks, `scout.require_own_preferences`
     and therefore `brief run` share it.
+  - `example_resume_warning(path, root=None) -> tuple[str, str] | None` (public) and
+    `EXAMPLE_RESUME_FIX`: `(what, fix)` while `Master_Resume.md` is the example by that rule
+    (None when it is the user's, missing or unreadable). `resume facts`, `resume build` and the
+    scoring of `scout run` / `scout score` add it as a warning (`--json`: one `warnings` entry
+    `what。fix`), never an error.
   - `copy_example_command(path, root=None) -> str | None` (public): `cp -n <example> <path>`
     run from the repository, or None without an `.example` copy. A missing `Job_Preferences.md`
     is fixed with it even in the repository vault (`setup.sh` no longer copies it; the other
@@ -2427,12 +2468,22 @@ Deviations from / additions to the contract above (all backwards-compatible):
   `cards`, `by_status`, `hidden_skip` (ints), `invalid` (vault-relative paths), `backup_path`
   (vault-relative or null; the human output warns with the backup path and
   `HIDDEN_FOLDER_HINT`); an empty board says 「看板是空的」 with `/scout` as the next step.
-  `vault set-status` (only when the status changed) and `vault new-job` refresh the board and
-  add `"board_refreshed": bool`, `"board_warning"` (the warning text or null) and
-  `"board_backup_path"` (vault-relative or null) to their JSON, printing the same backup warning; a refresh failure is a warning (「稍后运行
-  `landed vault board`」), never an error. The morning brief refreshes it too.
-  Not hooked (files owned elsewhere; one-line `board.try_refresh_board(settings.paths)` after
-  their writes, the result's `warning` / `backup_path` shown when set): `email_sync.sync_gmail`, `scout` ingest / run, `resume build`.
+  Every command that writes job notes refreshes the board **and** `tracker.xlsx` through one
+  helper, `views.refresh_views(vault, *, now=None) -> ViewsRefresh` (never raises; each view is
+  tried on its own): `vault set-status` (when the status or the deadline changed), `vault
+  new-job`, `scout run` / `scout ingest` (when they filed notes), `resume build --job` and
+  `gmail sync` (not a preview, when it updated a job). Their JSON adds `ViewsRefresh.json_fields`:
+  `"board_refreshed"`, `"board_warning"` (the warning text or null), `"board_backup_path"`
+  (vault-relative or null), `"excel_refreshed"`, `"excel_warning"` (`scout` reports only the two
+  bools), and `ViewsRefresh.warnings` lines in `warnings` (`what。fix`); the human output prints
+  one ! warning with its fix per view (`views.print_refresh`, the board backup with
+  `HIDDEN_FOLDER_HINT`). A refresh failure is a warning, never an error, and never undoes the
+  write: the board's fix is 「稍后运行 `landed vault board` 重新生成看板。」; a `tracker.xlsx`
+  open in Excel (`vault_io.replace_file` raises `file_in_use`) is 「Excel 没有更新：`tracker.xlsx`
+  正被 Excel 或别的程序打开，旧的进度表保持原样」 with 「关闭显示 `tracker.xlsx` 的 Excel（或文件预览）后运行
+  `landed export excel`；岗位笔记已经写好，不用重跑这条命令。」. The morning brief refreshes both
+  itself, as its own steps (its scout step passes `refresh_views=False`; it calls
+  `email_sync.sync_gmail`, which refreshes nothing).
 - **`/morning-brief`** (`.claude/commands/morning-brief.md`): arguments only `--skip-gmail
   --skip-scout --no-notify`; allowed-tools = `uv run landed --json brief run | scout ingest |
   vault list | vault show`, `Read(./vault/**)`, `Read(./.claude/commands/scout.md)`,

@@ -66,7 +66,7 @@ pytestmark = [
 
 @pytest.fixture(scope="module")
 def chrome(tmp_path_factory: pytest.TempPathFactory) -> Iterator[CdpChrome]:
-    """Headless Chromium on a 127.0.0.1 CDP port (skips when Playwright Chromium is missing)."""
+    """Headless Chromium on a local CDP port (CI only; skips without Playwright Chromium)."""
     yield from cdp_chrome_session(tmp_path_factory)
 
 

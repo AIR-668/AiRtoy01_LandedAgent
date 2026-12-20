@@ -27,6 +27,13 @@ READONLY = "https://www.googleapis.com/auth/gmail.readonly"
 WOODGROVE = "woodgrove-bank-senior-software-engineer-core-banking-20261215"
 FABRIKAM = "fabrikam-ai-senior-software-engineer-ml-platform-20261208"
 GLOBEX = "globex-logistics-backend-engineer-routing-platform-20261211"
+LITWARE = "litware-cloud-software-engineer-ii-storage-services-20261219"
+
+
+def litware_at_screen() -> None:
+    """A job past Applied, so the Litware confirmation is a refused change (the blocked line):
+    Discovered → Applied itself is legal (the user applied with a résumé of their own)."""
+    vault_io.update_job(get_settings().paths, LITWARE, status="Screen")
 
 
 def make_app() -> typer.Typer:
@@ -101,7 +108,6 @@ def write_client(home: Path) -> Path:
             "client_secret": "fake-" + "client-secret",
             "auth_uri": "https://accounts.google.com/o/oauth2/auth",
             "token_uri": "https://oauth2.googleapis.com/token",
-            "redirect_uris": ["http://localhost"],
         }
     }
     path.write_text(json.dumps(body), encoding="utf-8")
@@ -265,7 +271,7 @@ def test_status_with_nothing(landed_home: Path) -> None:
     assert "i  授权文件      未找到 token.json" in human
     assert "i 未设置（可选）：还没有 credentials.json 和授权" in human
     assert "✗" not in human and "尚未授权" not in human
-    assert "docs/USER_GUIDE.md「配置凭证」创建 Desktop OAuth 客户端" in human
+    assert "docs/DEPLOY_GUIDE.md「附录 B 配置凭证」创建 Desktop OAuth 客户端" in human
     assert "下一步：需要同步 Gmail 时" in human and "`landed setup gmail`" in human
 
 
@@ -413,7 +419,7 @@ def test_fixture_is_only_a_preview_by_default(tmp_path: Path) -> None:
         assert data["scanned"] == 13
         assert len(data["actions"]) == 7
         assert len(data["pending"]) == 5
-        assert (data["changed_jobs"], data["updated_jobs"]) == (2, 4)
+        assert (data["changed_jobs"], data["updated_jobs"]) == (3, 4)  # + Litware → Applied
         assert data["new_interviews"] == [FABRIKAM, WOODGROVE, GLOBEX]
         assert data["briefing_path"] is None
         assert data["fixture"] == str(FIXTURE)
@@ -501,8 +507,9 @@ def test_apply_fixture_is_refused_headless_and_needs_a_fixture(
 @pytest.mark.parametrize("columns", [60, 80])
 def test_the_blocked_fix_keeps_its_command_on_one_line(columns: int) -> None:
     """Review: the forced command was printed with a plain wrap and split across two lines."""
+    litware_at_screen()
     out = run("gmail", "sync", "--fixture", str(FIXTURE), env={"COLUMNS": str(columns)}).stdout
-    assert "! Litware Cloud：状态未改（Discovered 不能直接改为 Applied）" in out
+    assert "! Litware Cloud：状态未改（Screen 不能直接改为 Applied）" in out
     [command] = [line for line in out.splitlines() if "set-status --force" in line]
     assert command.lstrip().startswith(("修复：`landed vault set-status --force ", "`landed"))
     assert command.rstrip().endswith(" <状态>`"), out
@@ -517,10 +524,9 @@ def test_apply_fixture_updates_the_vault(tmp_path: Path) -> None:
     assert out.count("Globex Logistics") == 1  # one row per job, not per e-mail
     assert "→ Applied ▸ ◉ Onsite" in out
     assert "OA 截止 2026-12-28（还剩 9 天）" in out
-    assert "! Litware Cloud：状态未改（Discovered 不能直接改为 Applied）" in out
-    # options first (the placeholder ends the command) and the command is never split
-    forced = [line for line in out.splitlines() if "set-status --force" in line]
-    assert len(forced) == 1 and forced[0].rstrip().endswith(" <状态>`"), out
+    # the confirmation moves a Discovered job straight to Applied (applied with their own résumé)
+    assert "○ Discovered ▸ → Applied" in out
+    assert "状态未改" not in out and "set-status --force" not in out
     assert (
         "! 5 封新邮件待你确认，已写入今日晨报  vault/05_Daily_Briefings/2026-12-19_Briefing.md"
         in out
@@ -535,6 +541,8 @@ def test_apply_fixture_updates_the_vault(tmp_path: Path) -> None:
     ]
     settings = get_settings()
     assert vault_io.find_job(settings.paths, WOODGROVE).job.status.value == "OA"
+    litware = vault_io.find_job(settings.paths, LITWARE).job
+    assert (litware.status.value, litware.applied_date) == ("Applied", date(2026, 12, 19))
     _again, data = run_json("gmail", "sync", "--fixture", str(FIXTURE), "--apply-fixture")
     assert (data["already_processed"], data["still_pending"], data["new_pending"]) == (8, 5, 0)
     assert data["actions"] == [] and data["prep_commands"] == []
@@ -560,7 +568,8 @@ def test_wide_table_never_cuts_status_or_deadline() -> None:
     assert "→ Applied ▸ ◉ Onsite" in out
     assert "Onsite 面试 2027-01-06（还剩 18 天）" in out
     assert "电话面试 2026-12-22（还剩 3 天）" in out
-    assert "Backend Engineer…" in out or "Backend Engineer, Routing Platform" in out
+    assert "○ Discovered ▸ → Applied" in out  # the widest status, whole
+    assert "Backend Eng" in out  # the role gives way first
 
 
 def test_countdown_wording_and_urgency() -> None:
@@ -633,7 +642,7 @@ def test_sync_human_output_for_long_pending_lists(tmp_path: Path) -> None:
     assert "landed export excel" not in applied
 
 
-def test_capped_queries_and_excel_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_capped_queries_and_the_next_step(monkeypatch: pytest.MonkeyPatch) -> None:
     from landed_agent import email_sync
     from landed_agent.gmail_client import FixtureReader
 
@@ -646,10 +655,65 @@ def test_capped_queries_and_excel_hint(monkeypatch: pytest.MonkeyPatch) -> None:
     _result, data = run_json("gmail", "sync", "--dry-run")
     assert data["capped_queries"] == data["queries"]
     assert any("上限" in w for w in data["warnings"])
+    assert data["board_refreshed"] is False and data["excel_refreshed"] is False  # a preview
     monkeypatch.setattr(email_sync, "get_reader", lambda _settings: FixtureReader(messages))
     out = run("gmail", "sync").stdout
     assert "收到电话面试邀请" in out
-    assert "landed export excel" in out  # a past screen is not offered for /prep
+    # a past screen is not offered for /prep; the board and the tracker are already refreshed
+    assert "landed export excel" not in out and "`landed vault list` 查看更新后的岗位" in out
+
+
+def _globex_screen(monkeypatch: pytest.MonkeyPatch) -> None:
+    from landed_agent import email_sync
+    from landed_agent.gmail_client import FixtureReader
+
+    messages = [m for m in load_messages(FIXTURE) if m.message_id == "m07-globex-screen"]
+    monkeypatch.setattr(email_sync, "get_reader", lambda _settings: FixtureReader(messages))
+
+
+def test_a_sync_that_updates_jobs_refreshes_the_board_and_the_tracker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from landed_agent import board
+
+    _globex_screen(monkeypatch)
+    vault = get_settings().paths
+    result, data = run_json("gmail", "sync")
+    assert result.exit_code == 0, result.stdout
+    assert data["updated_jobs"] == 1 and data["changed_jobs"] == 1
+    assert data["board_refreshed"] is True and data["excel_refreshed"] is True
+    assert data["board_warning"] is None and data["excel_warning"] is None
+    assert vault.tracker_xlsx.is_file()
+    record = vault_io.find_job(vault, GLOBEX)
+    assert record.job.status.value == "Screen"
+    lanes = board.board_path(vault).read_text(encoding="utf-8")
+    screen_lane = lanes.split(f"## {board.lane_title(record.job.status)}\n", 1)[1]
+    assert board.card_line(record) in screen_lane.split("\n## ", 1)[0]
+
+
+@pytest.mark.parametrize("json_mode", [True, False])
+def test_a_locked_tracker_never_undoes_the_sync(
+    monkeypatch: pytest.MonkeyPatch, json_mode: bool
+) -> None:
+    from landed_agent import excel_exporter
+
+    def locked(_tmp: Path, target: Path) -> None:
+        raise vault_io._file_in_use_error(target, PermissionError(13, "in use"))
+
+    _globex_screen(monkeypatch)
+    monkeypatch.setattr(excel_exporter, "replace_file", locked)
+    vault = get_settings().paths
+    if json_mode:
+        result, data = run_json("gmail", "sync")
+        assert data["board_refreshed"] is True and data["excel_refreshed"] is False
+        assert data["excel_warning"].startswith("Excel 没有更新：`tracker.xlsx` 正被 Excel")
+        assert sum(w.startswith("Excel 没有更新") for w in data["warnings"]) == 1
+    else:
+        result = run("gmail", "sync")
+        fix = "关闭显示 `tracker.xlsx` 的 Excel（或文件预览）后运行 `landed export excel`"
+        assert result.stdout.count("Excel 没有更新") == 1 and fix in result.stdout
+    assert result.exit_code == 0, result.stdout
+    assert vault_io.find_job(vault, GLOBEX).job.status.value == "Screen"  # the sync stays
 
 
 # ── gmail classify ──────────────────────────────────────────────────────────────────────────

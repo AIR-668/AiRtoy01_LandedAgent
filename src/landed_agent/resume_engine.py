@@ -24,10 +24,11 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateNotFo
 from pydantic import BaseModel, ConfigDict
 from pypdf import PdfReader
 
-from landed_agent.errors import FactAuditError, ResumeRenderError
+from landed_agent.errors import FactAuditError, LandedError, ResumeRenderError
 from landed_agent.fact_audit import audit
 from landed_agent.fact_bank import FactBank
 from landed_agent.resume_models import TailoredResume
+from landed_agent.vault_io import replace_file
 
 __all__ = [
     "TEMPLATES",
@@ -290,7 +291,8 @@ def _atomic_pdf(write: Any, html: str, out: Path) -> None:
     tmp = Path(tmp_name)
     try:
         write(html, tmp)
-        tmp.replace(out)
+        # Windows: a PDF viewer showing the old résumé locks it; retried, then "close it" error.
+        replace_file(tmp, out)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -310,6 +312,7 @@ def render_pdf(
         FactAuditError: the draft cites missing facts or contains content not found in the Fact
             Bank. **No PDF is written** in that case (iron rule 1).
         ResumeRenderError: no renderer is available or rendering failed.
+        VaultError: ``file_in_use`` — Windows, another program has ``out`` open.
     """
     report = audit(tailored, bank)
     if not report.passed:
@@ -326,7 +329,7 @@ def render_pdf(
     writer = _write_pdf_weasyprint if engine == "weasyprint" else _write_pdf_chromium
     try:
         _atomic_pdf(writer, html, out)
-    except ResumeRenderError:
+    except LandedError:  # already says what / why / fix (e.g. `file_in_use` on Windows)
         raise
     except Exception as exc:
         raise ResumeRenderError(

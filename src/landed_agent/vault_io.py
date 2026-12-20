@@ -31,11 +31,13 @@ import os
 import re
 import shlex
 import stat
+import sys
 import tempfile
 import unicodedata
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import date, datetime, time
 from pathlib import Path
+from time import sleep
 from typing import Any
 
 import yaml
@@ -102,6 +104,7 @@ __all__ = [
     "plain_label",
     "read_note",
     "render_note",
+    "replace_file",
     "replace_section",
     "replace_section_block",
     "safe_label",
@@ -238,6 +241,54 @@ def _write_temp(path: Path, text: str | bytes, mode: int) -> Path:
     return tmp
 
 
+#: Windows refuses to replace a file another program holds open (Excel locks the tracker it
+#: shows, PDF viewers lock the résumé): :func:`replace_file` tries this often, this far apart.
+REPLACE_ATTEMPTS = 3
+REPLACE_RETRY_DELAY_S = 0.2
+
+
+def _replace_blocked_by_open_files() -> bool:
+    """True on Windows, where an open file cannot be replaced (a call: tests fake the platform)."""
+    return sys.platform == "win32"
+
+
+def _file_in_use_error(path: Path, exc: OSError) -> VaultError:
+    return VaultError(
+        f"无法更新 `{path.name}`：文件正被其他程序打开（例如 Excel），原文件没有被修改。",
+        why="Windows 不允许替换正被其他程序（Excel、PDF 阅读器等）打开的文件"
+        f"（{type(exc).__name__}：{exc.strerror or exc}）。",
+        fix=f"关闭正在显示 `{path.name}` 的程序（Excel、PDF 阅读器或文件预览）后，重试同一条命令。",
+        code="file_in_use",
+        title="文件正被其他程序打开",
+        details={"path": str(path)},
+    )
+
+
+def replace_file(tmp: Path, target: Path) -> None:
+    """``os.replace(tmp, target)``, retried briefly while Windows reports ``target`` in use.
+
+    On Windows a ``PermissionError`` means another program has ``target`` open (and may close
+    it in a moment): up to :data:`REPLACE_ATTEMPTS` tries, :data:`REPLACE_RETRY_DELAY_S` apart.
+    ``tmp`` is left in place on failure; the caller removes it.
+
+    Raises:
+        VaultError: ``file_in_use`` (Windows) — the file stayed open; it was not changed.
+        OSError: any other failure, also a ``PermissionError`` on macOS / Linux (a folder
+            without write access, which no retry fixes).
+    """
+    for attempt in range(1, REPLACE_ATTEMPTS + 1):
+        try:
+            os.replace(tmp, target)  # noqa: PTH105 - explicit atomic rename
+        except PermissionError as exc:
+            if not _replace_blocked_by_open_files():
+                raise
+            if attempt == REPLACE_ATTEMPTS:
+                raise _file_in_use_error(target, exc) from exc
+            sleep(REPLACE_RETRY_DELAY_S)
+        else:
+            return
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     """Write ``text`` (UTF-8, newlines untouched) to ``path`` atomically.
 
@@ -246,7 +297,8 @@ def atomic_write_text(path: Path, text: str) -> None:
     An existing file keeps its permission bits.
 
     Raises:
-        VaultError: the file could not be written.
+        VaultError: the file could not be written (``file_in_use``: Windows, another program
+            has it open, see :func:`replace_file`).
     """
     path = Path(path)
     tmp: Path | None = None
@@ -254,7 +306,7 @@ def atomic_write_text(path: Path, text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else _new_file_mode()
         tmp = _write_temp(path, text, mode)
-        os.replace(tmp, path)  # noqa: PTH105 - explicit atomic rename
+        replace_file(tmp, path)
     except BaseException as exc:
         if tmp is not None:
             with contextlib.suppress(OSError):
@@ -269,6 +321,17 @@ def atomic_write_text(path: Path, text: str) -> None:
 _NO_HARDLINKS = frozenset(
     {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.EMLINK, errno.ENOSYS}
 )
+
+
+def _no_hardlinks(exc: OSError) -> bool:
+    """Whether a failed ``hardlink_to`` means "no hard links here" (then O_EXCL is used).
+
+    On Windows exFAT / FAT32 USB drives and network shares report it with assorted Win32 codes
+    (``ERROR_INVALID_FUNCTION``, ``ERROR_NOT_SUPPORTED``, an access error …) that map to no
+    errno above, so any error but :class:`FileExistsError` falls back there: the exclusive
+    create still never overwrites, and a real write problem surfaces from it.
+    """
+    return exc.errno in _NO_HARDLINKS or sys.platform == "win32"
 
 
 def _write_new_file(path: Path, text: str | bytes) -> None:
@@ -304,7 +367,7 @@ def create_new_text(path: Path, text: str | bytes) -> None:
         try:
             path.hardlink_to(tmp)
         except OSError as exc:
-            if isinstance(exc, FileExistsError) or exc.errno not in _NO_HARDLINKS:
+            if isinstance(exc, FileExistsError) or not _no_hardlinks(exc):
                 raise
             _write_new_file(path, text)
     except OSError as exc:
@@ -1670,34 +1733,47 @@ def _transition_error(
     *,
     note: str = "",
     day: date | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> InvalidTransitionError:
     """The state machine's error for this note: two example commands, each on its own line.
 
-    The commands repeat the ``--date`` and ``--note`` that were given (quoted), so the forced one
-    can be run as it is. A note that cannot sit in a one-line code span (a backtick, a control
-    character) is left out of the commands and named in a last line instead: a placeholder such
-    as ``--note "…"`` would be pasted and saved as the note.
+    The commands repeat the ``--date``, ``--note`` and ``--deadline`` / ``--deadline-label``
+    (from ``extra``) that were given (quoted), so the forced one can be run as it is. A note or
+    label that cannot sit in a one-line code span (a backtick, a control character) is left out
+    of the commands and named in a last line instead: a placeholder such as ``--note "…"`` would
+    be pasted and saved as the note.
     """
     current, target = err.details.get("from", ""), err.details.get("to", "")
     allowed = list(err.details.get("allowed", []))
     command = f"landed vault set-status {job.job_id}"
-    extra = f" --date {day.isoformat()}" if day is not None else ""
+    given = dict(extra or {})
+    options = f" --date {day.isoformat()}" if day is not None else ""
+    deadline, label = given.get("next_deadline"), str(given.get("next_deadline_label") or "")
     # a backtick would end the code span early, a control character break or reorder the line
-    hidden = bool(note) and ("`" in note or has_control_characters(note))
-    if note and not hidden:
-        extra += f" --note {shell_quote(note)}"
+    note_hidden = bool(note) and ("`" in note or has_control_characters(note))
+    label_hidden = bool(label) and ("`" in label or has_control_characters(label))
+    if note and not note_hidden:
+        options += f" --note {shell_quote(note)}"
+    if isinstance(deadline, date):
+        options += f" --deadline {deadline.isoformat()}"
+        if label and not label_hidden:
+            options += f" --deadline-label {shell_quote(label)}"
     forced = (
         f"确实要改成 {target}（例如手动纠错）时加上 `--force`，"
         f"时间线会注明「{MANUAL_OVERRIDE}」：\n"
-        f"{code_span(f'{command} {target} --force{extra}')}"
+        f"{code_span(f'{command} {target} --force{options}')}"
     )
     fix = (
-        f"改成上面列出的状态之一，例如：\n{code_span(f'{command} {allowed[0]}{extra}')}\n{forced}"
+        f"改成上面列出的状态之一，例如：\n{code_span(f'{command} {allowed[0]}{options}')}\n{forced}"
         if allowed
         else f"这是终态，一般不需要再改。{forced}"
     )
-    if hidden:
+    if note_hidden:
         fix += "\n备注里有反引号或控制字符，没有放进上面的命令：需要时自己加上 --note。"
+    if label_hidden:
+        fix += (
+            "\n截止说明里有反引号或控制字符，没有放进上面的命令：需要时自己加上 --deadline-label。"
+        )
     return InvalidTransitionError(
         err.what.rstrip("。") + "，笔记没有做任何修改。",
         why=err.why,
@@ -1732,14 +1808,17 @@ def set_status(
     source: str = "manual",
     force: bool = False,
     history: StatusHistorySink | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> JobRecord:
     """Move a job to ``new_status`` (state machine checked) and record it in the timeline.
 
-    Writes ``status`` (+ ``applied_date`` = ``day`` when entering Applied and it is empty) and the
-    timeline entry ``状态 Old → New（note）`` — ``状态 Old → New（note；手动改，跳过了状态检查）``
+    Writes ``status`` (+ ``applied_date`` = ``day`` when entering Applied and it is empty, + the
+    ``extra`` frontmatter fields, e.g. ``next_deadline``) and the timeline entry
+    ``状态 Old → New（note）`` — ``状态 Old → New（note；手动改，跳过了状态检查）``
     (:data:`~landed_agent.state_machine.MANUAL_OVERRIDE`) when ``force`` pushed through an
     otherwise illegal transition — in one atomic write, then calls
-    ``history.record_status``. The same status is a no-op: nothing is written or recorded.
+    ``history.record_status``. The same status is a no-op: nothing is written or recorded
+    (``extra`` included: :func:`update_job` writes fields alone).
     ``note`` is passed through :func:`safe_label` for the timeline (one line, no HTML, Dataview,
     Templater or wikilink syntax); the history row keeps the text as given.
 
@@ -1760,12 +1839,12 @@ def set_status(
     try:
         check_transition(current, target, force=force)
     except InvalidTransitionError as err:
-        raise _transition_error(err, job, doc.path, note=note, day=day) from None
+        raise _transition_error(err, job, doc.path, note=note, day=day, extra=extra) from None
     overridden = not can_transition(current, target)
     today = config_today()
     when = day or today
     at = None if when == today else _backdated(when)
-    fields: dict[str, Any] = {"status": target.value}
+    fields: dict[str, Any] = {**(extra or {}), "status": target.value}
     if target is JobStatus.APPLIED and job.applied_date is None:
         fields["applied_date"] = when
     updated = _revalidate(job, fields, doc.path)

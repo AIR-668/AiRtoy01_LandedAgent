@@ -29,6 +29,8 @@ dependencies = [
   "pypdf>=7.4",
   "tenacity>=8.2.3",
   "httpx>=0.29",
+  # Windows has no system time-zone database: zoneinfo needs the tzdata package there
+  "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -85,6 +87,8 @@ ignore = [
 "tests/**" = ["S101", "S105", "S106", "S108", "S603", "S607", "PLR0915", "PLC0415"]
 "scripts/**" = ["S603", "S607", "T201"]
 ".claude/hooks/**" = ["S603", "S607", "UP", "PTH"]
+# Claude Code hooks run on the system python3 (3.9+): no 3.10+ syntax, os.path is fine
+"scripts/hooks/**" = ["S603", "S607", "UP", "PTH"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -111,9 +115,11 @@ ignore_missing_imports = true
 addopts = "-ra --strict-markers"
 testpaths = ["tests"]
 markers = [
-  "browser: needs Playwright Chromium installed (skipped when unavailable)",
-  "e2e: the end-to-end rehearsal of the whole daily workflow (tests/test_e2e.py)",
-  "pdf: needs a working PDF renderer (WeasyPrint or Playwright Chromium)",
+  "browser: starts Playwright Chromium; runs only with LANDED_BROWSER_TESTS=1 (CI)",
+  "local_port: opens or connects to a local TCP port; runs only with LANDED_LOCAL_PORT_TESTS=1 (CI)",
+  "v1x: a v1.x feature (/apply, daily schedule), off in v1.0; runs only with LANDED_V1X_TESTS=1 (CI)",
+  "e2e: the end-to-end rehearsal of the whole daily workflow (tests/test_e2e.py); CI only",
+  "pdf: renders a real PDF (WeasyPrint or Playwright Chromium); runs only with LANDED_BROWSER_TESTS=1 (CI)",
   "slow: slower integration tests",
 ]
 

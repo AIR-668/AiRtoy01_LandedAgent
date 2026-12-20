@@ -22,7 +22,7 @@ you to.
 uv run landed --json gmail status
 ```
 If `ready` is false: tell the user to run `landed setup gmail` **in their own terminal**
-(steps: docs/USER_GUIDE.md「配置凭证」; `next_step` says what is missing) and stop. Never run
+(steps: docs/DEPLOY_GUIDE.md「附录 B 配置凭证」; `next_step` says what is missing) and stop. Never run
 `landed setup gmail` yourself: it opens a browser for Google sign-in, and with `LANDED_HEADLESS=1`
 it refuses (exit 5, `headless_not_allowed`).
 
@@ -50,7 +50,7 @@ uv run landed --json gmail sync $ARGUMENTS
   `new_interviews`, `prep_commands`, `updated_jobs`, `changed_jobs`, `new_pending`, `open_pending`,
   `briefing_path`, `capped_queries`, `warnings`.
 - `blocked` = the e-mail implied a change that was not made (an illegal transition such as a
-  confirmation for a job still "Discovered", or a mail older than the job's latest status change):
+  OA invite for a job still "Discovered", or a mail older than the job's latest status change):
   only a timeline line was written. Mention it; do **not** force the status
   (`vault set-status --force` is for the user's own manual corrections).
 - `capped_queries` > 0: a query hit the 200-message limit, so older mail was not read. Say so and
@@ -58,7 +58,10 @@ uv run landed --json gmail sync $ARGUMENTS
 
 With `--dry-run`, skip steps 3 and 4 and report what **would** change.
 
-## 3. Export
+## 3. Board and Excel
+`gmail sync` already regenerated the Kanban board and `tracker.xlsx` when it updated a job
+(`board_refreshed` / `excel_refreshed`). Only when `excel_refreshed` is false, pass its
+`warnings` entry (with the fix) to the user; after they closed `tracker.xlsx`, run
 ```bash
 uv run landed --json export excel
 ```

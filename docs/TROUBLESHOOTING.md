@@ -2,7 +2,7 @@
 
 > 先按「现象」找到你遇到的情况；如果你手里有错误码（`error.code`），直接查[错误码速查](#错误码速查)。
 > 每条命令的选项见 [COMMANDS.md](COMMANDS.md)。Gmail、OpenAI 和搜索服务在控制台里的设置步骤见
-> [USER_GUIDE 第 5 节「配置凭证」](USER_GUIDE.md)。
+> [DEPLOY_GUIDE「附录 B 配置凭证」](DEPLOY_GUIDE.md#附录-b-配置凭证)。
 
 ## 目录
 
@@ -265,7 +265,7 @@ uv run landed resume audit vault/.landed/tailored/<job_id>.json
 - 点名某家公司、项目或学校的 Summary 句子，只能用这个条目自己的事实（「跨条目引用」）。两家公司的成绩要分开写，或者不点名。
 - 「a decade」「half」也是数字，要和事实一致。
 - 事实里是不带限定词的数字时，`under` / `less than` / `more than` / `at least` / `18,000+` / `18,000-plus` 会被拦下；
-  `over`、`up to`、`~`、`nearly` 只是 `!` 提示，不挡 PDF。完整的表见 [USER_GUIDE §6.3](USER_GUIDE.md#63-挑岗位定制简历tailor-job_id)。
+  `over`、`up to`、`~`、`nearly` 只是 `!` 提示，不挡 PDF。完整的表见 [USER_GUIDE §3.3](USER_GUIDE.md#33-生成申请材料tailor)。
 
 如果缺的是你**真实做过**的事，先把它写进
 `vault/01_Profile_Base/Master_Resume.md`（只有你能改这个文件，Agent 不能），再重跑 `/tailor`。
@@ -421,7 +421,7 @@ uv run landed scout run --dry-run
 
 ## Gmail 同步 `/sync-gmail`
 
-在 Google Cloud 控制台里的每一步见 [USER_GUIDE 第 5 节「配置凭证」](USER_GUIDE.md)。先运行这条（不联网）：
+在 Google Cloud 控制台里的每一步见 [DEPLOY_GUIDE「附录 B 配置凭证」](DEPLOY_GUIDE.md#附录-b-配置凭证)。先运行这条（不联网）：
 
 ```bash
 uv run landed gmail status
@@ -429,7 +429,7 @@ uv run landed gmail status
 
 | 现象 | 错误码 | 处理 |
 | :--- | :--- | :--- |
-| 没有找到 Google OAuth 客户端文件 `credentials.json` | `missing_credential` | 按 USER_GUIDE 第 5 节「配置凭证」下载，放进仓库根目录并改名为 `credentials.json`，或设置 `GMAIL_CREDENTIALS_PATH` |
+| 没有找到 Google OAuth 客户端文件 `credentials.json` | `missing_credential` | 按 DEPLOY_GUIDE「附录 B 配置凭证」下载，放进仓库根目录并改名为 `credentials.json`，或设置 `GMAIL_CREDENTIALS_PATH` |
 | 文件明明在，却提示找不到 | `missing_credential` | macOS 隐藏了扩展名，文件实际叫 `credentials.json.json`。在终端运行 `ls` 查看后改名 |
 | 不是 Desktop app（桌面应用）类型的 OAuth 客户端 | `config_error` | 在 Google Cloud 新建「桌面应用」客户端，下载 JSON 覆盖这个文件 |
 | `credentials.json` 不是合法的 JSON，或缺少 client_id / client_secret | `config_error` | 在 Google Cloud 控制台重新下载 OAuth 客户端 JSON |
@@ -456,8 +456,8 @@ uv run landed gmail status
 **处理**：在晨报里核对这封邮件。确认无误后，按这一项最后的说明运行命令（前面加 `uv run`）：
 
 - 「确认后 `…`」：运行这一条。
-- 「岗位现在是「Discovered」，不能直接改成 Applied（Applied 只能从 Tailored 改过来）」这样的说明，后面跟着先补记
-  Tailored、再改成 Applied 的命令：按顺序运行。给出的命令都能通过状态检查。
+- 「岗位现在是「Discovered」，不能直接改成 OA（OA 只能从 Applied、Screen 或 Ghosted 改过来）」这样的说明，后面
+  跟着先补记 Applied、再改成 OA 的命令：按顺序运行。给出的命令都能通过状态检查。
 - 「状态不用改」或「不能再改成 …（状态检查不允许）」：不用运行任何命令。
 
 命令里还有 `<状态>`、`'<job_id>'`、`<投递那天>` 这样的占位符时，先换成实际的值：原样粘贴时它不会运行。
@@ -789,8 +789,8 @@ uv run landed vault validate
 
 ### 不能把状态改成这个（`invalid_transition`）
 
-**原因**：状态只能按顺序走：Discovered → Tailored → Applied → OA / Screen → Onsite → Offer；
-任何进行中的状态都可以改成 Rejected 或 Ghosted。笔记没有被修改。错误的标题是「无法修改「公司 · 岗位」的状态」，
+**原因**：状态只能按顺序走：Discovered → Tailored → Applied → OA / Screen → Onsite → Offer（用自己的简历投递时
+可以直接 Discovered → Applied）；任何进行中的状态都可以改成 Rejected 或 Ghosted。笔记没有被修改。错误的标题是「无法修改「公司 · 岗位」的状态」，
 `fix` 列出现在可以改成的状态。
 
 **处理**：如果这些步骤确实发生过，按顺序逐个设置，每一步都会写进时间线：
@@ -881,7 +881,7 @@ uv run landed config show
 uv run landed llm budget
 ```
 
-另外建议在 OpenAI 控制台给项目设置用量上限，步骤见 [USER_GUIDE 第 5 节「配置凭证」](USER_GUIDE.md)。
+另外建议在 OpenAI 控制台给项目设置用量上限，步骤见 [DEPLOY_GUIDE「附录 B 配置凭证」](DEPLOY_GUIDE.md#附录-b-配置凭证)。
 
 ### OpenAI 暂不可用（`llm_unavailable`）
 

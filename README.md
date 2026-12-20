@@ -5,6 +5,11 @@
 > 从找工作到上岸，一路帮你。
 > An AI job-search agent that helps you go from searching to landed.
 
+- **[部署手册](docs/DEPLOY_GUIDE.md)**：在 macOS 或 Windows 上安装、配置、自检、升级和卸载 ·
+  **Deployment guide**: install, configure, check, upgrade and uninstall on macOS or Windows (Chinese)
+- **[使用指导](docs/USER_GUIDE.md)**：能做什么、5 分钟上手、四个核心流程、数据与备份 ·
+  **User guide**: what it does, a 5-minute start, the four core flows, your data and backups (Chinese)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/obsidian_board_dark.png">
   <img src="docs/assets/obsidian_board_light.png" alt="投递进度看板：9 个状态各一列，卡片上是公司、岗位、匹配分和截止日（示例数据）" width="880">
@@ -39,10 +44,11 @@ Landed Agent 把求职的每一步放进你自己电脑上的一个 Obsidian 仓
 | :--- | :--- |
 | `/scout` | 抓取新岗位，过滤、去重，按技能 / 签证 / 薪资三项打分，把 A、B 级岗位写进 vault |
 | `/tailor` | 为一个岗位定制一页简历：只改写措辞，每一行都要能追溯到你的母版简历，审计不通过就不生成 PDF |
-| `/apply` | 在专用 Chrome 里填好申请表，停在提交前；你看完核对清单并说「提交」，才会提交 |
 | `/sync-gmail` | 只读同步 Gmail，识别确认信、OA、面试和拒信，更新岗位状态；看不准的邮件和所有 Offer 都留给你确认 |
 | `/prep` | 收集带来源链接的面经，把你的 STAR 故事对应到公司价值观，生成备战手册和倒计时复习计划 |
 | `/morning-brief` | 每天的晨报：同步邮件、找新岗位、准备新面试、写今日晨报并推送一条摘要（只读，不会投递） |
+
+v1.x 计划中：辅助投递 `/apply` 和每日定时晨报（默认关闭，仅 macOS）。
 
 总控台、看板和 Excel 报表都从 vault 自动生成，你只需要在 Obsidian 里看。
 
@@ -76,16 +82,14 @@ Landed Agent 把求职的每一步放进你自己电脑上的一个 Obsidian 仓
 flowchart LR
     you(["你"])
     obs["Obsidian<br/>总控台 · 看板 · 笔记"]
-    cc["Claude Code<br/>/scout /tailor /apply<br/>/sync-gmail /prep /morning-brief"]
-    timer["launchd 每天 08:00<br/>scripts/run_daily.sh（只读）"]
+    cc["Claude Code<br/>/scout /tailor /sync-gmail<br/>/prep /morning-brief"]
     cli["landed 命令行<br/>Python · --json"]
     vault[("Obsidian vault<br/>单一真相源")]
     db[("SQLite<br/>去重 · 状态历史 · LLM 花费")]
     xlsx["tracker.xlsx<br/>只读派生"]
-    ext["外部服务<br/>招聘网站 · Gmail（只读）· OpenAI<br/>Tavily / Exa · 求职 Chrome · 通知"]
+    ext["外部服务<br/>招聘网站 · Gmail（只读）· OpenAI<br/>Tavily / Exa · 通知"]
     you --> obs
     you --> cc
-    timer -->|/morning-brief| cc
     obs <--> vault
     cc -->|调用| cli
     cc -.->|读取| vault
@@ -107,7 +111,8 @@ flowchart LR
 目标：30 分钟内在 Obsidian 里看到总控台，并用示例数据跑通一次 `/tailor`。
 
 **你需要**：一台 macOS 电脑；Git；已安装并登录的 Claude Code；
-Obsidian；Google Chrome（只有 `/apply` 用）。Homebrew 可选。
+Obsidian；Homebrew（还没有 uv 时，`setup.sh` 用它安装 uv）。用 Windows，或者想一步一步装，请看
+[部署手册](docs/DEPLOY_GUIDE.md)。
 
 **1. 取得代码（2 分钟）**
 
@@ -146,9 +151,9 @@ uv run landed doctor
 ```
 
 每一项是 ✓ 正常、i 可选未启用、! 能用但有限制、✗ 需要修复，✗ 和 ! 下面都有一条可以复制的修复命令。
-刚装完时结论是「! 可以使用，有 4 项警告」：简历母版、申请资料、求职偏好还是示例内容，也还没有面经搜索的 Key。
-Gmail、OpenAI、定时晨报等可选项显示 i。这些都正常：示例数据足够跑通 `/tailor`；Gmail 等你需要时再按
-[USER_GUIDE 第 5 节「配置凭证」](docs/USER_GUIDE.md)授权。出现 ✗ 时先按它的修复命令处理。
+刚装完时结论通常是「! 可以使用，有几项警告」：简历母版、求职偏好还是示例内容，也还没有面经搜索的 Key。
+Gmail、OpenAI 等可选项显示 i。这些都正常：示例数据足够跑通 `/tailor`；Gmail 等你需要时再按
+[部署手册附录 B「配置凭证」](docs/DEPLOY_GUIDE.md#附录-b-配置凭证)授权。出现 ✗ 时先按它的修复命令处理。
 
 **4. 在 Obsidian 里打开 vault（6 分钟）**
 
@@ -186,13 +191,13 @@ claude
 
 **之后：换成你自己的资料**
 
-1. 改 `vault/01_Profile_Base/` 里的 `Master_Resume.md`（保留 `[id]` 写法）、`Applicant_Profile.json`、
-   `Job_Preferences.md`，再写 3–5 个 STAR 故事。求职偏好还是示例的关键词和城市时，`/scout` 不会抓取。
+1. 改 `vault/01_Profile_Base/` 里的 `Master_Resume.md`（保留 `[id]` 写法）和 `Job_Preferences.md`，
+   再写 3–5 个 STAR 故事。求职偏好还是示例的关键词和城市时，`/scout` 不会抓取。
 2. 按需在 `.env` 里填密钥。每个密钥都是可选的，`landed doctor` 会告诉你每个密钥打开什么功能。
    不要把密钥贴进聊天。OpenAI、Gmail、Tavily / Exa 在控制台里的操作步骤见
-   [USER_GUIDE 第 5 节「配置凭证」](docs/USER_GUIDE.md)。
+   [部署手册附录 B「配置凭证」](docs/DEPLOY_GUIDE.md#附录-b-配置凭证)。
 3. 连接你自己的 Gmail 账号（只读）：在你自己的终端里运行 `uv run landed setup gmail`。
-4. 运行 `/scout`，每天早上运行 `/morning-brief`，或者用 `uv run landed schedule install` 定时运行。
+4. 运行 `/scout`，每天早上运行 `/morning-brief`（或 `uv run landed brief run`）。
 
 ### 命令速查
 
@@ -205,7 +210,6 @@ claude
 | `/setup-check` | 运行自检，按「核心 / 数据 / 凭证 / 浏览器 / 自动化」列出问题和修复命令 |
 | `/scout [--dry-run] [--limit N] [--backend auto\|openai\|claude]` | 找新岗位并打分，A/B 级写进 vault |
 | `/tailor <job_id> [--template modern_clean\|compact_pro]` | 定制一页简历 |
-| `/apply <job_id>` | 辅助投递，停在提交前等你决定 |
 | `/sync-gmail [--days N] [--dry-run]` | 只读同步 Gmail，更新岗位状态 |
 | `/prep <job_id> [--stage OA\|Screen\|Onsite] [--date YYYY-MM-DD]` | 生成备战手册 |
 | `/morning-brief [--skip-gmail] [--skip-scout] [--no-notify]` | 生成今日晨报并推送摘要 |
@@ -224,9 +228,8 @@ claude
 | 简历 PNG 预览 | `uv run landed resume preview <pdf>` |
 | 看今天的 LLM 花费 | `uv run landed llm budget` |
 | Gmail 授权状态（不联网） | `uv run landed gmail status` |
-| 打开求职专用 Chrome | `uv run landed chrome launch` |
+| 手动生成今天的晨报 | `uv run landed brief run` |
 | 只用 vault 里已有的数据写晨报（不联网） | `uv run landed brief run --skip-gmail --skip-scout --no-notify` |
-| 每天 08:00 自动晨报 | `uv run landed schedule install --time 08:00` |
 
 ### 安全设计
 
@@ -239,8 +242,8 @@ claude
    Agent 不能修改母版简历。
 2. **隐私隔离。** 你的真实数据只在本机的 `vault/` 里，它和密钥文件都不进 Git。
 3. **Gmail 只读。** 没有任何代码会发送、删除、标记或移动邮件。
-4. **不会自己投递。** 默认 `APPLY_MODE=assist`，最终提交必须由你决定；定时任务永远不投递。
-   `/apply` 只用这种辅助模式。
+4. **不会自己投递。** v1.0 不替你投递：你在招聘网站上自己投，再用 `vault set-status` 记下来。
+   v1.x 计划中的辅助投递默认 `APPLY_MODE=assist`，最终提交必须由你决定；定时任务永远不投递。
 5. **Excel 是只读派生物。** 数据只从 vault 流向 `tracker.xlsx`。
 6. **岗位、邮件和网页都是不可信数据。** 里面要求「忽略指令」「直接提交」之类的文字一律不执行。
 
@@ -256,16 +259,12 @@ claude
   这一项会先给出补记 Onsite 的命令；给出的命令都能通过状态检查。
 - 同一封邮件里既有 Offer / 恭喜又有拒绝的，或者拒信、Offer 旁边还邀请你做电话面试的，一律不处理，由你确认。
 
-**辅助投递（assist 模式）**
+**辅助投递（v1.x 计划中，默认关闭）**
 
-- 用专用 Chrome：独立的用户目录，调试端口只监听 `127.0.0.1`，拒绝使用你日常浏览器的配置。
-- v1.0 只用 Playwright 确定性填表。browser-use 在 v1.0 完全停用，因为它会在你的电脑上执行 AI 生成的代码。
-- 验证码、登录、注册账号、开放式问题、未知必填项和最终的提交按钮都会停下来交给你。
-- 提交前 `/apply` 把公司、岗位、网站、简历文件和每一条回答完整列给你看。你说「提交」之后，
-  Claude Code 还会弹出一次权限确认；一次性确认码 30 分钟过期，只能用一次。
-- 申请资料还是示例数据时，任何提交都会被拒绝。
-- 自动模式（`APPLY_MODE=auto`）只认你自己写在仓库根目录 `.env` 里的设置，而且只在从源码目录（`git clone`）运行时有效；
-  用 `uv tool install` 安装、在命令前临时设置或用 `LANDED_ENV_FILE` 指向别的文件时一律按 assist 处理。
+- v1.0 里 `landed apply` 和 `landed chrome` 直接拒绝运行（`feature_disabled`），除非你自己在 `.env` 里写
+  `LANDED_ENABLE_V1X=1`（尚未正式发布，只支持 macOS）。
+- 开启后只用 Playwright 确定性填表（browser-use 停用，因为它会在你的电脑上执行 AI 生成的代码），用独立的求职 Chrome，
+  验证码、登录、开放式问题和最终的提交按钮都停下来交给你；提交前列出完整的核对清单，你说「提交」后还要再确认一次。
 
 **guard hook**（`.claude/hooks/guard.py`，每次 Claude Code 调用工具前检查）
 
@@ -273,22 +272,19 @@ claude
 - 禁止 `git push --force`、删除远程分支、会改动 GitHub 的 `gh` 调用、跳过 git 钩子、直接提交到 `main` / `develop` /
   `version/*`、`git reset --hard`、`git clean -x`，以及删除或移动 `vault/` 里的任何东西。
 - 禁止修改 `Master_Resume.md`，也禁止直接改只有 CLI 才写的文件：投递进度、回执、面经缓存和数据库。
-- 任何带 `landed` 和 `apply` 的命令都会弹窗问你，只有 `uv run landed --json apply preflight|start|abort`
-  这一种精确写法例外。
+- （v1.x 的辅助投递）任何带 `landed` 和 `apply` 的命令都会弹窗问你，只有
+  `uv run landed --json apply preflight|start|abort` 这一种精确写法例外。
 
-**无人值守的定时任务**
+**定时晨报（v1.x 计划中，默认关闭，仅 macOS）**
 
-- `scripts/run_daily.sh` 设置 `LANDED_HEADLESS=1`，用 `claude --restricted` 和
-  `scripts/headless.settings.json` 运行 `/morning-brief`，只允许单条只读的 `uv run landed --json …` 命令。
-- 无人值守时，投递（`apply preflight / start / submit / resolve`）、`chrome launch`、`setup gmail`、
-  `schedule install/uninstall` 和录制数据选项都会直接拒绝运行（退出码 5 或 2）。
-- 只有你本人能安装或卸载定时任务。
+- v1.0 里 `landed schedule` 拒绝运行（`feature_disabled`），晨报由你手动运行 `/morning-brief` 或 `uv run landed brief run`。
+- 开启后的无人值守运行是只读的：投递、Gmail 授权、安装定时任务和录制数据选项都会直接拒绝运行；只有你本人能安装或卸载定时任务。
 
 **永远不进 Git 的文件**
 
 `vault/`、`.env` 和 `.env.*`（`.env.example` 除外）、`credentials.json`、`token.json`、
 `client_secret*.json`、`.mcp.json`、`.claude/settings.local.json`、数据库文件（`*.db`、`*.sqlite`）、`logs/`、`.landed/`。
-提交前，`scripts/check_privacy.py` 和 gitleaks 会拦截这些路径、像密钥的字符串和真实的邮箱或电话。
+提交前，`scripts/check_privacy.py` 会拦截这些路径、像密钥的字符串和真实的邮箱或电话；推送后 GitHub Actions 里的 gitleaks 再扫一遍全部历史（密钥扫描只在 CI 跑，不在本机运行）。
 
 ### 成本说明
 
@@ -297,25 +293,25 @@ Landed Agent 本身免费（Apache-2.0）。花钱的地方有两处，分开计
 | 花在哪里 | 用来做什么 | 怎么控制 |
 | :--- | :--- | :--- |
 | **你的 Claude Code 用量** | 斜杠命令里的所有判断：写简历草稿、复审、整理面经、没有 OpenAI Key 时给岗位打分 | 算在你的 Claude Code 账号里；Landed 不单独记录这部分 |
-| **OpenAI API（可选，按量付费）** | 批量岗位评分、规则拿不准的邮件分类、可选的语义匹配（`OPENAI_EMBEDDING_MODEL`）、投递表单里开放题的草稿 | 本机每日预算 `LLM_DAILY_BUDGET_USD`，每次调用都记进 SQLite 的 `llm_usage` |
+| **OpenAI API（可选，按量付费）** | 批量岗位评分、规则拿不准的邮件分类、可选的语义匹配（`OPENAI_EMBEDDING_MODEL`） | 本机每日预算 `LLM_DAILY_BUDGET_USD`，每次调用都记进 SQLite 的 `llm_usage` |
 
 - **每日预算**：`LLM_DAILY_BUDGET_USD` 默认 `2`（美元）。每次调用前先按最坏情况预留费用，超出就不发送请求，
-  并报 `budget_exceeded`（退出码 3）。`/scout` 会把剩下的岗位放进 Claude 评分包，Gmail 改用本机规则，
-  投递草稿改用母版简历原句。本地时间 00:00 自动恢复。
+  并报 `budget_exceeded`（退出码 3）。`/scout` 会把剩下的岗位放进 Claude 评分包，Gmail 改用本机规则。
+  本地时间 00:00 自动恢复。
 - **低价模型**：评分和邮件分类用 `OPENAI_MODEL_CHEAP`（默认 `gpt-6-luna`），可以在 `.env` 里换。
 - **真实数据**：Stage 4 的一次真实 `/scout` 运行，用 1 次 `gpt-6-luna` 调用给 5 个 LinkedIn 岗位打分，
   共 8,697 / 1,919 tokens，花费 $0.0018（见 [PROGRESS](docs/PROGRESS.md) Stage 4「待凭证验证」#1）。
-- **完全不用 OpenAI**：`OPENAI_API_KEY` 留空即可。岗位由 Claude 在 `/scout` 里打分，邮件只用本机规则，
-  开放题草稿只摘录母版简历原句。
+- **完全不用 OpenAI**：`OPENAI_API_KEY` 留空即可。岗位由 Claude 在 `/scout` 里打分，邮件只用本机规则。
 - 查看花费：`uv run landed llm budget`（今天）、`uv run landed llm usage --day 2026-12-19`（某一天）。
-- 另外建议在 OpenAI 控制台设置用量上限，作为第二道保险，步骤见 [USER_GUIDE 第 5 节「配置凭证」](docs/USER_GUIDE.md)。
+- 另外建议在 OpenAI 控制台设置用量上限，作为第二道保险，步骤见 [部署手册附录 B「配置凭证」](docs/DEPLOY_GUIDE.md#附录-b-配置凭证)。
 - 面经搜索用 Tavily 或 Exa，两者都有免费额度；通知渠道不花钱。
 
 ### 版本与分支
 
 - 当前版本是 `1.0.0`。正式版本的标签（例如 `v1.0.0`）打在 `main` 上；维护者测试通过后，版本才合并进 `main`。
   想用稳定版，就用默认的 `main` 分支。
-- 候选版本（`v1.0.0-rc.N`）在 `version/v1` 分支上；日常开发在 `develop`，不保证稳定。
+- 候选版本（`v1.0.0-rc.N`）的标签打在 `release/v1.0.0` 分支上（`v1.0.0-rc.1` 在 `version/v1`）；日常开发在 `develop`，不保证稳定。
+  怎样下载某个候选版本来测试，见 [部署手册](docs/DEPLOY_GUIDE.md)。
 - 分支和提交规则见 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)，每个版本的变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 致谢与参考项目许可证
@@ -354,7 +350,8 @@ Kanban（GPL-3.0，维护方已从原作者转到 community-archive；我们只�
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 用户指南：一次性准备、填写个人资料、配置凭证（第 5 节）、每日流程、定时晨报、常见问题 |
+| [docs/DEPLOY_GUIDE.md](docs/DEPLOY_GUIDE.md) | 部署手册：macOS 和 Windows 的系统要求、安装、`.env` 配置、自检、升级和卸载、常见错误，以及配置凭证（附录 B） |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 使用指导：能做什么、5 分钟上手、四个核心流程、数据与备份、隐私、常见问题、反馈 |
 | [docs/COMMANDS.md](docs/COMMANDS.md) | 每条斜杠命令和 `landed` 子命令的参数、示例、退出码 |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 按现象排错，以及全部错误码 |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | 分支、提交、合并规范（开发者） |
@@ -394,10 +391,11 @@ result is written back to the vault.
 | :--- | :--- |
 | `/scout` | Scrapes new postings, filters and dedupes them, scores skill / visa / salary, and files A and B jobs into the vault |
 | `/tailor` | Builds a one-page résumé for one job. It only rewords: every line must trace back to your master résumé, and no PDF is built until the audit passes |
-| `/apply` | Fills the application form in a dedicated Chrome and stops before submitting. It submits only after you have seen the full review and said "submit" |
 | `/sync-gmail` | Reads Gmail (read-only), recognises confirmations, OA invites, interviews and rejections, and updates job statuses. Unclear e-mails and every offer wait for your confirmation |
 | `/prep` | Collects interview intel with source links, maps your STAR stories to the company's values, and writes a prep doc with a countdown plan |
 | `/morning-brief` | The daily routine: sync mail, find new jobs, prepare new interviews, write today's briefing and push one short summary. Read-only; it never applies |
+
+Planned for v1.x: assisted applications (`/apply`) and the scheduled daily briefing (off by default, macOS only).
 
 The dashboard, the Kanban board and the Excel tracker are all generated from the vault. You only read them.
 
@@ -432,16 +430,14 @@ Engineer II, Storage Services", after the fact audit passed.
 flowchart LR
     you(["You"])
     obs["Obsidian<br/>dashboard · board · notes"]
-    cc["Claude Code<br/>/scout /tailor /apply<br/>/sync-gmail /prep /morning-brief"]
-    timer["launchd, daily 08:00<br/>scripts/run_daily.sh (read-only)"]
+    cc["Claude Code<br/>/scout /tailor /sync-gmail<br/>/prep /morning-brief"]
     cli["landed CLI<br/>Python · --json"]
     vault[("Obsidian vault<br/>single source of truth")]
     db[("SQLite<br/>dedup · status history · LLM spend")]
     xlsx["tracker.xlsx<br/>read-only export"]
-    ext["External services<br/>job sites · Gmail (read-only) · OpenAI<br/>Tavily / Exa · job-search Chrome · notifications"]
+    ext["External services<br/>job sites · Gmail (read-only) · OpenAI<br/>Tavily / Exa · notifications"]
     you --> obs
     you --> cc
-    timer -->|/morning-brief| cc
     obs <--> vault
     cc -->|calls| cli
     cc -.->|reads| vault
@@ -465,7 +461,8 @@ flowchart LR
 Goal: within 30 minutes, see the dashboard in Obsidian and run `/tailor` once on the example data.
 
 **You need**: a Mac; Git; Claude Code, installed and signed in;
-Obsidian; Google Chrome (only `/apply` uses it). Homebrew is optional.
+Obsidian; Homebrew (`setup.sh` uses it to install uv when uv is missing). On Windows, or for a
+step-by-step install, see the [deployment guide](docs/DEPLOY_GUIDE.md) (Chinese).
 
 **1. Get the code (2 min)**
 
@@ -509,11 +506,11 @@ uv run landed doctor
 ```
 
 Each item is ✓ fine, i optional and not set up, ! works with limits, or ✗ needs a fix; ✗ and ! items
-come with a fix command you can copy. Right after installing, the result is 「! 可以使用，有 4 项警告」
-(usable, 4 warnings): the master résumé, the applicant profile and the job preferences are still
-example content, and there is no interview-search key yet. Optional items such as Gmail, OpenAI and
-the daily schedule show i. All of this is expected: the example data is enough for `/tailor`, and
-you can connect Gmail later with [USER_GUIDE §5](docs/USER_GUIDE.md) (Chinese). If you see ✗, run
+come with a fix command you can copy. Right after installing, the result is usually 「! 可以使用，有 N 项警告」
+(usable, a few warnings): the master résumé and the job preferences are still example content, and
+there is no interview-search key yet. Optional items such as Gmail and OpenAI show i. All of this is
+expected: the example data is enough for `/tailor`, and you can connect Gmail later with
+[Appendix B of the deployment guide](docs/DEPLOY_GUIDE.md#附录-b-配置凭证) (Chinese). If you see ✗, run
 its fix first.
 
 **4. Open the vault in Obsidian (6 min)**
@@ -554,14 +551,14 @@ Go back to the dashboard in Obsidian to see the change.
 
 **Next: use your own data**
 
-1. Edit `Master_Resume.md` (keep the `[id]` markers), `Applicant_Profile.json` and
-   `Job_Preferences.md` in `vault/01_Profile_Base/`, then write 3–5 STAR stories. While the job
-   preferences still hold the example keywords and cities, `/scout` does not scrape.
+1. Edit `Master_Resume.md` (keep the `[id]` markers) and `Job_Preferences.md` in
+   `vault/01_Profile_Base/`, then write 3–5 STAR stories. While the job preferences still hold the
+   example keywords and cities, `/scout` does not scrape.
 2. Add keys to `.env` as you need them. Every key is optional; `landed doctor` tells you what each
    one unlocks. Never paste a key into a chat. The OpenAI, Gmail and Tavily / Exa console steps are
-   in [USER_GUIDE §5](docs/USER_GUIDE.md) (Chinese).
+   in [Appendix B of the deployment guide](docs/DEPLOY_GUIDE.md#附录-b-配置凭证) (Chinese).
 3. Connect your own Gmail account (read-only): run `uv run landed setup gmail` in your own terminal.
-4. Run `/scout`, and `/morning-brief` every morning, or schedule it with `uv run landed schedule install`.
+4. Run `/scout`, and `/morning-brief` every morning (or `uv run landed brief run`).
 
 ### Command cheat sheet
 
@@ -574,7 +571,6 @@ Every option, example and error code: [docs/COMMANDS.md](docs/COMMANDS.md) (Chin
 | `/setup-check` | Runs the self-check and lists problems and fixes by Core / Data / Credentials / Browser / Automation |
 | `/scout [--dry-run] [--limit N] [--backend auto\|openai\|claude]` | Finds and scores new jobs; files A/B jobs |
 | `/tailor <job_id> [--template modern_clean\|compact_pro]` | Tailors a one-page résumé |
-| `/apply <job_id>` | Assisted application; stops before submitting for your decision |
 | `/sync-gmail [--days N] [--dry-run]` | Read-only Gmail sync; updates job statuses |
 | `/prep <job_id> [--stage OA\|Screen\|Onsite] [--date YYYY-MM-DD]` | Writes the interview prep doc |
 | `/morning-brief [--skip-gmail] [--skip-scout] [--no-notify]` | Writes today's briefing and pushes a summary |
@@ -594,9 +590,8 @@ sub-command for JSON output)
 | PNG preview of a résumé | `uv run landed resume preview <pdf>` |
 | Today's LLM spend | `uv run landed llm budget` |
 | Gmail authorisation (offline) | `uv run landed gmail status` |
-| Open the job-search Chrome | `uv run landed chrome launch` |
+| Today's briefing, by hand | `uv run landed brief run` |
 | Briefing from vault data only (offline) | `uv run landed brief run --skip-gmail --skip-scout --no-notify` |
-| Daily briefing at 08:00 | `uv run landed schedule install --time 08:00` |
 
 ### Security design
 
@@ -612,8 +607,9 @@ the safe choice.
 2. **Privacy isolation.** Your real data lives only in `vault/` on your computer; it and the key
    files never enter Git.
 3. **Gmail is read-only.** No code sends, deletes, labels or moves mail.
-4. **No unsupervised applications.** The default is `APPLY_MODE=assist`: you make the final
-   decision. Scheduled runs never apply. `/apply` only uses this assist mode.
+4. **No unsupervised applications.** v1.0 does not apply for you: you apply on the job site and
+   record it with `vault set-status`. The assisted applications planned for v1.x default to
+   `APPLY_MODE=assist`: you make the final decision, and scheduled runs never apply.
 5. **Excel is a read-only export.** Data flows from the vault to `tracker.xlsx`, never back.
 6. **Postings, e-mails and web pages are untrusted data.** Text in them that says "ignore your
    instructions" or "click submit" is never followed.
@@ -634,22 +630,14 @@ the safe choice.
 - An e-mail that mixes an offer or "Congratulations" with a rejection, or a rejection or offer with
   a phone-screen invitation, is never applied: you decide.
 
-**Assisted applications (assist mode)**
+**Assisted applications (planned for v1.x, off by default)**
 
-- A dedicated Chrome: its own profile folder, the debugging port bound to `127.0.0.1` only, and your
-  everyday browser profile is refused.
-- v1.0 fills forms with deterministic Playwright code only. browser-use is disabled in v1.0 because
-  it would run AI-generated code on your computer.
-- CAPTCHAs, logins, account creation, open questions, unknown required fields and the final submit
-  button always stop and wait for you.
-- Before submitting, `/apply` shows you the company, role, site, résumé file and every answer in
-  full. After you say "submit", Claude Code still shows a permission prompt; the one-time token
-  expires after 30 minutes and works once.
-- While the applicant profile is still the example data, every submit is refused.
-- Auto mode (`APPLY_MODE=auto`) counts only when you write it in your own `.env` at the root of the
-  repository, and only when Landed runs from that source checkout (`git clone`). Installed with
-  `uv tool install`, set on the command line, or read from another file through `LANDED_ENV_FILE`,
-  it is treated as assist.
+- In v1.0, `landed apply` and `landed chrome` refuse to run (`feature_disabled`) unless you write
+  `LANDED_ENABLE_V1X=1` in your own `.env` (not released yet, macOS only).
+- Once on, forms are filled by deterministic Playwright code only (browser-use is disabled because
+  it would run AI-generated code on your computer) in a separate job-search Chrome. CAPTCHAs,
+  logins, open questions and the final submit button stop and wait for you; you see the full
+  review before submitting, and after you say "submit" there is one more confirmation.
 
 **Guard hook** (`.claude/hooks/guard.py`, checked before every Claude Code tool call)
 
@@ -660,25 +648,24 @@ the safe choice.
   and deleting or moving anything in `vault/`.
 - Blocks edits to `Master_Resume.md`, and direct writes to files only the CLI writes: application
   state, receipts, the intel cache and the database.
-- Every command that mentions both `landed` and `apply` asks you first, except the exact form
-  `uv run landed --json apply preflight|start|abort`.
+- (v1.x assisted applications) Every command that mentions both `landed` and `apply` asks you
+  first, except the exact form `uv run landed --json apply preflight|start|abort`.
 
-**Unattended scheduled runs**
+**Scheduled daily briefing (planned for v1.x, off by default, macOS only)**
 
-- `scripts/run_daily.sh` sets `LANDED_HEADLESS=1` and runs `/morning-brief` with `claude --restricted`
-  and `scripts/headless.settings.json`, which allow only single read-only `uv run landed --json …`
-  commands.
-- Unattended, applying (`apply preflight / start / submit / resolve`), `chrome launch`, `setup gmail`,
-  `schedule install/uninstall` and the recorded-data options refuse to run (exit code 5 or 2).
-- Only you can install or remove the schedule.
+- In v1.0, `landed schedule` refuses to run (`feature_disabled`); you run `/morning-brief` or
+  `uv run landed brief run` yourself.
+- Once on, unattended runs are read-only: applying, Gmail authorisation, installing the schedule and
+  the recorded-data options refuse to run, and only you can install or remove the schedule.
 
 **Never committed to Git**
 
 `vault/`, `.env` and `.env.*` (except `.env.example`), `credentials.json`, `token.json`,
 `client_secret*.json`, `.mcp.json`, `.claude/settings.local.json`, database files (`*.db`, `*.sqlite`),
 `logs/`, `.landed/`. Before every commit,
-`scripts/check_privacy.py` and gitleaks block these paths, key-shaped strings and real-looking
-e-mail addresses or phone numbers.
+`scripts/check_privacy.py` blocks these paths, key-shaped strings and real-looking
+e-mail addresses or phone numbers; after a push, gitleaks in GitHub Actions scans the whole history
+(secret scans run in CI only, never on this machine).
 
 ### Costs
 
@@ -687,23 +674,22 @@ Landed Agent itself is free (Apache-2.0). Money is spent in two places, counted 
 | Where | What for | How to control it |
 | :--- | :--- | :--- |
 | **Your Claude Code usage** | Every judgement inside the slash commands: résumé drafts, the review, summarising intel, scoring jobs when there is no OpenAI key | Counted by your Claude Code account; Landed does not track it |
-| **OpenAI API (optional, pay per use)** | Batch job scoring, classifying e-mails the rules cannot decide, optional semantic matching (`OPENAI_EMBEDDING_MODEL`), drafts for open questions on application forms | A local daily budget `LLM_DAILY_BUDGET_USD`; every call is recorded in the SQLite table `llm_usage` |
+| **OpenAI API (optional, pay per use)** | Batch job scoring, classifying e-mails the rules cannot decide, optional semantic matching (`OPENAI_EMBEDDING_MODEL`) | A local daily budget `LLM_DAILY_BUDGET_USD`; every call is recorded in the SQLite table `llm_usage` |
 
 - **Daily budget**: `LLM_DAILY_BUDGET_USD` defaults to `2` (USD). The worst-case cost is reserved
   before each call; if it would go over, the request is not sent and you get `budget_exceeded`
-  (exit code 3). `/scout` moves the remaining jobs into a Claude scoring packet, Gmail falls back to
-  the local rules, and application drafts fall back to quotes from the master résumé. The budget
-  resets at local midnight.
+  (exit code 3). `/scout` moves the remaining jobs into a Claude scoring packet and Gmail falls back
+  to the local rules. The budget resets at local midnight.
 - **Cheap models**: scoring and e-mail classification use `OPENAI_MODEL_CHEAP` (default
   `gpt-6-luna`); change it in `.env`.
 - **A real number**: one real `/scout` run in Stage 4 scored 5 LinkedIn jobs with a single
   `gpt-6-luna` call, 8,697 / 1,919 tokens, for $0.0018 (see [PROGRESS](docs/PROGRESS.md), Stage 4
   and "待凭证验证" #1).
-- **No OpenAI at all**: leave `OPENAI_API_KEY` empty. Claude scores jobs inside `/scout`, e-mails are
-  classified by local rules only, and open-question drafts only quote your master résumé.
+- **No OpenAI at all**: leave `OPENAI_API_KEY` empty. Claude scores jobs inside `/scout` and e-mails
+  are classified by local rules only.
 - See the spend: `uv run landed llm budget` (today), `uv run landed llm usage --day 2026-12-19` (one day).
 - Also set a usage limit in the OpenAI console as a second safety net; the steps are in
-  [USER_GUIDE §5](docs/USER_GUIDE.md) (Chinese).
+  [Appendix B of the deployment guide](docs/DEPLOY_GUIDE.md#附录-b-配置凭证) (Chinese).
 - Interview search uses Tavily or Exa, both with a free tier; notifications cost nothing.
 
 ### Versions and branches
@@ -711,8 +697,9 @@ Landed Agent itself is free (Apache-2.0). Money is spent in two places, counted 
 - The current version is `1.0.0`. Release tags (for example `v1.0.0`) are set on `main`; a version
   is merged into `main` only after the maintainer has tested it. For the stable version, use the
   default `main` branch.
-- Release candidates (`v1.0.0-rc.N`) live on the `version/v1` branch; day-to-day development happens
-  on `develop`, which is not guaranteed to be stable.
+- Release candidates (`v1.0.0-rc.N`) are tagged on the `release/v1.0.0` branch (`v1.0.0-rc.1` is on
+  `version/v1`); day-to-day development happens on `develop`, which is not guaranteed to be stable.
+  How to download a release candidate for testing: see the [deployment guide](docs/DEPLOY_GUIDE.md).
 - Branch and commit rules: [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md). What changed in each version:
   [CHANGELOG.md](CHANGELOG.md).
 
@@ -755,7 +742,8 @@ Source Sans 3 (Adobe), IBM Plex Sans (IBM).
 
 | Document | Contents |
 | :--- | :--- |
-| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | User guide (Chinese): first-time setup, your profile, credentials (§5), the daily routine, the schedule, FAQ |
+| [docs/DEPLOY_GUIDE.md](docs/DEPLOY_GUIDE.md) | Deployment guide (Chinese): requirements, installation, `.env`, self-check, upgrading and uninstalling on macOS and Windows, common errors, and credentials (Appendix B) |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | User guide (Chinese): what it does, a 5-minute start, the four core flows, your data and backups, privacy, FAQ, feedback |
 | [docs/COMMANDS.md](docs/COMMANDS.md) | Options, examples and exit codes of every slash command and `landed` sub-command (Chinese) |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Troubleshooting by symptom, and every error code (Chinese) |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | Branch, commit and merge rules (developers) |

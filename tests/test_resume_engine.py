@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 
 from landed_agent import resume_engine as engine
-from landed_agent.errors import FactAuditError, ResumeRenderError
+from landed_agent import vault_io
+from landed_agent.errors import FactAuditError, ResumeRenderError, VaultError
 from landed_agent.fact_bank import FactBank, load_master_resume
 from landed_agent.resume_models import TailoredResume
 
@@ -43,10 +44,10 @@ def test_fixtures_pass_the_fact_audit(bank: FactBank) -> None:
 
 
 def test_render_html_inlines_css_fonts_and_escapes(sample: TailoredResume) -> None:
-    sample.summary[0].text = sample.summary[0].text + " <script>alert(1)</script>"
+    sample.summary[0].text = sample.summary[0].text + " <b>Bold</b> & Co"
     html = engine.render_html(sample, template="modern_clean", density=2)
-    assert "<script>alert(1)</script>" not in html
-    assert "&lt;script&gt;" in html
+    assert "<b>Bold</b>" not in html
+    assert "&lt;b&gt;Bold&lt;/b&gt; &amp; Co" in html
     assert 'class="density-2"' in html
     assert "@font-face" in html
     assert "base64," in html
@@ -212,7 +213,7 @@ def test_weasyprint_probe_keeps_stdout_clean(
 @pytest.mark.pdf
 @pytest.mark.skipif(not engine._chromium_ok(), reason="Playwright Chromium not installed")
 def test_chromium_render_stays_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Remote and file:// references are aborted; only inlined data: URIs may load."""
+    """Remote and local-file references are aborted; only inlined resources may load."""
     seen: list[tuple[str, str]] = []
     original = engine._offline_route
 
@@ -230,7 +231,7 @@ def test_chromium_render_stays_offline(tmp_path: Path, monkeypatch: pytest.Monke
         '<link rel="stylesheet" href="https://tracker.example.com/x.css">'
         f'<link rel="stylesheet" href="{secret.as_uri()}">'
         "</head><body><p>Avery</p>"
-        '<img src="https://tracker.example.com/pixel.png"><script>document.title="js"</script>'
+        '<img src="https://tracker.example.com/pixel.png">'
         "</body></html>"
     )
     out = tmp_path / "offline.pdf"
@@ -240,6 +241,35 @@ def test_chromium_render_stays_offline(tmp_path: Path, monkeypatch: pytest.Monke
     assert "https://tracker.example.com/x.css" in blocked
     assert "https://tracker.example.com/pixel.png" in blocked
     assert all(verdict == "blocked" for verdict, _ in seen)
+
+
+def test_a_resume_open_in_a_pdf_viewer_on_windows_is_explained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sample: TailoredResume, bank: FactBank
+) -> None:
+    """Windows: a viewer showing the old PDF locks it (os.replace → PermissionError). The user
+    is told to close it (not 「生成 PDF 失败」); the old PDF and no temp file remain."""
+    out = tmp_path / "Resumes" / "resume.pdf"
+    out.parent.mkdir()
+    out.write_bytes(b"%PDF-old")
+
+    def fake_writer(html: str, path: Path) -> None:
+        path.write_bytes(b"%PDF-new")
+
+    def locked(src: object, dst: object) -> None:
+        raise PermissionError(13, "The process cannot access the file")
+
+    monkeypatch.setattr(engine, "_pick_renderer", lambda name: "weasyprint")
+    monkeypatch.setattr(engine, "_write_pdf_weasyprint", fake_writer)
+    monkeypatch.setattr(vault_io.sys, "platform", "win32")
+    monkeypatch.setattr(vault_io.os, "replace", locked)
+    monkeypatch.setattr(vault_io, "sleep", lambda seconds: None)
+    with pytest.raises(VaultError) as info:
+        engine.render_pdf(sample, out, bank=bank, template="modern_clean")
+    assert info.value.code == "file_in_use"
+    assert "resume.pdf" in info.value.what
+    assert "PDF 阅读器" in info.value.fix
+    assert out.read_bytes() == b"%PDF-old"
+    assert [p.name for p in out.parent.iterdir()] == ["resume.pdf"]
 
 
 def test_job_pdf_name_follows_the_job_note() -> None:

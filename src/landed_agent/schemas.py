@@ -39,6 +39,7 @@ __all__ = [
     "single_line",
     "to_wikilink",
     "wikilink_target",
+    "windows_safe_name",
 ]
 
 
@@ -109,6 +110,9 @@ _COMPANY_REMOVE = re.compile(r'[:*?"<>#^\[\]`%]')
 _COMPANY_INVISIBLE = re.compile("[\u061c\u200b\u200e\u200f\u2060\ufeff]")
 COMPANY_NAME_MAX_BYTES = 120
 """UTF-8 budget of a company name: ``03_Companies/<name>.md`` stays far below the 255-byte limit."""
+# Windows device names: a file called ``CON.md`` or ``nul.ai.md`` cannot be created there (the
+# name opens the device), whatever the case and whatever follows the first dot.
+_WINDOWS_RESERVED = re.compile(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", re.IGNORECASE)
 
 
 def single_line(value: str) -> str:
@@ -124,21 +128,36 @@ def _trim_utf8(text: str, limit: int) -> str:
     return text.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
 
 
+def windows_safe_name(name: str) -> str:
+    """``name`` with ``_`` after a Windows reserved device name, otherwise unchanged.
+
+    ``CON`` → ``CON_``, ``nul.ai`` → ``nul_.ai``, ``Aux Labs`` / ``Console`` stay as they are.
+    Applied on every platform, so a vault made on a Mac still opens and syncs on Windows.
+    Idempotent: the result is never reserved itself.
+    """
+    stem, dot, rest = name.partition(".")
+    base = stem.rstrip(" ")  # Windows ignores spaces before the extension too ("CON .md")
+    if not _WINDOWS_RESERVED.fullmatch(base):
+        return name
+    return f"{base}_{stem[len(base) :]}{dot}{rest}"
+
+
 def clean_company_name(value: str) -> str:
     """The one company name used for both the ``[[wikilink]]`` and ``03_Companies/<name>.md``.
 
     ``/``, backslash and ``|`` become spaces; characters that are illegal in file names or break a
     wikilink (``:*?"<>#^[]``) and the inline-code / comment marks (backtick, ``%``) are removed;
-    ``.`` / ``..`` path segments and leading ``._`` are dropped; the result is capped at
-    :data:`COMPANY_NAME_MAX_BYTES`. ``"a/b"`` → ``"a b"``, ``"../../tmp/evil"`` → ``"tmp evil"``,
-    ``"Evil`= this.file.name` %%x"`` → ``"Evil= this.file.name x"``. Returns ``""`` when nothing
+    ``.`` / ``..`` path segments and leading ``._`` are dropped; a Windows device name gets a
+    ``_`` (:func:`windows_safe_name`: ``"CON"`` → ``"CON_"``); the result is capped at
+    :data:`COMPANY_NAME_MAX_BYTES`. ``"a/b"`` → ``"a b"``, ``"./Acme/Labs"`` → ``"Acme Labs"``,
+    ``"Acme`= this.file.name` %%x"`` → ``"Acme= this.file.name x"``. Returns ``""`` when nothing
     usable is left.
     """
     text = unicodedata.normalize("NFC", single_line(value))
     text = _COMPANY_REMOVE.sub("", _COMPANY_SEPARATORS.sub(" ", text))
     text = _COMPANY_INVISIBLE.sub("", text)
     text = " ".join(word for word in text.split() if word.strip("."))
-    text = text.lstrip("._ ").rstrip(". ")
+    text = windows_safe_name(text.lstrip("._ ").rstrip(". "))  # the `_` sits before the cap
     return _trim_utf8(text, COMPANY_NAME_MAX_BYTES).rstrip(". ")
 
 

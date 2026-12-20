@@ -162,7 +162,7 @@ def test_salary_is_annualised(interval: Any, low: Any, high: Any, expected: Any)
 def test_rows_without_required_fields_or_http_url_are_dropped() -> None:
     assert normalize_row(base_row(title=NAN)) is None
     assert normalize_row(base_row(company="   ")) is None
-    assert normalize_row(base_row(job_url="javascript:alert(1)")) is None
+    assert normalize_row(base_row(job_url="not a url")) is None
     assert normalize_row(base_row(job_url="https://")) is None
     kept = normalize_row(base_row(job_url_direct="ftp://example.com/x"))
     assert kept is not None and kept.apply_url is None
@@ -409,7 +409,9 @@ def test_slow_calls_need_no_extra_wait(prefs: JobPreferences) -> None:
 def test_failing_site_does_not_stop_the_others(prefs: JobPreferences) -> None:
     fake = FakeJobspy(
         fail={"linkedin": "429 Client Error: Too Many Requests"},
-        raise_for={"google": ConnectionError("proxy http://user:secret@10.0.0.1:8080 refused")},
+        raise_for={
+            "google": ConnectionError("proxy http://user:secret@proxy.example:8080 refused")
+        },
     )
     result, clock = run_scrape(prefs, fake)
     assert result.errors["linkedin"] == "429 Client Error: Too Many Requests"

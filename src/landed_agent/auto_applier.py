@@ -37,7 +37,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
-import fcntl
 import functools
 import hashlib
 import hmac
@@ -125,6 +124,14 @@ from landed_agent.submit_guard import (
     headless_error,
     is_headless,
 )
+
+# Windows has no fcntl (no flock either). `landed` imports this module at start-up (cli →
+# cli_apply → here), so a failed import must not take the whole CLI down: job_lock refuses
+# instead (:func:`_lock_unsupported_error`); assisted applying is a macOS-only v1.x feature.
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - only on Windows
+    fcntl = None  # type: ignore[assignment]
 
 __all__ = [
     "AGENT_CLI",
@@ -1388,6 +1395,20 @@ def _busy_error(job_id: str) -> ApplyBusyError:
     )
 
 
+def _lock_unsupported_error(job_id: str) -> LandedError:
+    """No ``fcntl.flock`` (Windows): refuse before anything is created or opened."""
+    return LandedError(
+        "辅助投递只支持 macOS，这台电脑上什么都没有做",
+        why="`landed apply` 是 v1.x 功能，靠 macOS 的文件锁（flock）保证同一个岗位不会被重复投递；"
+        "Windows 没有这种文件锁。",
+        fix="在招聘网站上自己投递，再按 docs/USER_GUIDE.md「追踪申请状态」把这个岗位记为已投递；"
+        "或者在 Mac 上使用辅助投递。",
+        code="apply_unsupported_platform",
+        title="这台电脑不支持辅助投递",
+        details={"job_id": job_id, "platform": sys.platform},
+    )
+
+
 @contextlib.contextmanager
 def job_lock(vault: VaultPaths, job_id: str) -> Iterator[None]:
     """Hold ``vault/.landed/apply/<job_id>/.lock`` exclusively for the duration of the block.
@@ -1400,7 +1421,11 @@ def job_lock(vault: VaultPaths, job_id: str) -> Iterator[None]:
         ApplyBusyError: another command holds the lock.
         VaultError: ``apply_dir_unsafe`` (a linked folder) or ``apply_lock_failed`` (the lock
             file is a symlink, not a regular file, or cannot be opened).
+        LandedError: ``apply_unsupported_platform`` — no ``flock`` / ``os.fchmod`` here
+            (Windows); nothing was created.
     """
+    if fcntl is None or not hasattr(os, "fchmod"):  # Windows: checked before any folder is made
+        raise _lock_unsupported_error(job_id)
     path = _private_dir(apply_dir(vault, job_id)) / LOCK_FILE
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     shown = _vault_shown(path, vault)

@@ -184,10 +184,10 @@ _LINK_UNSAFE = re.compile(r"[\[\]|`<>#^]")
 _EXITS = frozenset({JobStatus.REJECTED, JobStatus.GHOSTED})
 #: The day of a status the user records first, on the way to the e-mail's status: a placeholder
 #: the user replaces (the real day is not in the e-mail), never a made-up date. These are the
-#: only steps :func:`_route` takes (Applied → Onsite needs no OA or Screen).
+#: only steps :func:`_route` takes (Discovered → Applied needs no Tailored, Applied → Onsite no
+#: OA or Screen).
 _STEP_DAY: MappingProxyType[JobStatus, str] = MappingProxyType(
     {
-        JobStatus.TAILORED: "<定制简历那天>",
         JobStatus.APPLIED: "<投递那天>",
         JobStatus.ONSITE: "<面试那天>",
     }
@@ -560,7 +560,8 @@ def _route(current: JobStatus, target: JobStatus) -> list[JobStatus] | None:
     """The statuses to record before ``target`` (``[]``: straight there; None: no legal way).
 
     The shortest way through the state machine, never through Rejected / Ghosted: Screen →
-    Offer needs Onsite first, Discovered → Applied needs Tailored; Onsite → OA has none.
+    Offer needs Onsite first, Discovered → OA needs Applied (a confirmation for a Discovered job
+    goes straight to Applied); Onsite → OA has none.
     """
     if can_transition(current, target):
         return []

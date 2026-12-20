@@ -27,6 +27,7 @@ from landed_agent.schemas import (
     single_line,
     to_wikilink,
     wikilink_target,
+    windows_safe_name,
 )
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "vault_template"
@@ -364,12 +365,11 @@ def test_single_line(raw: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("../../../tmp/evil", "tmp evil"),
+        ("./Acme/Labs", "Acme Labs"),
         ("a/b", "a b"),
         ("Foo|Bar", "Foo Bar"),
-        ("C:\\Windows\\evil", "C Windows evil"),
+        ("Acme: Labs\\West", "Acme Labs West"),
         ('A*B?C"D<E>F#G^H[I]J', "ABCDEFGHIJ"),
-        ("..", ""),
         (" . ", ""),
         (".hidden", "hidden"),
         ("_Company_Template", "Company_Template"),
@@ -401,14 +401,54 @@ def test_clean_company_name_caps_bytes_without_splitting_characters() -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
+        # Windows device names, any case, also before an extension
+        ("CON", "CON_"),
+        ("prn", "prn_"),
+        ("Aux", "Aux_"),
+        ("NUL", "NUL_"),
+        ("com1", "com1_"),
+        ("LPT9", "LPT9_"),
+        ("nul.ai", "nul_.ai"),
+        ("CON.tar.gz", "CON_.tar.gz"),
+        ("CON .md", "CON_ .md"),
+        # ordinary names stay as they are
+        ("Console", "Console"),
+        ("Aux Labs", "Aux Labs"),
+        ("COM10", "COM10"),
+        ("COM0", "COM0"),
+        ("Contoso.CON", "Contoso.CON"),
+        ("CON_", "CON_"),
+        ("", ""),
+    ],
+)
+def test_windows_safe_name(raw: str, expected: str) -> None:
+    assert windows_safe_name(raw) == expected
+    assert windows_safe_name(expected) == expected  # idempotent
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("CON", "CON_"), ("  nul  ", "nul_"), ("Aux.io", "Aux_.io"), ("PRN?", "PRN_")],
+)
+def test_company_names_are_never_windows_device_names(raw: str, expected: str) -> None:
+    """On every platform, so a vault made on a Mac still opens and syncs on Windows."""
+    assert clean_company_name(raw) == expected
+    assert clean_company_name(expected) == expected
+    assert company_link(raw) == f"[[{expected}]]"
+    assert company_link(f"[[{raw.strip()}|Alias]]") == f"[[{expected}|Alias]]"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
         ("Contoso", "[[Contoso]]"),
         ("a/b", "[[a b]]"),
         ("Foo|Bar", "[[Foo Bar]]"),
         ("[[Tailspin Payments|Tailspin]]", "[[Tailspin Payments|Tailspin]]"),
         ("[[03_Companies/Tailspin Payments.md#概览]]", "[[Tailspin Payments]]"),
-        ("[[../../evil]]", "[[evil]]"),
+        ("[[Archive/2026/Contoso]]", "[[Contoso]]"),
         ("[[]]", ""),
-        ("..", ""),
+        (".", ""),
     ],
 )
 def test_company_link(raw: str, expected: str) -> None:
@@ -431,7 +471,7 @@ def test_job_note_collapses_untrusted_one_line_fields() -> None:
     assert job.next_deadline_label == "OA 截止"
     assert job.tags == ["a b"]
     with pytest.raises(ValidationError):
-        JobNote(job_id="x-20261219", company="..", role="SWE")
+        JobNote(job_id="x-20261219", company=".", role="SWE")
     with pytest.raises(ValidationError):
         JobNote(job_id="x-20261219", company="Contoso", role="\n\x0b ")
 

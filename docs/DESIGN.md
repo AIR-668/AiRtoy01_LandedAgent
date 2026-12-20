@@ -219,6 +219,7 @@ SORT match_score DESC, applied_date DESC
 * **Gmail 最小权限原则**：Google Cloud OAuth 仅申请 `https://www.googleapis.com/auth/gmail.readonly`，彻底杜绝 Agent 误删邮件或错发回复的风险。
 * **浏览器物理隔离**：`scripts/launch_chrome.sh` 强制使用独立目录（`~/.landed-agent-chrome-profile`），只登录求职账号（LinkedIn/Workday/Greenhouse），与存有网银和主密码的日常浏览器彻底隔离。
 * **Git 防泄露双保险**：除了完善的 `.gitignore`，在 `scripts/setup.sh` 中自动安装轻量级 Git `pre-commit` Hook——若检测到任何暂存文件包含 `vault/`、真实手机号/邮箱正则或 API Key 特征，直接阻断 `git commit`。
+* **开发期安全红线**（开发环境可能受终端安全监控（EDR））：开发与测试过程中禁止任何攻击载荷测试、探测或渗透式自测；不访问 Chrome 调试端口、本机/内网/元数据服务和系统敏感文件；URL 校验等安全逻辑只用 `example.com` 一类无害示例写单测；gitleaks、pip-audit 等扫描只在 GitHub Actions CI 中运行。确需安全测试，先征得用户同意。详见仓库根目录 `CLAUDE.md`。
 * **Headless 定时无人值守策略**：定时任务（`scripts/run_daily.sh` 调用 `claude -p "/morning-brief"`）**仅运行只读与分析任务**（扫 Gmail、抓新岗位、打分、给新面试生成面经手册、推送晨报），**绝不在定时后台自动点提交投递**。
 
 ### 六、 分阶段落地路线图

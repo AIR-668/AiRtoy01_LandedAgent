@@ -5,7 +5,9 @@ Registered in ``cli.py`` with ``app.add_typer(cli_resume.app, name="resume")``.
 Iron rule 1 lives in :func:`resume_engine.render_pdf`: the fact audit runs first and no PDF is
 written unless it passes. ``build --job`` then wires the result into the vault: the PDF goes to
 ``99_Attachments/Resumes/``, the job note gets ``resume_pdf`` and an ATS block in 匹配度诊断, a
-Discovered job moves to Tailored, and the Excel tracker is re-exported.
+Discovered job moves to Tailored, and the Kanban board and the Excel tracker are regenerated
+(:func:`landed_agent.views.refresh_views`). ``facts`` and ``build`` warn while
+``Master_Resume.md`` is still the example (:func:`landed_agent.doctor.example_resume_warning`).
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from rich.cells import cell_len
 from rich.padding import Padding
 from rich.text import Text
 
-from landed_agent import resume_engine, ui, vault_io
+from landed_agent import doctor, resume_engine, ui, vault_io, views
 from landed_agent.ats import AtsReport, ats_report, extract_keywords
 from landed_agent.config import VaultPaths, get_settings
 from landed_agent.dedup_store import DedupStore
@@ -198,6 +200,12 @@ def _next_step(command: str, after: str = "") -> None:
     ui.print_next_step(Text.assemble((ui.escape_controls(command), "ld.cmd"), after))
 
 
+def _example_warning(vault: VaultPaths) -> tuple[str, str] | None:
+    """``(what, fix)`` while ``Master_Resume.md`` is still the example (``landed doctor``'s
+    rule, :func:`landed_agent.doctor.example_resume_warning`): a warning, never an error."""
+    return doctor.example_resume_warning(vault.master_resume)
+
+
 def _load_bank(vault: VaultPaths) -> FactBank:
     if not vault.master_resume.is_file():
         raise VaultError(
@@ -344,10 +352,15 @@ def facts_command(
         Path | None, typer.Option("--out", help="把事实库写成 JSON。Write the fact bank.")
     ] = None,
 ) -> None:
-    """Parse ``Master_Resume.md`` into the fact bank used by /tailor and the fact audit."""
+    """Parse ``Master_Resume.md`` into the fact bank used by /tailor and the fact audit.
+
+    While the file is still the example (``landed doctor``'s rule) the first ``warnings``
+    entry says to replace it with the user's own facts; the bank is still listed.
+    """
     flags = ui.app_context(ctx)
     vault = get_settings().paths
     bank = _load_bank(vault)
+    example = _example_warning(vault)
     if out is not None:
         save_fact_bank(bank, _check_output(out, ".json", vault, facts=True))
     by_kind: dict[str, int] = {}
@@ -359,7 +372,8 @@ def facts_command(
         "entries": len(bank.entries),
         "facts": len(bank.facts),
         "by_kind": by_kind,
-        "warnings": bank.warnings,
+        "example_resume": example is not None,
+        "warnings": ([f"{example[0]}。{example[1]}"] if example else []) + bank.warnings,
         "out": str(out) if out else None,
         "bank": bank.model_dump(mode="json") if flags.json and out is None else None,
     }
@@ -376,6 +390,8 @@ def facts_command(
         for fid, fact in bank.facts.items():
             table.add_row(Text(fid), Text(fact.kind), Text(fact.text))
         ui.get_console().print(Padding(table, (0, 0, 0, 2)))
+        if example is not None:
+            ui.print_warning(example[0], fix=example[1])
         for warning in bank.warnings:
             ui.print_warning(warning)
 
@@ -429,10 +445,11 @@ def _store_tailored(tailored: TailoredResume, vault: VaultPaths) -> Path:
 
 def _attach_to_job(
     record: JobRecord, pdf: Path, report: AtsReport, vault: VaultPaths
-) -> tuple[JobRecord, list[str]]:
-    """Write resume_pdf + ATS block, move Discovered → Tailored, re-export Excel."""
+) -> tuple[JobRecord, views.ViewsRefresh]:
+    """Write resume_pdf + ATS block, move Discovered → Tailored, then refresh the board and
+    ``tracker.xlsx`` (:func:`landed_agent.views.refresh_views`: a failure is only a warning —
+    the PDF and the note are already written)."""
     settings = get_settings()
-    warnings: list[str] = []
     link = "[[" + pdf.resolve().relative_to(vault.root.resolve()).as_posix() + "]]"
     record = vault_io.update_job(vault, str(record.path), resume_pdf=link)
     _write_ats(record, report)
@@ -446,18 +463,7 @@ def _attach_to_job(
                 source="resume",
                 history=store,
             )
-    try:
-        from landed_agent.excel_exporter import export_tracker  # noqa: PLC0415 - optional step
-
-        export_tracker(vault)
-    except LandedError as err:
-        warnings.append(f"Excel 没有更新：{err.what}")
-    except OSError as err:  # e.g. tracker.xlsx open in Excel; PDF and note are already written
-        warnings.append(
-            f"Excel 没有更新（{type(err).__name__}）："
-            "关闭 tracker.xlsx 后运行 `landed export excel`"
-        )
-    return record, warnings
+    return record, views.refresh_views(vault)
 
 
 def _inside_vault(path: Path, vault: VaultPaths) -> bool:
@@ -642,11 +648,16 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         ),
     ] = False,
 ) -> None:
-    """Audit → render → page/text-layer check; with ``--job`` also update the vault."""
+    """Audit → render → page/text-layer check; with ``--job`` also update the vault.
+
+    While ``Master_Resume.md`` is still the example, ``warnings`` (and the human output) say
+    to replace it first: the PDF is the fictional candidate's.
+    """
     flags = ui.app_context(ctx)
     settings = get_settings()
     vault = settings.paths
     bank = _load_bank(vault)
+    example = _example_warning(vault)
     tailored = load_tailored(tailored_path)
     record = vault_io.find_job(vault, job) if job else None
     if record is not None and record.job.job_id != tailored.job_id:
@@ -682,8 +693,12 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     notes: list[tuple[str, str | None]] = [
         (w, None) for w in warnings if result.check.fits or w != _overflow_warning(result, fit=fit)
     ]
+    if example is not None:
+        warnings.insert(0, f"{example[0]}。{example[1]}")
+        notes.insert(0, example)
 
     ats: AtsReport | None = None
+    refresh = views.NOT_REFRESHED
     if record is not None:
         stored = _store_tailored(final, vault)
         logger.debug("Tailored résumé stored at %s", stored)
@@ -692,9 +707,9 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
             _master_text(bank),
             resume_engine.extract_text(result.pdf_path),
         )
-        record, more = _attach_to_job(record, result.pdf_path, ats, vault)
-        warnings += more
-        notes += [(w, None) for w in more]
+        record, refresh = _attach_to_job(record, result.pdf_path, ats, vault)
+        warnings += refresh.warnings(vault)  # the board backup is printed after the notes
+        notes += [(problem.what, problem.fix) for problem in refresh.problems]
         drop = ats.drop_warning()
         if drop:
             warnings.append(f"{drop}：{_COVERAGE_FIX}")
@@ -713,6 +728,8 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         "job_id": record.job.job_id if record else None,
         "status": record.job.status.value if record else None,
         "ats": ats.model_dump() if ats else None,
+        "example_resume": example is not None,
+        **refresh.json_fields(vault),
         "warnings": warnings,
     }
 
@@ -725,6 +742,7 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
             actions=actions,
             job=(record, ats) if record is not None and ats is not None else None,
             notes=notes,
+            board_backup=refresh.board_backup_path,
         )
 
     ui.emit(data, json_mode=flags.json, human=human)
@@ -739,9 +757,11 @@ def _print_build(
     actions: list[str],
     job: tuple[JobRecord, AtsReport] | None,
     notes: list[tuple[str, str | None]],
+    board_backup: Path | None = None,
 ) -> None:
     """Human output of ``resume build``: the result line (``!`` when over one page), the fit
-    actions, the ATS table and job status, then the warnings and the next step."""
+    actions, the ATS table and job status, then the warnings (the board backup last) and the
+    next step."""
     console = ui.get_console()
     where = _rel(result.pdf_path, vault)
     details = f"模板 {result.template} · {result.renderer} · 事实审计通过（{checked} 条）"
@@ -760,6 +780,7 @@ def _print_build(
         console.print(Padding(Text.assemble(("岗位  ", "ld.muted"), status), (0, 0, 0, 2)))
     for message, fix in notes:
         ui.print_warning(message, fix=fix)
+    views.print_board_backup(board_backup, vault)
     _next_step(f"landed resume preview {vault_io.cli_path(result.pdf_path)}", " 生成预览图")
 
 

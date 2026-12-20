@@ -18,6 +18,8 @@ client_secret*.json
 *.sqlite*
 # Claude Code local overrides
 .claude/settings.local.json
+# One-off helper scripts (see CLAUDE.md, SOC-safe habits); never committed
+.claude/scratch/
 
 # ── Python ──────────────────────────────────────────────────────────────────
 .venv/

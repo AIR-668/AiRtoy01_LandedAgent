@@ -13,6 +13,7 @@ import contextlib
 import math
 import os
 import re
+import sys
 import tomllib
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
@@ -41,11 +42,13 @@ __all__ = [
     "SystemZone",
     "VaultPaths",
     "config_app",
+    "default_notify_channels",
     "detect_system_timezone",
     "get_settings",
     "masked_settings",
     "package_root",
     "parts_within",
+    "platform_notify_channels",
     "project_root",
     "reset_settings_cache",
     "system_timezone",
@@ -215,6 +218,17 @@ _SECRET_FIELDS = (
     "discord_webhook_url",
     "telegram_bot_token",
 )
+
+
+def platform_notify_channels(platform_name: str) -> list[str]:
+    """Default channels on ``platform_name``: macOS notifications on a Mac, none elsewhere
+    (Windows and Linux have no macOS notification centre)."""
+    return ["macos"] if platform_name == "darwin" else []
+
+
+def default_notify_channels() -> list[str]:
+    """The channels used when ``NOTIFY_CHANNELS`` is not set at all, on this computer."""
+    return platform_notify_channels(sys.platform)
 
 
 _CHANNELS_ENV = "NOTIFY_CHANNELS"
@@ -419,6 +433,8 @@ class Settings(BaseSettings):
     # Interview intel
     tavily_api_key: SecretStr | None = None
     exa_api_key: SecretStr | None = None
+    # v1.x features (assisted applications, the daily schedule): off in v1.0, see features.py
+    landed_enable_v1x: bool = False
     # Applying
     apply_mode: Literal["assist", "auto"] = "assist"
     apply_engine: Literal["playwright", "browser-use"] = "playwright"
@@ -428,7 +444,10 @@ class Settings(BaseSettings):
     resume_renderer: Literal["auto", "weasyprint", "chromium"] = "auto"
     resume_template: str = "modern_clean"
     # Notifications
-    notify_channels: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["macos"])
+    notify_channels: Annotated[list[str], NoDecode] = Field(
+        # looked up at call time (not bound here), so the test suite can pin the default
+        default_factory=lambda: default_notify_channels()  # noqa: PLW0108
+    )
     slack_webhook_url: SecretStr | None = None
     feishu_webhook_url: SecretStr | None = None
     discord_webhook_url: SecretStr | None = None

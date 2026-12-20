@@ -201,6 +201,8 @@ def test_the_typer_hook_still_exists() -> None:
         (("vault", "list"), ["Offer/Rejected/Ghosted（不分大小写）"]),
         (("vault", "new-job"), ["--tierA|B|C|Skip", "--score<0–100>", "--date<YYYY-MM-DD>"]),
         (("vault", "set-status"), ["landedvaultset-status[OPTIONS]<job_id><状态>"]),
+        (("vault", "set-status"), ["--deadline<YYYY-MM-DD>", "--deadline-label<文本>"]),
+        (("vault", "new-job"), ["--salary<文本>薪资范围"]),
         (("vault", "show"), ["<job_id>job_id、文件名或路径。JobIDorpath."]),
         (("schedule", "install"), ["--time-t<HH:MM>"]),
         (("notify", "test"), ["--channel-c<渠道>", "可选：macos/slack/feishu/discord/telegram"]),
@@ -229,6 +231,8 @@ def test_placeholders_follow_one_style(command: tuple[str, ...], shown: list[str
 NARROW = [
     (("vault", "new-job"), "--date<YYYY-MM-DD>发现日，默认今天。Datefound."),
     (("vault", "set-status"), "--date<YYYY-MM-DD>时间线日期，默认今天。Timelinedate."),
+    (("vault", "set-status"), "要和--deadline一起用。Deadlinelabel."),
+    (("vault", "new-job"), "薪资范围，例如$150k-$190k。Salaryrange."),
     (("export", "excel"), "输出路径，默认vault的99_Attachments/Exports/。Output."),
     (("intel", "search"), "结果JSON，必须在vault的.landed/intel/search/里。Resultsfile."),
     (("intel", "fetch"), "--refresh忽略缓存，重新抓取。Ignorethecache."),
@@ -478,6 +482,10 @@ def test_param_hint_names_the_option() -> None:
         "option": "--day",
         "placeholder": "<YYYY-MM-DD>",
     }
+
+
+@pytest.mark.v1x
+def test_param_hint_names_a_flag_pair() -> None:
     _, resolve = run_json("apply", "resolve", "some-job")
     assert resolve["error"]["what"] == "`--submitted` / `--not-submitted` 用得不对。"
 

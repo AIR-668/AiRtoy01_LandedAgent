@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import shlex
 import shutil
@@ -175,7 +176,6 @@ def test_fresh_example_setup_lists_every_group_in_order(vault: Path) -> None:
         "extras",
         "vault",
         "master_resume",
-        "applicant_profile",
         "job_preferences",
         "env",
         "openai",
@@ -185,12 +185,16 @@ def test_fresh_example_setup_lists_every_group_in_order(vault: Path) -> None:
         "notify.macos",
         "chromium",
         "weasyprint",
-        "chrome_cdp",
         "schedule",
         "claude",
         "mcp",
     ):
         assert key in keys
+    # v1.x features (/apply, the daily schedule) are off: no applicant profile, no Chrome port
+    assert "applicant_profile" not in keys
+    assert "chrome_cdp" not in keys
+    schedule = next(check for check in result if check.key == "schedule")
+    assert (schedule.level, schedule.fix) == ("info", "uv run landed brief run")
     assert len(keys) == len(set(keys))
     for check in result:
         if check.level != "success":
@@ -198,8 +202,19 @@ def test_fresh_example_setup_lists_every_group_in_order(vault: Path) -> None:
             assert_copyable(check.fix)
 
 
+@pytest.mark.v1x
+def test_v1x_features_add_their_checks(vault: Path) -> None:
+    result = run_checks(get_settings(), probes=probes(), today=TODAY, root=project_root())
+    keys = [check.key for check in result]
+    for key in ("applicant_profile", "chrome_cdp", "schedule"):
+        assert key in keys
+    schedule = next(check for check in result if check.key == "schedule")
+    assert schedule.fix != "uv run landed brief run"
+
+
 def test_profile_files_that_are_still_the_example_are_warnings(vault: Path) -> None:
-    checks = checks_for(get_settings())
+    # the applicant profile row only shows with the v1.x features on (/apply reads it)
+    checks = checks_for(get_settings(landed_enable_v1x=True))
     for key in ("master_resume", "applicant_profile", "job_preferences"):
         assert checks[key].level == "warning", key
         assert "示例" in checks[key].detail
@@ -222,7 +237,7 @@ def test_profile_files_that_are_still_the_example_are_warnings(vault: Path) -> N
     assert "Obsidian" not in (checks["applicant_profile"].hint or "")
     assert "Obsidian" in (checks["master_resume"].hint or "")
     fill_profile(vault)
-    filled = checks_for(get_settings())
+    filled = checks_for(get_settings(landed_enable_v1x=True))
     assert all(filled[key].level == "success" for key in ("master_resume", "job_preferences"))
     assert filled["applicant_profile"].level == "success"
 
@@ -287,7 +302,7 @@ def test_example_email_left_in_a_profile_is_a_warning(vault: Path) -> None:
     fill_profile(vault)
     path = vault / "01_Profile_Base" / "Applicant_Profile.json"
     path.write_text('{"email": "robin@example.com"}', encoding="utf-8")
-    check = checks_for(get_settings())["applicant_profile"]
+    check = checks_for(get_settings(landed_enable_v1x=True))["applicant_profile"]
     assert (check.level, check.detail) == (
         "warning",
         "Applicant_Profile.json 仍含示例邮箱 @example.com",
@@ -298,7 +313,7 @@ def test_missing_or_broken_profile_files_are_errors(vault: Path) -> None:
     profile = vault / "01_Profile_Base"
     (profile / "Master_Resume.md").unlink()
     (profile / "Applicant_Profile.json").write_text("{broken", encoding="utf-8")
-    checks = checks_for(get_settings())
+    checks = checks_for(get_settings(landed_enable_v1x=True))
     resume = checks["master_resume"]
     assert resume.level == "error"
     assert resume.fix == doctor.SETUP  # the repository vault: setup.sh copies the examples
@@ -331,6 +346,7 @@ def test_paths_in_fixes_are_quoted_and_never_show_the_user_name(
     assert str(tmp_path) not in resume.fix
 
 
+@pytest.mark.v1x
 def test_schedule_log_path_is_quoted(vault: Path, landed_home: Path) -> None:
     log = landed_home / "logs" / "daily it's" / "2026-12-19.log"
     state = schedule_state(
@@ -397,16 +413,35 @@ def test_core_failures_have_install_commands(vault: Path) -> None:
         which=lambda _name: None,
         has_module=lambda name: name not in {"httpx", "jobspy"},
         python_version=(3, 10, 4),
+        platform_name="darwin",
     )
     assert checks["python"].level == "error"
-    assert checks["uv"].fix == "curl -LsSf https://astral.sh/uv/install.sh | sh"
+    assert checks["uv"].fix == "brew install uv"
     assert checks["packages"].level == "error"
     assert "httpx" in checks["packages"].detail
     assert checks["packages"].fix == "uv sync --all-extras"
     assert checks["extras"].level == "warning"
     assert "scout" in checks["extras"].detail
     assert checks["claude"].level == "warning"
-    assert checks["claude"].fix == "curl -fsSL https://claude.ai/install.sh | bash"
+    assert checks["claude"].fix == "brew install --cask claude-code"
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_install_fixes_use_a_package_manager_never_a_piped_script(
+    vault: Path, platform: str
+) -> None:
+    """CLAUDE.md, SOC-safe habits: no `curl … | sh` / `iex` in any suggested command."""
+    checks = checks_for(
+        get_settings(), which=lambda _name: None, home_uv=lambda: None, platform_name=platform
+    )
+    assert checks["uv"].fix == doctor.install_command("uv", platform)
+    assert checks["claude"].fix == doctor.install_command("claude", platform)
+    for check in checks.values():
+        fix = check.fix or ""
+        assert "| sh" not in fix and "| bash" not in fix and "iex" not in fix, check.key
+    if platform == "win32":
+        assert checks["uv"].fix == "winget install --id astral-sh.uv -e"
+        assert checks["weasyprint"].fix in {None, "uv run playwright install chromium"}
 
 
 @pytest.mark.parametrize(
@@ -449,8 +484,13 @@ def test_uv_missing_from_a_fake_home_is_still_installed(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "empty_home"))
-    checks = checks_for(get_settings(), which=lambda _name: None, home_uv=Probes().home_uv)
-    assert checks["uv"].fix == "curl -LsSf https://astral.sh/uv/install.sh | sh"
+    checks = checks_for(
+        get_settings(),
+        which=lambda _name: None,
+        home_uv=Probes().home_uv,
+        platform_name="darwin",
+    )
+    assert checks["uv"].fix == "brew install uv"
 
 
 # ── time zone ───────────────────────────────────────────────────────────────────────────────
@@ -618,6 +658,7 @@ def test_system_zone_probe_reads_tz(
     assert doctor.Probes().system_zone() == ("Europe/Paris", "TZ", True, None)
 
 
+@pytest.mark.v1x
 def test_programs_the_scheduled_run_cannot_find_are_warnings(vault: Path) -> None:
     checks = checks_for(get_settings(), daily_which=lambda name: None if name == "claude" else "/x")
     claude = checks["claude"]
@@ -936,6 +977,24 @@ def test_fresh_install_without_gmail_is_healthy(vault: Path, landed_home: Path) 
 # ── browser ─────────────────────────────────────────────────────────────────────────────────
 
 
+def test_browser_checks_in_v1_0_never_probe_the_chrome_port(vault: Path) -> None:
+    ports: list[int] = []
+
+    def listening(port: int) -> bool:
+        ports.append(port)
+        return True
+
+    checks = checks_for(get_settings(), cdp_listening=listening, renderers=lambda: [])
+    assert ports == []  # /apply is v1.x: no debugging-port check
+    assert "chrome_cdp" not in checks
+    assert checks["chromium"].fix == "uv run playwright install chromium"
+    assert checks["chromium"].detail == "Playwright Chromium 未安装（简历 PDF 备用渲染器）"
+    assert checks["weasyprint"].level == "warning"  # no renderer at all
+    fallback = checks_for(get_settings(), renderers=lambda: ["chromium"])
+    assert fallback["weasyprint"].level == "info"
+
+
+@pytest.mark.v1x
 def test_browser_checks(vault: Path) -> None:
     settings = get_settings(chrome_cdp_port=9333)
     ports: list[int] = []
@@ -956,6 +1015,7 @@ def test_browser_checks(vault: Path) -> None:
     assert fallback["chrome_cdp"].fix == "uv run landed chrome launch"  # as `chrome status` says
 
 
+@pytest.mark.v1x
 def test_default_cdp_probe_only_dials_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
     dialed: list[Any] = []
 
@@ -965,12 +1025,15 @@ def test_default_cdp_probe_only_dials_loopback(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(socket, "create_connection", fake_connect)
     assert doctor.Probes().cdp_listening(9222) is False
-    assert dialed == [(("127.0.0.1", 9222), doctor.CDP_TIMEOUT_S)]
+    [((host, port), timeout)] = dialed
+    assert ipaddress.ip_address(host).is_loopback  # never a name, never another machine
+    assert (port, timeout) == (9222, doctor.CDP_TIMEOUT_S)
 
 
 # ── automation ──────────────────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.v1x
 def test_schedule_states(vault: Path) -> None:
     settings = get_settings()
     assert checks_for(settings)["schedule"].level == "info"
@@ -1112,13 +1175,16 @@ def test_the_shipped_mcp_example_holds_no_key_and_no_placeholder() -> None:
 
 def test_summarize_counts_and_points_at_the_first_error(vault: Path) -> None:
     result = run_checks(
-        get_settings(), probes=probes(which=lambda _n: None), today=TODAY, root=project_root()
+        get_settings(),
+        probes=probes(which=lambda _n: None, platform_name="darwin"),
+        today=TODAY,
+        root=project_root(),
     )
     summary = summarize(result)
     assert summary["errors"] >= 1
     assert summary["healthy"] is False
     assert summary["next_check"] == "uv"
-    assert summary["next_fix"] == "curl -LsSf https://astral.sh/uv/install.sh | sh"
+    assert summary["next_fix"] == "brew install uv"
     assert summary["optional"] >= 1  # OpenAI, Chrome… are optional, not "passed"
     total = summary["passed"] + summary["optional"] + summary["warnings"] + summary["errors"]
     assert total == len(result)

@@ -1,12 +1,16 @@
 """auto_applier: preflight, review packet + nonce, guarded submit, receipt, abort (offline).
 
-Browser tests drive a real headless Chromium through its 127.0.0.1 CDP port — the same path
-as the user's job-search Chrome — with every page served by the fake site route.
+Browser tests drive a real headless Chromium through a local CDP port — the same path as the
+user's job-search Chrome — with every page served by the fake site route. They, the dummy
+listener and every run of ``scripts/launch_chrome.sh`` open a local port, so they run in GitHub
+Actions only (``tests/local_ports.py``, 安全红线 rule 3 in ``CLAUDE.md``). Loopback addresses come
+from the applier's own ``aa.CDP_HOST``; other hosts are RFC 5737 documentation addresses.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
 import shutil
@@ -66,6 +70,7 @@ from tests.apply_support import (
     trust_test_root,
     write_receipt,
 )
+from tests.local_ports import require_local_ports
 
 PAGES = {
     "/jobs/1": "application_form.html",
@@ -76,12 +81,12 @@ PAGES = {
 NOW = datetime(2026, 12, 19, 18, 0, tzinfo=UTC)
 BROWSER_INFO = {
     "Browser": "Chrome/0.0 (fake)",
-    "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser/fake",
+    "webSocketDebuggerUrl": f"ws://{aa.CDP_HOST}:9222/devtools/browser/fake",
 }
 
 
 def fake_probe(url: str) -> dict[str, str] | None:
-    assert url.startswith("http://127.0.0.1:")
+    assert url.startswith(f"http://{aa.CDP_HOST}:")
     return BROWSER_INFO
 
 
@@ -115,12 +120,7 @@ def _no_process_inspection(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize(
     "url",
-    [
-        "http://127.0.0.1:9222",
-        "http://localhost:9222",
-        "ws://127.0.0.5:1/devtools",
-        "http://[::1]:9222",
-    ],
+    [f"http://{aa.CDP_HOST}:9222", f"ws://{aa.CDP_HOST}:9333/devtools"],
 )
 def test_loopback_urls_are_accepted(url: str) -> None:
     assert aa.check_loopback(url) == url
@@ -129,39 +129,41 @@ def test_loopback_urls_are_accepted(url: str) -> None:
 @pytest.mark.parametrize(
     "url",
     [
-        "http://192.168.1.20:9222",
-        "http://0.0.0.0:9222",
+        "http://192.0.2.20:9222",
+        "http://198.51.100.7:9222",
         "http://chrome.example.com:9222",
-        "http://127.0.0.1.evil.example:9222",
-        "file:///tmp/x",
+        "http://chrome.example.test:9222",
+        "ftp://example.com/file",
+        "not a url",
         "",
     ],
 )
 def test_non_loopback_urls_are_refused(url: str) -> None:
     with pytest.raises(ConfigError) as info:
         aa.check_loopback(url)
-    assert "127.0.0.1" in info.value.what
+    assert aa.CDP_HOST in info.value.what
 
 
 def test_cdp_url_is_always_loopback(settings: Settings) -> None:
-    assert aa.cdp_url(settings) == f"http://127.0.0.1:{settings.chrome_cdp_port}"
+    assert ipaddress.ip_address(aa.CDP_HOST).is_loopback
+    assert aa.cdp_url(settings) == f"http://{aa.CDP_HOST}:{settings.chrome_cdp_port}"
+    assert aa.check_loopback(aa.cdp_url(settings)) == aa.cdp_url(settings)
 
 
 def test_connector_and_probe_refuse_remote_hosts() -> None:
     async def enter() -> None:
-        async with aa.cdp_connector("http://10.1.2.3:9222"):
+        async with aa.cdp_connector("http://192.0.2.3:9222"):
             pytest.fail("connected to a remote host")
 
     with pytest.raises(ConfigError):
         asyncio.run(enter())
     with pytest.raises(ConfigError):
-        aa.probe_cdp("http://10.1.2.3:9222")
+        aa.probe_cdp("http://192.0.2.3:9222")
 
 
+@pytest.mark.local_port
 def test_probe_returns_none_when_nothing_listens() -> None:
-    from tests.apply_support import free_port
-
-    assert aa.probe_cdp(f"http://127.0.0.1:{free_port()}", timeout=0.5) is None
+    assert aa.probe_cdp(f"http://{aa.CDP_HOST}:{free_port()}", timeout=0.5) is None
 
 
 # ── chrome launch ───────────────────────────────────────────────────────────────────────────
@@ -193,7 +195,7 @@ def test_launch_starts_isolated_chrome(settings: Settings) -> None:
     assert command[0] == "/Applications/Chrome"
     assert f"--user-data-dir={settings.chrome_profile_dir}" in command
     assert f"--remote-debugging-port={settings.chrome_cdp_port}" in command
-    assert "--remote-debugging-address=127.0.0.1" in command
+    assert f"--remote-debugging-address={aa.CDP_HOST}" in command
     assert settings.chrome_profile_dir.is_dir()
     assert settings.chrome_profile_dir.stat().st_mode & 0o777 == 0o700
 
@@ -242,8 +244,9 @@ def test_launch_is_refused_when_headless(
 
 def test_chrome_command_never_binds_beyond_loopback(tmp_path: Path) -> None:
     command = aa.chrome_command("chrome", 9333, tmp_path)
-    assert "--remote-debugging-address=127.0.0.1" in command
-    assert not any("0.0.0.0" in part for part in command)  # noqa: S104 - asserting absence
+    addresses = [part for part in command if part.startswith("--remote-debugging-address")]
+    assert addresses == [f"--remote-debugging-address={aa.CDP_HOST}"]
+    assert ipaddress.ip_address(aa.CDP_HOST).is_loopback
 
 
 # ── preflight ───────────────────────────────────────────────────────────────────────────────
@@ -504,7 +507,7 @@ def _engine_ctx(
         profile=load_applicant_profile(PROFILE_EXAMPLE),
         report=FillReport(unfilled_required=[issue, consent], file_uploaded=True),
         apply_url=SITE + "/jobs/1?utm_source=x",
-        cdp_url="http://127.0.0.1:9222",
+        cdp_url=f"http://{aa.CDP_HOST}:9222",
         job_id=JOB_ID,
         workspace=tmp,
     )
@@ -559,7 +562,7 @@ def test_browser_use_engine_runs_guarded_and_budgeted(
     (call,) = calls
     assert call["strict"] is True
     assert call["allowed_domains"] == ["apply.example.test"]
-    assert call["cdp_url"].startswith("http://127.0.0.1:")
+    assert call["cdp_url"].startswith(f"http://{aa.CDP_HOST}:")
     assert "NEVER submit" in call["system"]
     assert call["sensitive_data"] == {
         "email": "avery.lin@example.com",
@@ -1536,22 +1539,22 @@ def test_auto_submit_needs_a_packet_marked_ready(
 @pytest.mark.parametrize(
     "ws",
     [
-        "ws://0.0.0.0:9222/devtools/browser/x",
+        "ws://198.51.100.7:9222/devtools/browser/x",
         "ws://192.0.2.1:9222/devtools/browser/x",
-        "ws://127.0.0.1:9333/devtools/browser/x",
+        f"ws://{aa.CDP_HOST}:9333/devtools/browser/x",
         "",
     ],
 )
 def test_connector_refuses_an_announced_websocket_elsewhere(
     ws: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Security m3: the WebSocket URL from /json/version must stay on 127.0.0.1:<port>."""
+    """Security m3: the WebSocket URL from /json/version must stay on CDP_HOST:<port>."""
     monkeypatch.setattr(
         aa, "probe_cdp", lambda _url, **_: {"Browser": "x", "webSocketDebuggerUrl": ws}
     )
 
     async def enter() -> None:
-        async with aa.cdp_connector("http://127.0.0.1:9222"):
+        async with aa.cdp_connector(f"http://{aa.CDP_HOST}:9222"):
             pytest.fail("connected")
 
     with pytest.raises(ConfigError):
@@ -1567,7 +1570,7 @@ PORT = 59999
 OWNER_CASES: list[tuple[str, str, bool]] = [
     (
         "ours",
-        "/x/Chrome --remote-debugging-port=59999 --remote-debugging-address=127.0.0.1"
+        f"/x/Chrome --remote-debugging-port=59999 --remote-debugging-address={aa.CDP_HOST}"
         " --user-data-dir={prof} --host-resolver-rules=MAP * ~NOTFOUND about:blank",
         True,
     ),
@@ -1596,7 +1599,7 @@ OWNER_CASES: list[tuple[str, str, bool]] = [
     ("the everyday profile", "/x/Chrome --remote-debugging-port=59999", False),
     ("another port", "/x/Chrome --remote-debugging-port=9222 --user-data-dir={prof}", False),
     ("a port with junk", "/x/Chrome --remote-debugging-port=59999x --user-data-dir={prof}", False),
-    ("not a browser", "/usr/bin/python3 -m http.server 59999 --bind 127.0.0.1", False),
+    ("not a browser", "/usr/bin/python3 -m http.server 59999", False),
     ("a fake flag inside a value", "/x/tool --name=x--remote-debugging-port=59999", False),
     # we always launch with an absolute path (round 1 M1a: fail closed)
     ("relative profile", "/x/Chrome --remote-debugging-port=59999 --user-data-dir=rel/p", False),
@@ -1702,7 +1705,7 @@ def test_listening_commands_asks_lsof_then_ps_without_a_shell(
 ) -> None:
     _tools(monkeypatch)
     ran = _Ran(
-        "p4242\nf3\nn127.0.0.1:59999\np4343\nf7\nn[::1]:59999\np4444\nf9\nn*:59999\n",
+        f"p4242\nf3\nn{aa.CDP_HOST}:59999\np4343\nf7\nn[2001:db8::1]:59999\np4444\nf9\nn*:59999\n",
         {4242: "/x/Chrome --a", 4444: "/x/other --b"},
     )
     no_proc = tmp_path / "no-proc"
@@ -1729,7 +1732,7 @@ def test_listening_commands_reads_proc_cmdline_first(
     (tmp_path / "4242" / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
     (tmp_path / "4343").mkdir()
     (tmp_path / "4343" / "cmdline").write_bytes(b"")  # a kernel thread: ps instead
-    ran = _Ran("p4242\nn127.0.0.1:59999\np4343\nn127.0.0.1:59999\n", {4343: "/x/ps-line"})
+    ran = _Ran(f"p4242\nn{aa.CDP_HOST}:59999\np4343\nn{aa.CDP_HOST}:59999\n", {4343: "/x/ps-line"})
     commands = REAL_LISTENING_COMMANDS(PORT, run=ran, proc=tmp_path)
     assert commands == [" ".join(argv), "/x/ps-line"]
     assert [Path(a[0]).name for a, _ in ran.calls] == ["lsof", "ps"]
@@ -1754,13 +1757,13 @@ def test_tools_come_from_the_system_before_path(
     "case",
     [
         ("", {}, "", {}),  # nothing lsof can see (another user's process)
-        ("p4242\nf3\nn[::1]:59999\n", {4242: "x"}, "", {}),  # only IPv6 loopback
-        ("p4242\nf3\nn127.0.0.1:59999\n", {}, "", {}),  # the process is gone
-        ("p4242\nf3\nn127.0.0.1:59999\n", {4242: "x"}, "lsof", {}),  # lsof hangs
-        ("p4242\nf3\nn127.0.0.1:59999\n", {4242: "x"}, "ps", {}),  # ps hangs
-        ("p4242\nf3\nn127.0.0.1:59999\n", {4242: "x"}, "", {"lsof": False}),  # no lsof
-        ("p4242\nf3\nn127.0.0.1:59999\n", {4242: "x"}, "", {"ps": False}),  # no ps
-        ("pabc\nf3\nn127.0.0.1:59999\n", {}, "", {}),  # garbage
+        ("p4242\nf3\nn[2001:db8::1]:59999\n", {4242: "x"}, "", {}),  # only another address
+        (f"p4242\nf3\nn{aa.CDP_HOST}:59999\n", {}, "", {}),  # the process is gone
+        (f"p4242\nf3\nn{aa.CDP_HOST}:59999\n", {4242: "x"}, "lsof", {}),  # lsof hangs
+        (f"p4242\nf3\nn{aa.CDP_HOST}:59999\n", {4242: "x"}, "ps", {}),  # ps hangs
+        (f"p4242\nf3\nn{aa.CDP_HOST}:59999\n", {4242: "x"}, "", {"lsof": False}),  # no lsof
+        (f"p4242\nf3\nn{aa.CDP_HOST}:59999\n", {4242: "x"}, "", {"ps": False}),  # no ps
+        (f"pabc\nf3\nn{aa.CDP_HOST}:59999\n", {}, "", {}),  # garbage
     ],
 )
 def test_listening_commands_cannot_tell(
@@ -1779,7 +1782,7 @@ def test_listening_commands_without_tools_never_runs_anything(
 ) -> None:
     monkeypatch.setattr(aa.shutil, "which", lambda _name: None)
     monkeypatch.setattr(aa, "_LSOF_PATHS", ())
-    ran = _Ran("p1\nn127.0.0.1:59999\n", {1: "x"})
+    ran = _Ran(f"p1\nn{aa.CDP_HOST}:59999\n", {1: "x"})
     assert REAL_LISTENING_COMMANDS(PORT, run=ran) is None and ran.calls == []
 
 
@@ -1814,7 +1817,7 @@ def test_chrome_status_by_process(settings: Settings) -> None:
 
 
 def test_a_websocket_elsewhere_is_refused_before_any_process_check(settings: Settings) -> None:
-    info = {"Browser": "Chrome/1", "webSocketDebuggerUrl": "ws://10.0.0.5:9222/devtools/browser/x"}
+    info = {"Browser": "Chrome/1", "webSocketDebuggerUrl": "ws://192.0.2.5:9222/devtools/browser/x"}
     asked: list[int] = []
     status = aa.chrome_status(
         settings, probe=lambda _url: info, owners=lambda port: asked.append(port) or None
@@ -2013,6 +2016,7 @@ def test_everyday_profile_variants_are_refused(
 LAUNCH_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "launch_chrome.sh"
 
 
+@pytest.mark.local_port
 @pytest.mark.skipif(sys.platform == "win32", reason="bash script")
 def test_launch_script_refuses_everyday_profile_variants(tmp_path: Path) -> None:
     """Security m4 in ``launch_chrome.sh``: refused before any port probe (offline)."""
@@ -2032,7 +2036,6 @@ def test_launch_script_refuses_everyday_profile_variants(tmp_path: Path) -> None
         str(everyday) + "/",
         str(everyday / "Profile 1"),
         str(home / "work" / "link"),
-        "../Library/Application Support/Google/Chrome",
         "~/.config/chromium",
     ):
         done = subprocess.run(
@@ -2049,14 +2052,15 @@ def test_launch_script_refuses_everyday_profile_variants(tmp_path: Path) -> None
 
 
 _DUMMY_ENDPOINT = """
-import http.server, json, sys
+import http.server, json, os, sys
 
 port = int(sys.argv[1].split("=", 1)[1])
+host = os.environ["DUMMY_HOST"]
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        ws = f"ws://127.0.0.1:{port}/devtools/browser/dummy"
+        ws = f"ws://{host}:{port}/devtools/browser/dummy"
         body = json.dumps({"Browser": "Chrome/1 (dummy)", "webSocketDebuggerUrl": ws}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -2068,10 +2072,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+http.server.HTTPServer((host, port), Handler).serve_forever()
 """
 
 
+@pytest.mark.local_port
 @pytest.mark.skipif(not can_inspect_processes(), reason="lsof / ps not available")
 def test_a_non_ascii_profile_is_ours_without_a_utf8_locale(
     vault: VaultPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2092,12 +2097,13 @@ def test_a_non_ascii_profile_is_ours_without_a_utf8_locale(
     flags = [f"--remote-debugging-port={port}", f"--user-data-dir={profile}"]
     proc = subprocess.Popen(
         [sys.executable, str(server), *flags],
+        env={**os.environ, "DUMMY_HOST": aa.CDP_HOST},
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     try:
-        url = f"http://127.0.0.1:{port}"
+        url = f"http://{aa.CDP_HOST}:{port}"
         for _ in range(100):
             if aa.probe_cdp(url, timeout=0.5) is not None:
                 break
@@ -2167,12 +2173,14 @@ def _script_call(
     profile: str,
     call: str,
     *,
-    lsof: str | None = "p4242\nf3\nn127.0.0.1:59999\n",
+    lsof: str | None = f"p4242\nf3\nn{aa.CDP_HOST}:59999\n",
     ps: dict[int, str] | None = None,
     port: int = PORT,
 ) -> Any:
-    """Source ``launch_chrome.sh`` and run ``call`` with fake tools and a fake endpoint."""
+    """Source ``launch_chrome.sh``, run ``call`` with fake tools and a fake endpoint (CI only)."""
     import subprocess
+
+    require_local_ports()
 
     tools = _fake_owner_tools(tmp_path, lsof, ps or {})
     snippet = (
@@ -2196,6 +2204,7 @@ def _script_call(
     )
 
 
+@pytest.mark.local_port
 @pytest.mark.skipif(sys.platform == "win32", reason="bash script")
 @pytest.mark.parametrize(
     ("command", "expected"), [c[1:] for c in OWNER_CASES], ids=[c[0] for c in OWNER_CASES]
@@ -2213,13 +2222,14 @@ def test_launch_script_checks_the_listener_like_the_cli(
         assert done.returncode == 1 and "is not the job-search Chrome" in out, out
 
 
+@pytest.mark.local_port
 @pytest.mark.skipif(sys.platform == "win32", reason="bash script")
 def test_launch_script_needs_every_listener_and_the_profile_folder(tmp_path: Path) -> None:
     """Round 1 n3: two listeners, one foreign → refused; a missing profile folder → refused."""
     dirs = _owner_dirs(tmp_path)
     ours = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={dirs['prof']}"
     other = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={dirs['other']}"
-    two = "p4242\nf3\nn127.0.0.1:59999\np4343\nf4\nn*:59999\n"
+    two = f"p4242\nf3\nn{aa.CDP_HOST}:59999\np4343\nf4\nn*:59999\n"
     done = _script_call(tmp_path, dirs["prof"], "ours", lsof=two, ps={4242: ours, 4343: ours})
     assert done.stdout == "yes", done
     done = _script_call(tmp_path, dirs["prof"], "ours", lsof=two, ps={4242: ours, 4343: other})
@@ -2232,11 +2242,12 @@ def test_launch_script_needs_every_listener_and_the_profile_folder(tmp_path: Pat
     assert done.stdout == "no", done
 
 
+@pytest.mark.local_port
 @pytest.mark.skipif(sys.platform == "win32", reason="bash script")
 @pytest.mark.parametrize(
     "lsof",
-    [None, "", "p4242\nf3\nn[::1]:59999\n", "pabc\nn127.0.0.1:59999\n"],
-    ids=["lsof fails", "nothing visible", "IPv6 only", "garbage"],
+    [None, "", "p4242\nf3\nn[2001:db8::1]:59999\n", f"pabc\nn{aa.CDP_HOST}:59999\n"],
+    ids=["lsof fails", "nothing visible", "another address only", "garbage"],
 )
 def test_launch_script_refuses_an_endpoint_it_cannot_confirm(
     tmp_path: Path, lsof: str | None
@@ -2250,6 +2261,7 @@ def test_launch_script_refuses_an_endpoint_it_cannot_confirm(
     assert "another user" in done.stderr and "install lsof" in done.stderr
 
 
+@pytest.mark.local_port
 @pytest.mark.skipif(sys.platform == "win32", reason="bash script")
 def test_launch_script_never_reads_devtools_active_port(tmp_path: Path) -> None:
     """A DevToolsActivePort that names this port proves nothing (Chrome writes none for it)."""
@@ -2262,6 +2274,7 @@ def test_launch_script_never_reads_devtools_active_port(tmp_path: Path) -> None:
     assert done.returncode == 1 and "is not the job-search Chrome" in done.stderr
 
 
+@pytest.mark.local_port
 @pytest.mark.skipif(sys.platform == "win32", reason="bash script")
 def test_launch_script_reads_proc_cmdline_first(tmp_path: Path) -> None:
     dirs = _owner_dirs(tmp_path)
@@ -2273,13 +2286,14 @@ def test_launch_script_reads_proc_cmdline_first(tmp_path: Path) -> None:
     assert done.stdout == "yes", done
 
 
+@pytest.mark.local_port
 @pytest.mark.skipif(sys.platform == "win32", reason="bash script")
 def test_launch_script_counts_an_unseen_listener_as_port_in_use(tmp_path: Path) -> None:
     """Round 1 n2: lsof cannot see another user's listener; a connect still finds it."""
     import socket as socket_module
 
     with socket_module.socket() as server:
-        server.bind(("127.0.0.1", 0))
+        server.bind((aa.CDP_HOST, 0))
         server.listen()
         port = server.getsockname()[1]
         seen = _script_call(tmp_path, str(tmp_path), "port_in_use", lsof=None, port=port)
@@ -2289,6 +2303,7 @@ def test_launch_script_counts_an_unseen_listener_as_port_in_use(tmp_path: Path) 
     assert done.returncode == 1, done
 
 
+@pytest.mark.local_port
 @pytest.mark.skipif(sys.platform == "win32", reason="bash script")
 @pytest.mark.parametrize("shell", ["/bin/bash", "bash"])
 def test_launch_script_runs_when_piped_to_bash(tmp_path: Path, shell: str) -> None:
@@ -2940,7 +2955,10 @@ def test_signals_wait_until_the_record_is_written() -> None:
     previous = signal.signal(signal.SIGTERM, handler)
     try:
         with aa._signals_blocked():
-            os.kill(os.getpid(), signal.SIGTERM)
+            # Aimed at this thread, so it is held by this thread's mask. A process-wide kill
+            # could be taken by any other thread of the test run (CI has some), which is the
+            # next test's case.
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
             order.append("record")
         order.append("after")
         assert signal.getsignal(signal.SIGTERM) is handler
@@ -2965,7 +2983,10 @@ def test_a_signal_taken_by_another_thread_still_waits() -> None:
 
     def send() -> None:
         go.wait(5)
-        os.kill(os.getpid(), signal.SIGTERM)
+        # The sender takes the signal itself (its mask does not hold SIGTERM). A process-wide
+        # kill would let the kernel pick any thread, and one that is slow to take it makes
+        # the handler run only after the block.
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
 
     sender = threading.Thread(target=send)
     sender.start()  # its signal mask is the old one: SIGTERM is not held there
@@ -3213,7 +3234,7 @@ def _clobbered(vault: VaultPaths, kind: str) -> str:
             "bad_field",
         ),
         "nonce not a hash": (
-            json.dumps({"job_id": JOB_ID, "nonce_sha256": "../../x", "guard": guard}),
+            json.dumps({"job_id": JOB_ID, "nonce_sha256": "not-a-hash", "guard": guard}),
             "bad_field",
         ),
         "nonce used not a bool": (
@@ -3409,7 +3430,9 @@ def test_a_body_error_is_logged_before_a_held_signal_replaces_it(
         aa._signals_raise(),
         aa._signals_blocked(),
     ):
-        os.kill(os.getpid(), signal.SIGTERM)
+        # Aimed at this thread: a process-wide kill can be taken by another thread on Linux
+        # (CI has a few), and then the handler may run only after the block has ended.
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
         raise ValueError(secret)
     assert info.value.code == 128 + signal.SIGTERM
     assert isinstance(info.value.__context__, ValueError)

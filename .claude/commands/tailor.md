@@ -29,11 +29,19 @@ uv run landed --json resume facts --out vault/.landed/facts.json
   JD into that section (or run `/scout` again) and stop.
 - Read `vault/.landed/facts.json` (written by `resume facts --out`). Every fact has an ID, its text
   and the numbers / dates / proper nouns found in it.
+- If `resume facts` returns `example_resume: true` (its first `warnings` entry says
+  `Master_Resume.md` is still the example), tell the user that the résumé would be the fictional
+  example candidate's and that they should replace `vault/01_Profile_Base/Master_Resume.md` with
+  their own facts first. Go on only if they say they want a demo build anyway.
 
 ## 2. Extract what the job needs
 List the JD's hard skills / tools / domains (8–20 keywords), its seniority signals and 2–3 themes.
-Cross-check with `uv run landed --json resume ats --job <job_id>` (baseline coverage of the master
-résumé). Keywords the Fact Bank does not support are **gaps**, never résumé content.
+Check each keyword against the facts in `vault/.landed/facts.json`: it is **supported** when a
+fact's text states it (the same word or an equivalent the fact itself names). Keywords the Fact
+Bank does not support are **gaps**, never résumé content. Do not run `resume ats` here: it
+compares a built PDF, and the job has none until step 5 (it fails with 「还没有可对比的简历
+PDF」). `resume build` reports the coverage of the master résumé and of the new PDF (before →
+after) in step 5.
 
 ## 3. Draft `vault/.landed/tailored/<job_id>.json`
 Schema: `TailoredResume` (see `docs/dev/INTERFACES.md` §4). Rules:
@@ -73,8 +81,13 @@ uv run landed --json resume build vault/.landed/tailored/<job_id>.json --job <jo
 Fitting is on by default (`--no-fit` turns it off): it tightens spacing and then drops priority-3 → 2 bullets until the PDF is one page. If it still
 overflows, shorten the longest bullets yourself (from the same facts) and rebuild. With `--job` the
 command also stores the PDF in `99_Attachments/Resumes/`, writes the ATS Before → After report into
-the note's 匹配度诊断, sets the status to `Tailored` and re-exports Excel. The fitted draft is saved
-as `<job_id>.final.json`; your `<job_id>.json` stays complete, so re-runs start from it.
+the note's 匹配度诊断 (JSON `ats`: `coverage_before`, `coverage_after`, `added`, `missing`), sets
+the status to `Tailored` and regenerates the Kanban board and `tracker.xlsx`. If one of them could
+not be refreshed (`board_refreshed` / `excel_refreshed` false, e.g. `tracker.xlsx` is open in
+Excel), its `warnings` entry carries the fix: pass it on to the user; the PDF and the note are
+already written, so do not rebuild. The fitted draft is saved as `<job_id>.final.json`; your
+`<job_id>.json` stays complete, so re-runs start from it. From now on the job has a PDF, so
+`uv run landed --json resume ats --job <job_id>` can re-check the coverage at any time.
 
 Exit 5 `confirmation_required` means the job is already Applied or later and its résumé may have
 been sent. Show the user the current `resume_pdf` and ask; only after a clear yes, re-run with
@@ -82,7 +95,10 @@ been sent. Show the user the current `resume_pdf` and ask; only after a clear ye
 
 ## 6. Report (keep it short)
 - ✅ PDF path (clickable) · pages · renderer · template
-- ATS coverage before → after, top added keywords, genuine gaps (not added)
+- ATS coverage before → after (from the build's `ats`), top added keywords, genuine gaps (not added)
 - Audit: rounds used, reviewer verdict
+- Warnings from the build (example résumé, a view that was not refreshed), each with its fix
 - Preview: `uv run landed resume preview <pdf>` → PNG next to the PDF
-- Next step: `/apply <job_id>` (or edit the JSON and re-run step 5)
+- Next step: the user applies on the job site with this PDF, then records it with
+  `uv run landed vault set-status <job_id> Applied --date <投递那天>` (or edit the JSON and re-run
+  step 5)

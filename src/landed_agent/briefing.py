@@ -284,7 +284,8 @@ def _gmail(settings: Settings, day: date, dry_run: bool) -> SyncReport:
 
 
 def _scout(settings: Settings, day: date, dry_run: bool) -> ScoutReport:
-    return run_scout(settings, today=day, dry_run=dry_run, backend="auto")
+    # the brief regenerates the board and tracker.xlsx itself, once, as its own steps
+    return run_scout(settings, today=day, dry_run=dry_run, backend="auto", refresh_views=False)
 
 
 def _prep(

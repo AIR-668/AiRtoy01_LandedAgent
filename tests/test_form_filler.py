@@ -826,7 +826,9 @@ def test_route_guard_blocks_a_get_form_submit_and_navigation_to_its_action() -> 
 
 def test_route_guard_get_rule_is_pure() -> None:
     guard = SubmitRouteGuard()
-    guard.add_form_targets([SITE + "/search", "javascript:void(0)"], page_url=SITE + "/search?q=1")
+    guard.add_form_targets(
+        [SITE + "/search", "ftp://example.com/file"], page_url=SITE + "/search?q=1"
+    )
     assert guard.should_block(
         "GET", navigation=True, resource_type="document", url=SITE + "/search?q=2"
     )

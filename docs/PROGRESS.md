@@ -7,10 +7,10 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 10：`v1.0.0-rc.1` 已在 `version/v1` 上，等你测试；说 OK 之后才合入 `main` 并打 `v1.0.0` |
-| 当前分支 | `develop`；发布线 `version/v1`（2026-12-20 从 develop 切出） |
-| 最新 tag | `v1.0.0-rc.1`（`version/v1`）；之前 `v1.0.0-beta.2`（Stage 7；Stage 8、9 按 ROADMAP 不打 tag） |
-| 远程同步 | GitHub `AIR-668/AiRtoy01_LandedAgent`：推送权限已恢复，首次推送见「关键决策」2026-12-20；`main` 等你测试 `version/v1` 后再合并 |
+| 当前 Stage | `v1.0.0-rc.2` 已在 `release/v1.0.0` 上，等你按 `docs/RC2_TEST_CHECKLIST.md` 在 Mac / Windows 上测试；说 OK 之后才合入 `main` 并打 `v1.0.0` |
+| 当前分支 | `develop`；发布分支 `release/v1.0.0`（2026-12-20 从 develop 切出）；rc.1 所在的 `version/v1` 只作历史保留 |
+| 最新 tag | `v1.0.0-rc.2`（`release/v1.0.0`，已推送）；`v1.0.0-rc.1` 只在本地打过、从未推送，已删除 |
+| 远程同步 | GitHub `AIR-668/AiRtoy01_LandedAgent`：`develop`、`release/v1.0.0`、`v1.0.0-rc.2` 已推送（普通 push）；`main` 等你测试后再合并 |
 
 ## Stage 简报
 
@@ -27,6 +27,7 @@
 | 8 | ✅ 完成 | 2026-12-19 | 体验层：总控台（KPI、今日待办、7 天内截止与面试倒计时、按级别分组的岗位表，窄屏不溢出）、自动生成的投递进度看板（手动加的内容刷新前先备份）、每日晨报（结论标题 + 3–5 条要点、待人工确认、运行记录，保留你的勾选和笔记）、`landed brief run`；通知（macOS、Slack、飞书、Discord、Telegram，纯文本、防 @ 注入、不显示路径）、`landed doctor` 自检、`landed schedule` 管理每天 08:00 的只读定时任务；离线晨报在临时 vault 上通过。真实 Obsidian 截图、试跑定时任务和通知渠道待你确认 |
 | 9 | ✅ 完成 | 2026-12-20 | 全仓加固：安全审计（gitleaks 全历史无泄露、pip-audit 无已知漏洞、权限收紧建议见「需要我手动做」）、代码审查、UI/UX 走查后拆成 3 个修复分支（vault/apply 5 轮、体验一致性 6 轮、简历/Gmail 12 轮，每轮由独立复核员对抗性实测）+ 清理分支；关键改动：`/sync-gmail` 永不自动设 Offer、事实审计的上下限规则、简历输出只写 vault、`--jd-file` 只读 `vault/.landed/jd/`、时区默认跟随系统、auto 投递只认源码目录自己的 `.env`；端到端演练测试；README / COMMANDS / TROUBLESHOOTING / CLAUDE.md 定稿；版本分支 `version/vN` 模型 |
 | 10 | 🟡 待你测试 | 2026-12-20 | 使用说明 `USER_GUIDE.md`（中文，按真实操作顺序）、`FEEDBACK.md`、`ROADMAP_v1.1.0.md` 草稿；文档终审发现并修好 7 处命令行行为（Offer 建议不再给被状态机拒绝的命令、证据不足时不只点名一个岗位、电话面试邀请 + 拒信改为规则冲突等，代码复核 3 轮、安全复核 2 轮）和只装部分可选组件时启动就崩的问题；测试浏览器不再残留；端到端演练不再依赖日期；`version/v1` 上打 `v1.0.0-rc.1`，`main` 等你说 OK |
+| rc.2 | 🟡 待你测试 | 2026-12-20 | 安全红线收尾（SOC-safe 附录 + `soc_guard.py` hook，单一干净提交）；v1.0 收敛为四个核心流程（搜索、整理、生成申请材料、追踪状态），`/apply` 和定时晨报改为 v1.x、默认关闭、测试只在 CI 跑；核心流程补齐（Discovered → Applied、`--deadline`、`--salary`、写入后自动刷新看板和 Excel、示例简历警告、`/tailor` 不再在没有 PDF 时跑 ATS）；Windows 兼容（能启动、文件被占用时重试并提示、保留设备名、UTF-8 输出、hook 编码、tzdata）；会启动浏览器的测试改为只在 CI 跑；CI 在 Linux 上全绿（Chromium `--no-sandbox`、失败注释、两处 Linux 时序测试）；`DEPLOY_GUIDE.md`、重写的 `USER_GUIDE.md`、`RC2_TEST_CHECKLIST.md`；`release/v1.0.0` 上打 `v1.0.0-rc.2` |
 
 ## 关键决策
 
@@ -37,7 +38,7 @@
 | 2026-12-19 | 简历渲染增加 Playwright Chromium 降级 | 本机无 pango，WeasyPrint 无法加载；同一套 HTML/CSS 两种渲染器 |
 | 2026-12-19 | Kanban 看板为自动生成的派生视图；看板/总控台过滤用 `tier != "Skip"`（DESIGN.md 示例里的 `status != "Skip"` 是笔误）；Tier B 文案为「常规投递」 | 状态只在 frontmatter 修改，避免双向同步；铁律 4 不暗示自动投递 |
 | 2026-12-19 | `APPLY_ENGINE=playwright`（确定性填表）为默认，browser-use 为可选（已被下方「v1.0 完全停用 browser-use」取代） | browser-use 1.0 以本机用户身份执行 LLM 生成的 Python，存在提示注入风险 |
-| 2026-12-19 | 测试中的假密钥在运行时拼接 | 本机有企业级 Block Secrets pre-commit/pre-push hook，CI 也跑 gitleaks |
+| 2026-12-19 | 测试中的假密钥在运行时拼接 | 本机另有一个 secret 扫描的 pre-commit/pre-push hook，CI 也跑 gitleaks |
 | 2026-12-19 | 定时任务用 `claude --restricted` + 专用 `scripts/headless.settings.json`；guard hook 在 `LANDED_HEADLESS=1` 下只放行单条只读 `landed --json` 命令 | 安全审查发现 `--allowedTools` 只能追加权限，开发者白名单会泄漏进无人值守运行 |
 | 2026-12-19 | guard hook 额外拦截删除远程分支/`--mirror`/`--prune`、修改型 `gh api`、`--no-verify`、`git clean -x`、对 `vault/` 的 rm/find/mv | 铁律 7：不可逆操作先问用户；隐私门禁只在 git hook 里，不能被跳过 |
 | 2026-12-19 | LLM 预算在 SQLite `BEGIN IMMEDIATE` 内先预留最坏估算再调用，失败调用按估算记账 | 代码审查证明「先查后调」在并发下可超支 3.5×，且失败调用被记为 $0 |
@@ -64,11 +65,17 @@
 | 2026-12-20 | `LANDED_TIMEZONE` 默认跟随系统时区（已有 `.env` 里取消注释的值保持不变） | 原默认 `America/Los_Angeles` 让不在西海岸的用户「今天」和 08:00 定时错位 |
 | 2026-12-20 | **偏离 ROADMAP**：用长期分支 `version/v1` 代替 `release/v1.0.0`：候选版本 `v1.0.0-rc.N` 打在 `version/v1`，你测试确认后才 `--no-ff` 合入 `main` 并在合并提交上打 `v1.0.0`；之后的小版本从 `version/v1` 拉 `fix/*`，测试后再进 `main` 并回合 `develop`；guard hook 禁止直接提交 `version/*` | 你的要求：先在版本分支上测试，没问题再和 main 合并，之后在 Version1 上继续迭代小版本 |
 | 2026-12-20 | GitHub 远程改为 `AIR-668/AiRtoy01_LandedAgent`（公开）；首次推送前把本地未推送历史里的工作邮箱改写为 GitHub noreply 地址（作者名不变），并把 `docs/DESIGN.md`、`docs/ROADMAP_v1.0.0.md` 里的本机用户目录换成 `~/`；远程已有的 `d0896b7` 不改；改写前完整备份到 `~/Backups/` | 公开仓库不应暴露工作邮箱和本机账户名；发布不可撤回，本地改写可以从备份恢复 |
+| 2026-12-20 | **安全红线**（开发环境可能受终端安全监控（EDR））写入 `CLAUDE.md` 顶部、ROADMAP、DESIGN：不做攻击载荷测试 / 探测 / 渗透式自测；测试只用无害示例（`example.com`、RFC 5737 文档地址 `192.0.2.x`、mock 的 DNS 结果）；会打开或连接本机端口的测试（带调试端口的无头 Chromium、假监听程序、`scripts/launch_chrome.sh`）标记 `local_port`，只在 GitHub Actions 里跑（`LANDED_LOCAL_PORT_TESTS=1`），本机 `uv run pytest` 时跳过，conftest 在本机连回环地址也拦截；gitleaks 移出 pre-commit 和 `scripts/ci_local.sh`，只在 CI 跑；`security-reviewer` 只读代码、无 Bash | 一次安全审查在 `/tmp` 写 probe 脚本、把 SSRF/XSS 载荷传给 URL 校验函数，触发了安全告警 |
+| 2026-12-20 | 安全红线收尾：`chore/security-redline-clean` 把红线改动合成一个干净提交（旧提交 `a9d0e83` 不进入新分支，`develop` 历史不改写），加「SOC-safe 开发习惯」附录和 `scripts/hooks/soc_guard.py`（PreToolUse，匹配规则分段存放）；本仓库 git 身份改为 `AIR-668` + noreply 邮箱；远程旧分支 `chore/security-redline` 已删除 | 你的决定：不 force push、不改写历史，措辞靠新提交覆盖 |
+| 2026-12-20 | **v1.0 范围收敛**：只保留搜索岗位、整理信息、生成申请材料、追踪申请状态四个核心流程；`/apply` 和每日定时任务挪到 v1.x，默认关闭（`LANDED_ENABLE_V1X`），代码保留，测试只在 CI 跑，只在个人电脑上开发；v1.0.0 发布后到 v1.1 之前冻结新功能，只修 bug（ROADMAP 第 7 部分） | 你的要求：先把核心流程打磨好再扩展 |
+| 2026-12-20 | **回到 Git Flow 的 `release/vX.Y.Z`**：rc.2 起候选版本打在 `release/v1.0.0`（取代 `version/v1`）；rc.1 标签只在本地、从未推送，已在本地删除 | 你的要求：按 Git Flow 开 `release/v1.0.0` 分支 |
+| 2026-12-20 | 会启动真实浏览器的测试（`browser`、`pdf`、`e2e`）和 v1.x 测试一样只在 GitHub Actions 里跑（`LANDED_BROWSER_TESTS=1`）；本机 `uv run pytest -q` 跳过它们 | 你的要求：不在本机运行端口和浏览器类测试 |
+| 2026-12-20 | 支持 Windows：部署手册提供 PowerShell 写法，代码修好只支持 Unix 的地方（文件锁、`dir_fd`、文件被占用、保留设备名、UTF-8 输出、hook 编码、tzdata）；`/apply` 和定时任务仍只支持 macOS（v1.x） | 你要在 Mac 和 Windows 上都试用 rc.2 |
 
 ## 需要我手动做
 
-1. **测试 `version/v1` 上的 `v1.0.0-rc.1`，没问题再告诉我「OK」**：推送权限已经恢复（你修好了凭证）。我只推送 `develop`、`test`、`version/v1` 和 alpha / beta / rc 这些 tag，`main` 和正式 tag 都不动。你按 `docs/USER_GUIDE.md` 的「15 分钟上手」走一遍；你说 OK 后，我把 `version/v1` 用 `--no-ff` 合入 `main`，在合并提交上打 `v1.0.0`，再合回 `develop`，然后推送 `main` 和 `v1.0.0`（或者你自己运行 `bash scripts/publish_to_github.sh --with-main`）。GitHub Release 需要 `gh`（见 #2），没有 `gh` 时在网页上「Releases → Draft a new release」选 `v1.0.0`，正文贴 `CHANGELOG.md` 的 `[1.0.0]`。
-2. **安装 Homebrew 依赖**：`brew install gh pango`（gh：PR / 分支保护 / Release；pango：WeasyPrint 渲染，未安装时自动用 Chromium 渲染）。gitleaks 已由我下载官方 release（校验 SHA-256）安装到 `~/.local/bin/gitleaks`，无需再装。
+1. **测试 `release/v1.0.0` 上的 `v1.0.0-rc.2`，没问题再告诉我「OK」**：按 `docs/DEPLOY_GUIDE.md` 部署，按 `docs/RC2_TEST_CHECKLIST.md` 在 Mac 和 Windows 上逐项试用并填「实际结果」。我只推送 `develop`、`release/v1.0.0` 和 rc 标签，`main` 和正式 tag 都不动。你说 OK 后，我在 `release/v1.0.0` 上把版本改成 `1.0.0`，用 `--no-ff` 合入 `main`，在合并提交上打 `v1.0.0`，再合回 `develop`，然后推送 `main` 和 `v1.0.0`。GitHub Release 需要 `gh`（见 #2），没有 `gh` 时在网页上「Releases → Draft a new release」选 `v1.0.0`，正文贴 `CHANGELOG.md` 的 `[1.0.0]`。
+2. **安装 Homebrew 依赖**：`brew install gh pango`（gh：PR / 分支保护 / Release；pango：WeasyPrint 渲染，未安装时自动用 Chromium 渲染）。按「安全红线」，gitleaks 只在 GitHub Actions 里运行，本机不运行；我之前装在 `~/.local/bin/gitleaks` 的那份不再使用，你可以自己删掉。
 
 3. **在 Obsidian 里看一眼示例 vault**：用 Obsidian 打开 `vault/`（`bash scripts/setup.sh` 已生成），在「设置 → 第三方插件」安装并启用 Dataview、Kanban、Tasks，在「外观 → CSS 代码片段」启用 `landed`；打开 `00_Dashboard/🎯 求职总控台.md` 确认 KPI 卡片和表格正常显示（我无法操作 Obsidian 图形界面）。另外请逐项确认下面这些（`docs/assets/` 里的 PNG 只是静态预览，不是 Obsidian 实际截图）：
    - 「设置 → 外观」里关掉「显示行内标题」，否则总控台和晨报的标题会重复一次（Obsidian 文档没写这个设置在配置文件里的键名，所以模板没替你关）；
@@ -84,8 +91,8 @@
    - 「待人工确认」查询的 `sort by path reverse`（最新的晨报在前）在你安装的 Tasks 版本里有效；在总控台勾选后，晨报标题里的「（N）」会不会跟着变；
    - 默认主题里 `warning` 和 `question` 两种提示框颜色相同，只靠图标和标题区分，看看是否容易分清。
    - Stage 9 走查补充：Kanban 插件（2.0.51）里卡片的换行（`<br>`）、日期和折叠列显示正常；Tasks 的 `%% task %%` 注释不显示，提示框（callout）里的任务能直接勾选；表格里带 `\|` 的 wikilink 能点开；公司笔记里的 Dataview 能列出这家公司的所有岗位；`landed` 代码片段在深色模式下文字对比度够；笔记里的 `obsidian://` 链接能打开。
-4. **试跑一次每日任务**：`bash scripts/run_daily.sh`（需已登录 Claude Code）。确认 `/morning-brief` 在 `--restricted` 模式下能加载项目命令；若不能，把日志 `logs/daily/<日期>.log` 发给我（日志已脱敏）。
-5. **连接你自己的 Gmail（只读）**，详细步骤见 `docs/USER_GUIDE.md`「Gmail 授权」：
+4. **（v1.x，现在不用做）试跑一次每日任务**：`bash scripts/run_daily.sh`（需已登录 Claude Code）。确认 `/morning-brief` 在 `--restricted` 模式下能加载项目命令；若不能，把日志 `logs/daily/<日期>.log` 发给我（日志已脱敏）。
+5. **连接你自己的 Gmail（只读）**，详细步骤见 `docs/DEPLOY_GUIDE.md`「附录 B 配置凭证」：
    ① 在 Google Cloud 创建项目并启用 Gmail API；② OAuth 同意屏幕选「外部」并保持「测试」状态，把**你自己的求职 Gmail 账号**加为测试用户，范围只勾 `gmail.readonly`；③ 创建「桌面应用」OAuth 客户端，下载 JSON，改名为 `credentials.json` 放进仓库根目录；④ 在你自己的终端运行 `uv run landed setup gmail`，用这个账号登录；⑤ 终端会显示打码后的授权账号（如 `al…ex@example.com`），确认无误后运行 `uv run landed gmail sync --dry-run`。测试状态的应用刷新令牌 7 天过期，过期后重新运行 `uv run landed setup gmail`。
 6. **Google Calendar / Drive**：你已经确认可以接入，而且只用只读权限。v1.0 没有实现（ROADMAP / DESIGN 里没有这两项），已列进 `docs/ROADMAP_v1.1.0.md`：Calendar 用 `calendar.readonly`（读面试日程，给 `/prep` 填日期和倒计时），Drive 用 `drive.readonly` 或只能访问本应用文件的 `drive.file`。接入时要在同一个 Google Cloud 项目里启用对应的 API，并重新授权一次。**任何写权限（例如自动建日历事件）都要你另外明确同意才会加。**
 7. **（建议）收紧 `.claude/settings.json` 的预批准规则**：权限设置由你决定，我没有改。Stage 9 安全审计建议：
@@ -96,7 +103,7 @@
    - `uv sync` 只预批准 `uv sync --frozen`，`uv lock` 改为询问；
    - `.claude/commands/setup-check.md` 里不带路径的 `Read` 改成只读 `./vault/**` 和 `./docs/**`。
 8. **（建议）固定 MCP 版本**：配置 `.mcp.json` 时，把 `.mcp.json.example` 里的 `tavily-mcp` / `exa-mcp-server` 写成具体版本（例如 `tavily-mcp@<版本号>`），避免每次自动拉最新版。
-9. **GitHub 分支保护**：没有 `gh` 时，在「Settings → Branches」给 `main`、`develop` 和规则 `version/*` 加保护（禁止强推、禁止删除，必需检查选 CI 的 `lint-type-test` 和 `secrets`）。装好 `gh` 后，`bash scripts/publish_to_github.sh` 会替你设置 `main` 和 `develop`。
+9. **GitHub 分支保护**：没有 `gh` 时，在「Settings → Branches」给 `main`、`develop` 和规则 `release/*`、`version/*` 加保护（禁止强推、禁止删除，必需检查选 CI 的 `lint-type-test` 和 `secrets`）。装好 `gh` 后，`bash scripts/publish_to_github.sh` 会替你设置 `main` 和 `develop`。
 
 ## 待凭证验证
 

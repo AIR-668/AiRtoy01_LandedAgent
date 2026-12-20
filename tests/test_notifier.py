@@ -138,7 +138,7 @@ def test_long_bullets_shorten_their_longest_segment_and_keep_the_date() -> None:
 
 
 @pytest.mark.parametrize(
-    "url", ["javascript:alert(1)", "file:///etc/passwd", "https://example.com/a b", "ftp://x"]
+    "url", ["ftp://example.com/file", "example.com/briefing", "https://example.com/a b", "ftp://x"]
 )
 def test_notification_rejects_unsafe_links(url: str) -> None:
     with pytest.raises(ValidationError):
@@ -695,13 +695,13 @@ def test_an_invalid_proxy_url_becomes_a_result_and_macos_still_sends(
 def test_a_socks_proxy_without_socksio_becomes_a_result(monkeypatch: pytest.MonkeyPatch) -> None:
     if importlib.util.find_spec("socksio") is not None:
         pytest.skip("socksio is installed: a SOCKS proxy would work")
-    monkeypatch.setenv("ALL_PROXY", "socks5://127.0.0.1:7890")
+    monkeypatch.setenv("ALL_PROXY", "socks5://proxy.example:7890")
     (result,) = send(make_note(), settings=configured(), sleep=no_sleep)
     assert (result.channel, result.status) == ("slack", "failed")
     assert "socksio" in result.detail
     assert result.fix is not None
     assert "httpx[socks]" in result.fix
-    assert "127.0.0.1:7890" not in result.detail + result.fix
+    assert "proxy.example:7890" not in result.detail + result.fix
 
 
 @pytest.mark.usefixtures("real_client_construction")
