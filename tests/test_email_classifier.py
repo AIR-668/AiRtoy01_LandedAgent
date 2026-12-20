@@ -1459,6 +1459,8 @@ QUOTED_INVITES = [
     f"Subject: Next steps {EARLIER_INVITE}",
     "From: Jordan Lee <jordan@fabrikam.example> Sent: Monday, December 14, 2026 9:00 AM To: Avery "
     f"Subject: Next steps {EARLIER_INVITE}",
+    "Jane From: Jane Doe <jane@globex.example> Date: Monday, December 14, 2026 at 9:00 AM "
+    "Subject: Invitation to a phone screen",
     f"> {EARLIER_INVITE}",
     f"\n> {EARLIER_INVITE}",
 ]

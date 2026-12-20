@@ -544,10 +544,12 @@ _PROCESS = re.compile(
     _I,
 )
 #: Where quoted or forwarded text starts in a snippet (one line in Gmail): "… wrote:",
-#: "Forwarded message", "Original Message", an Outlook "From: … Sent:" header, or a ">" at the
-#: start of the text, of a line or after a space (never the ">" closing "<jordan@…>").
+#: "Forwarded message", "Original Message", an Outlook "From: … Sent:" header ("From: … Date:"
+#: in Outlook for Mac and mobile), or a ">" at the start of the text, of a line or after a space
+#: (never the ">" closing "<jordan@…>").
 _QUOTE_START = re.compile(
-    r"\bwrote:|\bforwarded\s+message\b|\boriginal\s+message\b|\bFrom:\s.{0,200}?\bSent:"
+    r"\bwrote:|\bforwarded\s+message\b|\boriginal\s+message\b"
+    r"|\bFrom:\s.{0,200}?\b(?:Sent|Date):"
     r"|(?:^|(?<=\s))>",
     _I | re.DOTALL,
 )

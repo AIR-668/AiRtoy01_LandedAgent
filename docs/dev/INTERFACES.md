@@ -1222,8 +1222,8 @@ As built (review round s9):
   call", "a background screening" score nothing new). It reads the snippet only, never the subject
   ("Re: Invitation to a phone screen" is a reply), and only the sender's own words: the text before
   the first quote marker (`email_classifier._own_words`: "… wrote:", "Forwarded message", "Original
-  Message", an Outlook "From: … Sent:" header, a ">" at the start of the snippet or a line or after
-  a space). Not counted either: a negation earlier in its sentence (not, no, never, without,
+  Message", an Outlook "From: … Sent:" (or "From: … Date:") header, a ">" at the start of the
+  snippet or a line or after a space). Not counted either: a negation earlier in its sentence (not, no, never, without,
   cannot, unable, n't: "you were not selected to receive an invitation to a phone screen", "No
   invitation to a phone screen will be sent") or right after "an invitation to …" ("… will not be
   sent"), after "thank you for" / "accepted our" ("Thank you for accepting our invitation to the
@@ -1337,7 +1337,8 @@ As built (review round s9):
   OA from a personal address), a recruiting system naming no role (the item
   「改为 Rejected 需要原邮件线程、公司域名或岗位名称佐证」) keep every job of the company, every link
   and `'<job_id>'`. So does an item with no command, a rule conflict or a suspicious e-mail, even
-  when the job is identified: it may be about another of the company's jobs. A rule conflict or a
+  when the job is identified: it keeps every candidate the match found (for a thread match that
+  is only the thread's job, although the mail may be about another of the company's jobs). A rule conflict or a
   suspicious e-mail has no `action`. The rules
   cannot tell whose offer it is ("the formal offer went to a teammate; we'll keep you in mind",
   "we decided to extend the offer to Morgan instead: you were a very close second"). The offer
