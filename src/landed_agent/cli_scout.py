@@ -357,7 +357,9 @@ def _footnote(salaries: Sequence[str]) -> str | None:
     return _t(" · ".join(parts)) if parts else None
 
 
-def _candidates(candidates: Sequence[JobBrief]) -> None:
+def _candidates(candidates: Sequence[JobBrief], *, listing: str) -> None:
+    """The first :data:`_CANDIDATES_SHOWN` new jobs of a dry run; ``listing`` is the command that
+    prints every one of them (:func:`_list_command`)."""
     shown = candidates[:_CANDIDATES_SHOWN]
     salaries = [_salary(brief.salary) for brief in shown]
     console = ui.get_console()
@@ -395,12 +397,19 @@ def _candidates(candidates: Sequence[JobBrief]) -> None:
         console.print(Text.assemble(" " * _INDENT, (note, "ld.muted")))
     if len(candidates) > _CANDIDATES_SHOWN:
         more = len(candidates) - _CANDIDATES_SHOWN
-        console.print(
-            Text.assemble(
-                " " * _INDENT,
-                (f"还有 {more} 个没列出；命令里加 --json 可看完整列表。", "ld.muted"),
-            )
+        line = Text.assemble(
+            (_t(f"还有 {more} 个没列出；看完整列表运行 "), "ld.muted"),
+            _cmd(listing),
+            (_t("（仍是试运行：不写笔记、不标记已处理）"), "ld.muted"),
         )
+        _print_hanging(Text(" " * _INDENT), line, indent=_INDENT)
+
+
+def _list_command(rerun: str) -> str:
+    """The dry run of ``rerun`` (``landed scout run`` + its options) with ``--json``, which is a
+    ``landed`` option (after a subcommand it is a usage error): every candidate. A dry run
+    writes nothing and marks nothing as seen, so it is safe to run again."""
+    return f"landed --json scout run --dry-run{rerun.removeprefix('landed scout run')}"
 
 
 def _site_label(site: str) -> str:
@@ -489,7 +498,7 @@ def _render_report(report: ScoutReport, *, command: str, rerun: str = "landed sc
     if report.top:
         _cards(report)
     if report.dry_run and report.candidates:
-        _candidates(report.candidates)
+        _candidates(report.candidates, listing=_list_command(rerun))
     _problems(report)
     _render_next(report, rerun=_ingest_hint(report) if command == "ingest" else rerun)
 
