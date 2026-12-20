@@ -306,7 +306,7 @@
 ### Stage 9：加固、走查与文档
 
 **分支**：`feature/e2e-tests`、`feature/docs-readme`（实际：审查后的修复分支 `fix/vault-apply`、`fix/ux-consistency`、`fix/resume-gmail`，清理分支 `chore/stage9-cleanup`，`chore/version-branch-model`，文档 `feature/docs-readme`）
-- [x] `test` 分支跑端到端演练（假 vault）：scout(fixture) → tailor → apply(假表单) → sync-gmail(假邮件) → prep(假网页) → morning-brief → Excel（`tests/test_e2e.py`：2026-12-20 把 `test` 快进到 develop `798d6d8`，演练 2 项通过；`test` 上完整 CI：5663 通过 / 1 跳过，gitleaks 全历史无泄露）
+- [x] `test` 分支跑端到端演练（假 vault）：scout(fixture) → tailor → apply(假表单) → sync-gmail(假邮件) → prep(假网页) → morning-brief → Excel（`tests/test_e2e.py`：2026-12-20 把 `test` 快进到 develop `798d6d8`，演练 2 项通过；`test` 上完整 CI：5663 通过 / 1 跳过，gitleaks 全历史无泄露。当天 03:07 起演练失败：示例 vault 里写死的截止日（12-22、12-24）进了晨报摘要，挤掉了演练岗位自己的截止日；改成演练前清掉示例截止日，并让测试浏览器带看门狗、整组退出（此前有两组无头 Chromium 残留约 11.5 小时，已停掉）。修复和文档终审发现的命令行问题合并后，`test` 快进到 `d85de3a`：演练 2 项通过、无残留浏览器，完整 CI 通过，gitleaks 全历史 173 个提交无泄露）
 - [x] `security-reviewer` 全仓审计：`gitleaks detect` 全历史无泄露（每次 CI 都扫全历史）、`pip-audit` 无已知漏洞（2026-12-19）、权限最小化（`.claude/settings.json` 的收紧建议见「需要我手动做」#7，由你决定）
 - [x] `code-reviewer` 全仓审查，修复高优先级问题（按模块拆成 3 个修复分支，每轮都由独立复核员实测；简历 / Gmail 分支 12 轮）
 - [x] `ui-ux-designer` 全面走查（第 6 部分清单逐项打勾），修复问题（`fix/ux-consistency` 6 轮 + 清理分支；只能在真实 Obsidian 里确认的项目列在「需要我手动做」#3）

@@ -82,9 +82,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 - `/sync-gmail` never sets Offer: an offer-like mail is always 待人工确认 with a suggested
-  `landed vault set-status <job_id> Offer --date <mail day>` command; an offer or Congratulations
-  / 恭喜 next to a rejection is a conflict and is never applied. Rejections, OA and interview
-  invites still update on strong evidence.
+  `landed vault set-status --date <mail day> <job_id> Offer` step (first recording Onsite when the
+  job is not there yet); an offer or Congratulations / 恭喜 next to a rejection is a conflict and
+  is never applied. Rejections, OA and interview invites still update on strong evidence.
 - `LANDED_TIMEZONE` defaults to the system time zone (an existing uncommented line in `.env`
   stays explicit); `doctor`, the briefing and the scheduler share one detector, and `doctor`
   shows a half-hour or unnamed zone with an offset stand-in.
@@ -175,3 +175,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   page); log redaction covers 7-digit local numbers, SSNs and messenger handles; new job and
   company note headings are made safe; fix texts no longer mention `tests/fixtures`; Excel salary
   display; a flaky signal-handler test no longer depends on inherited handlers.
+- Stage 10: a 待人工确认 item never suggests a status change the state machine refuses (it names
+  the steps, or says no change is needed) and names one job only on strong evidence; an explicit
+  phone-screen invite next to a rejection or an offer is a rule conflict instead of an applied
+  Rejected (replies and quoted text do not count); "sub-260 ms" is reported once; `schedule
+  status` ignores the shell's `TZ`; paste-safe `resume preview` and `scout run --dry-run` hints;
+  test browsers run in their own process group with a watchdog, so a killed test run never leaves
+  a headless Chromium behind; the end-to-end rehearsal no longer depends on today's date.
