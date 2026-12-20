@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -97,7 +98,7 @@ def tailored_for(tmp_path: Path, job_id: str, *, mutate: Any = None) -> Path:
 
 
 def test_facts_lists_the_bank(vault: VaultPaths, tmp_path: Path) -> None:
-    out = tmp_path / "bank.json"
+    out = vault.state_dir / "resume" / "bank.json"
     result, data = run_json("resume", "facts", "--out", str(out))
     assert result.exit_code == 0, result.output
     assert data["ok"] and data["facts"] > 20 and data["entries"] >= 4
@@ -129,7 +130,7 @@ def test_audit_passes_and_fails_with_exit_4(vault: VaultPaths, tmp_path: Path) -
     assert data["error"]["details"]["violations"]
     human = run("resume", "audit", str(bad))
     assert human.exit_code == 4
-    assert "无法追溯的内容" in human.stdout
+    assert "无法追溯的内容" in human.stderr
 
 
 def test_audit_rejects_malformed_json(vault: VaultPaths, tmp_path: Path) -> None:
@@ -196,7 +197,7 @@ def test_build_with_job_updates_the_vault(vault: VaultPaths, tmp_path: Path) -> 
     assert ats.exit_code == 0, ats.output
     assert report["keywords"] and 0 <= report["coverage_after"] <= 1
 
-    png = tmp_path / "preview.png"
+    png = vault.state_dir / "preview.png"
     prev, info = run_json("resume", "preview", str(pdf), "--out", str(png))
     assert prev.exit_code == 0 and info["pages"] == 1
     assert png.read_bytes()[:4] == b"\x89PNG"
@@ -205,7 +206,10 @@ def test_build_with_job_updates_the_vault(vault: VaultPaths, tmp_path: Path) -> 
 @needs_renderer
 @pytest.mark.pdf
 def test_build_without_job_writes_next_to_json(vault: VaultPaths, tmp_path: Path) -> None:
-    path = tailored_for(tmp_path, TAILSPIN_ID)
+    draft = tailored_for(tmp_path, TAILSPIN_ID)
+    path = vault.state_dir / "tailored" / draft.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(draft.read_bytes())
     result = run("resume", "build", str(path), "--template", "compact_pro", "--no-fit")
     assert result.exit_code == 0, result.output
     assert path.with_suffix(".pdf").is_file()
@@ -318,8 +322,8 @@ def test_build_with_job_refuses_output_outside_the_vault(
     result, data = run_json(
         "resume", "build", str(path), "--job", LITWARE_ID, "--out", str(outside)
     )
-    assert result.exit_code == 1
-    assert data["error"]["code"] == "vault_error"
+    assert result.exit_code == 2
+    assert data["error"]["code"] == "path_not_allowed"
     assert not fake_render and not outside.exists()
     assert not (vault.state_dir / "tailored" / f"{LITWARE_ID}.final.json").exists()
 
@@ -333,7 +337,8 @@ def test_build_with_job_refuses_a_symlinked_resume_folder(
     result, data = run_json(
         "resume", "build", str(tailored_for(tmp_path, LITWARE_ID)), "--job", LITWARE_ID
     )
-    assert result.exit_code == 1 and data["error"]["code"] == "vault_error"
+    assert result.exit_code == 2 and data["error"]["code"] == "path_not_allowed"
+    assert "符号链接" in data["error"]["why"]
     assert not fake_render
 
 
@@ -389,16 +394,20 @@ def test_ats_markdown_neutralises_markers() -> None:
     assert block.count(cli_resume.ATS_END) == 1
 
 
+SUFFIX, OUTSIDE, PROFILE = "invalid_output_path", "path_not_allowed", "vault_error"
+
+
 @pytest.mark.parametrize(
-    ("args", "suffix"),
+    ("args", "code"),
     [
-        (("resume", "facts", "--out", "{master}"), "json"),
-        (("resume", "facts", "--out", "{vault}/02_Jobs/note.json"), None),
-        (("resume", "build", "{draft}", "--out", "{master}"), "pdf"),
-        (("resume", "build", "{draft}", "--job", LITWARE_ID, "--out", "{master}"), "pdf"),
-        (("resume", "build", "{draft}", "--job", LITWARE_ID, "--out", "{vault}/x.pdf"), None),
-        (("resume", "preview", "{pdf}", "--out", "{vault}/02_Jobs/note.md"), "png"),
-        (("resume", "preview", "{pdf}", "--out", "{profile}/shot.png"), None),
+        (("resume", "facts", "--out", "{master}"), SUFFIX),
+        (("resume", "facts", "--out", "{vault}/02_Jobs/note.json"), OUTSIDE),
+        (("resume", "build", "{draft}", "--out", "{master}"), SUFFIX),
+        (("resume", "build", "{draft}", "--job", "{job}", "--out", "{master}"), SUFFIX),
+        (("resume", "build", "{draft}", "--job", "{job}", "--out", "{vault}/x.pdf"), OUTSIDE),
+        (("resume", "preview", "{pdf}", "--out", "{vault}/02_Jobs/note.md"), SUFFIX),
+        (("resume", "preview", "{pdf}", "--out", "{profile}/shot.png"), PROFILE),
+        (("resume", "preview", "{pdf}", "--out", "{vault}/02_Jobs/shot.png"), OUTSIDE),
     ],
 )
 def test_outputs_never_clobber_notes_or_the_master(
@@ -406,7 +415,7 @@ def test_outputs_never_clobber_notes_or_the_master(
     tmp_path: Path,
     fake_render: list[Path],
     args: tuple[str, ...],
-    suffix: str | None,
+    code: str,
 ) -> None:
     master = vault.master_resume
     before = master.read_bytes()
@@ -418,18 +427,14 @@ def test_outputs_never_clobber_notes_or_the_master(
         "profile": str(master.parent),
         "draft": str(tailored_for(tmp_path, LITWARE_ID)),
         "pdf": str(pdf),
+        "job": LITWARE_ID,
     }
-    note = vault.root / "02_Jobs" / "note.json"
-    if args[1] == "facts" and suffix is None:
-        # a .json inside the vault but outside the profile is allowed for facts
-        result, _ = run_json(*(a.format(**values) for a in args))
-        assert result.exit_code == 0 and note.is_file()
-        return
     result, data = run_json(*(a.format(**values) for a in args))
-    assert result.exit_code == 1, result.output
-    assert data["error"]["code"] in {"invalid_output_path", "vault_error"}
+    assert result.exit_code == (2 if code == OUTSIDE else 1), result.output
+    assert data["error"]["code"] == code
     assert master.read_bytes() == before
     assert not fake_render
+    assert not (vault.root / "02_Jobs" / "note.json").exists()
 
 
 # ── workflow state is never an output (review round 4) ─────────────────────────────────────
@@ -483,6 +488,9 @@ def test_outputs_never_replace_apply_or_intel_state(
     error = data["error"]
     assert error["code"] == "path_not_allowed"
     assert f".landed/{where}/" in error["what"] and error["why"] and error["fix"]
+    # the fix names this command's own folders, never "outside the vault" (scout's wording)
+    assert "vault 之外" not in error["fix"]
+    assert f"例如 `--out {vault_io.cli_path(vault.state_dir)}/" in error["fix"]
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
     assert not (folder / "new").exists()
     assert not list((vault.state_dir / "intel" / "search").iterdir())
@@ -532,6 +540,7 @@ def test_outputs_never_go_into_the_receipts_folder(
     assert error["code"] == "path_not_allowed"
     assert error["what"] == "不能把生成的文件写进 vault/99_Attachments/Receipts/"
     assert "只由 /apply 写入" in error["why"] and "--out" in error["fix"]
+    assert "vault 之外" not in error["fix"]
     after = sorted((p.relative_to(vault.receipts), p.read_bytes()) for p in folder.iterdir())
     assert after == before
     assert sorted(p.name for p in vault.receipts.iterdir()) == names  # no new-job/ either
@@ -549,12 +558,56 @@ def test_a_receipts_refusal_reads_like_any_landed_error(vault: VaultPaths, tmp_p
     assert "Traceback" not in text and not target.parent.exists()
 
 
-def test_outputs_next_to_the_receipts_folder_still_work(vault: VaultPaths) -> None:
+def test_outputs_next_to_the_receipts_folder_are_refused_as_outside(vault: VaultPaths) -> None:
+    """Next to Receipts/ is not Receipts/ (no receipts message), but it is not an output folder."""
     attachments = vault.receipts.parent
     for out in (attachments / "facts.json", attachments / "Receipts-old" / "facts.json"):
-        result, _ = run_json("resume", "facts", "--out", str(out))
-        assert result.exit_code == 0, result.output
-        assert out.is_file()
+        result, data = run_json("resume", "facts", "--out", str(out))
+        assert result.exit_code == 2, result.output
+        assert (
+            data["error"]["what"]
+            == f"输出文件只能放在 vault/.landed/resume/ 或 vault/.landed/facts*.json 里：{out.name}"
+        )
+        assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("args", "folders"),
+    [
+        (("resume", "facts"), "vault/.landed/resume/ 或 vault/.landed/facts*.json"),
+        (("resume", "build", "{draft}"), "vault/99_Attachments/Resumes/ 或 vault/.landed/"),
+        (("resume", "preview", "{pdf}"), "vault/99_Attachments/Resumes/ 或 vault/.landed/"),
+    ],
+    ids=["facts", "build", "preview"],
+)
+def test_a_refused_profile_output_names_the_allowed_folders(
+    vault: VaultPaths,
+    tmp_path: Path,
+    fake_render: list[Path],
+    args: tuple[str, ...],
+    folders: str,
+) -> None:
+    """01_Profile_Base/ is refused with the same fix as any other wrong place: only the command's
+    own folders, never 「vault 之外」."""
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(b"%PDF-1.7 stub")
+    values = {"pdf": str(pdf), "draft": str(tailored_for(tmp_path, LITWARE_ID))}
+    suffix = {"facts": ".json", "build": ".pdf", "preview": ".png"}[args[1]]
+    out = vault.master_resume.parent / f"generated{suffix}"
+    result, data = run_json(*(a.format(**values) for a in args), "--out", str(out))
+    assert result.exit_code == 1, result.output  # a VaultError, as before
+    error = data["error"]
+    assert error["what"] == "不能把生成的文件写进 01_Profile_Base/"
+    name = "facts.json" if args[1] == "facts" else f"x{suffix}"
+    drop = (
+        "或去掉 --out，只在终端列出事实、不写文件"
+        if args[1] == "facts"
+        else "或去掉 --out 用默认位置"
+    )
+    example = vault_io.cli_path(vault.state_dir / name)
+    assert error["fix"] == f"换成 {folders}，例如 `--out {example}`；{drop}。"
+    assert "vault 之外" not in error["fix"]
+    assert not out.exists() and not fake_render
 
 
 def test_outputs_elsewhere_in_dot_landed_still_work(vault: VaultPaths) -> None:
@@ -562,7 +615,7 @@ def test_outputs_elsewhere_in_dot_landed_still_work(vault: VaultPaths) -> None:
     result, _ = run_json("resume", "facts", "--out", str(out))
     assert result.exit_code == 0, result.output
     assert json.loads(out.read_text(encoding="utf-8"))["facts"]
-    lookalike = vault.state_dir / "applying" / "facts.json"
+    lookalike = vault.state_dir / "resume" / "applying" / "facts.json"
     result, _ = run_json("resume", "facts", "--out", str(lookalike))
     assert result.exit_code == 0 and lookalike.is_file()
 
@@ -591,3 +644,527 @@ def test_a_symlink_loop_as_output_is_a_usage_error(
     assert result.exit_code == 2, result.output
     assert data["error"]["code"] == "path_not_allowed"
     assert "无法解析" in data["error"]["what"]
+
+
+# ── review round s9: confined outputs, one PDF per job, coverage, audit list, overflow ────────
+
+LITWARE_NOTE = "2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services"
+WOODGROVE_ID = "woodgrove-bank-senior-software-engineer-core-banking-20261215"
+
+
+def run_at(columns: int, *args: str) -> Result:
+    return CliRunner().invoke(APP, list(args), env={"COLUMNS": str(columns), "NO_COLOR": "1"})
+
+
+def test_facts_out_never_replaces_a_file_outside_the_vault(
+    vault: VaultPaths, tmp_path: Path
+) -> None:
+    """`resume` is pre-approved for the agent: `--out` must not reach ~/.claude/settings.json."""
+    settings = tmp_path / "home" / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text('{"permissions": {"allow": []}}', encoding="utf-8")
+    before = settings.read_bytes()
+    result, data = run_json("resume", "facts", "--out", str(settings))
+    assert result.exit_code == 2, result.output
+    assert data["error"]["code"] == "path_not_allowed"
+    assert (
+        data["error"]["what"]
+        == "输出文件只能放在 vault/.landed/resume/ 或 vault/.landed/facts*.json 里：settings.json"
+    )
+    example = vault_io.cli_path(vault.state_dir / "facts.json")
+    assert f"`--out {example}`；或去掉 --out，只在终端列出事实、不写文件。" in data["error"]["fix"]
+    assert "默认位置" not in data["error"]["fix"]  # `facts` without --out writes no file
+    assert settings.read_bytes() == before
+
+    human = run("resume", "facts", "--out", str(settings))
+    assert human.exit_code == 2
+    assert "vault/.landed/resume/" in human.stderr and "为什么" in human.stderr
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "{tmp}/bank.json",
+        "{vault}/bank.json",
+        "{vault}/99_Attachments/Resumes/bank.json",
+        "{vault}/.landed/bank.json",  # .landed/ itself holds other state
+        "{vault}/.landed/tailored/" + LITWARE_ID + ".json",  # another job's draft
+        "{vault}/.landed/scout/facts.json",
+    ],
+)
+def test_facts_out_is_confined_to_its_own_files(
+    vault: VaultPaths, tmp_path: Path, where: str
+) -> None:
+    out = Path(where.format(tmp=tmp_path, vault=vault.root))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text('{"keep": true}', encoding="utf-8")
+    result, data = run_json("resume", "facts", "--out", str(out))
+    assert result.exit_code == 2, result.output
+    assert data["error"]["code"] == "path_not_allowed"
+    assert data["error"]["details"]["allowed"] == [
+        "vault/.landed/resume/",
+        "vault/.landed/facts*.json",
+    ]
+    assert out.read_text(encoding="utf-8") == '{"keep": true}'
+
+
+@pytest.mark.parametrize("name", ["facts.json", "resume/facts.json", "facts-2026-12-19.json"])
+def test_facts_out_into_its_own_files_works(vault: VaultPaths, name: str) -> None:
+    out = vault.state_dir / name
+    result, _ = run_json("resume", "facts", "--out", str(out))
+    assert result.exit_code == 0, result.output
+    assert json.loads(out.read_text(encoding="utf-8"))["facts"]
+
+
+def test_the_out_example_is_typed_from_the_current_folder(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review: the example was always `vault/.landed/x.pdf`, which only works from the vault's
+    parent folder; it is now relative to the current folder (absolute when the vault is not
+    below it), and the default-location fix names the allowed folders."""
+    draft = tailored_for(tmp_path, TAILSPIN_ID)
+    monkeypatch.chdir(tmp_path)  # the vault is tmp_path/vault
+    _result, data = run_json("resume", "build", str(draft))
+    assert data["error"]["fix"] == (
+        "默认位置在输入文件旁边，不在 vault/99_Attachments/Resumes/ 或 vault/.landed/ 里："
+        "用 `--out vault/.landed/x.pdf` 指定输出位置。"
+    )
+    monkeypatch.chdir(vault.root / "02_Jobs")
+    _result, data = run_json("resume", "build", str(draft))
+    assert f"`--out {vault.state_dir.resolve() / 'x.pdf'}`" in data["error"]["fix"]
+    assert not fake_render
+
+
+def test_facts_out_relative_to_the_vault_still_works(
+    vault: VaultPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # the vault is tmp_path/vault
+    result, _ = run_json("resume", "facts", "--out", "vault/.landed/facts.json")
+    assert result.exit_code == 0, result.output
+    assert json.loads((vault.state_dir / "facts.json").read_text(encoding="utf-8"))["facts"]
+
+
+@pytest.fixture
+def fake_preview(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    written: list[Path] = []
+
+    def preview(pdf: Path, out: Path, *, page: int = 0, scale: float = 2.0) -> Path:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"\x89PNG stub")
+        written.append(out)
+        return out
+
+    check = resume_engine.PageCheck(
+        pages=1, fits=True, overflow_lines=0, overflow_height_pt=0.0, page_height_pt=792.0
+    )
+    monkeypatch.setattr(resume_engine, "preview_png", preview)
+    monkeypatch.setattr(resume_engine, "check_pages", lambda *_: check)
+    return written
+
+
+def test_preview_out_is_confined(
+    vault: VaultPaths, tmp_path: Path, fake_preview: list[Path]
+) -> None:
+    outside_pdf = tmp_path / "cv.pdf"
+    outside_pdf.write_bytes(b"%PDF-1.7 stub")
+    result, data = run_json("resume", "preview", str(outside_pdf), "--out", str(tmp_path / "a.png"))
+    assert result.exit_code == 2 and data["error"]["code"] == "path_not_allowed"
+    assert data["error"]["details"]["allowed"] == [
+        "vault/99_Attachments/Resumes/",
+        "vault/.landed/",
+    ]
+    # the default (next to a PDF outside the vault) is refused too, with a fix that works
+    result, data = run_json("resume", "preview", str(outside_pdf))
+    assert result.exit_code == 2 and data["error"]["code"] == "path_not_allowed"
+    assert data["error"]["fix"] == (
+        "默认位置在输入文件旁边，不在 vault/99_Attachments/Resumes/ 或 vault/.landed/ 里："
+        f"用 `--out {vault_io.cli_path(vault.state_dir / 'x.png')}` 指定输出位置。"
+    )
+    assert "去掉 --out" not in data["error"]["fix"]
+    assert not fake_preview and not outside_pdf.with_suffix(".png").exists()
+
+    shot = vault.state_dir / "shot.png"
+    result, _ = run_json("resume", "preview", str(outside_pdf), "--out", str(shot))
+    assert result.exit_code == 0, result.output
+    vault.resumes.mkdir(parents=True, exist_ok=True)
+    inside = vault.resumes / "cv.pdf"
+    inside.write_bytes(b"%PDF-1.7 stub")
+    result, data = run_json("resume", "preview", str(inside))
+    assert result.exit_code == 0, result.output
+    assert fake_preview == [shot, inside.with_suffix(".png")]
+
+
+def test_build_out_is_confined(vault: VaultPaths, tmp_path: Path, fake_render: list[Path]) -> None:
+    draft = tailored_for(tmp_path, TAILSPIN_ID)
+    result, data = run_json("resume", "build", str(draft), "--out", str(tmp_path / "cv.pdf"))
+    assert result.exit_code == 2 and data["error"]["code"] == "path_not_allowed"
+    result, data = run_json("resume", "build", str(draft))  # default: next to an outside draft
+    example = vault_io.cli_path(vault.state_dir / "x.pdf")
+    assert result.exit_code == 2 and f"--out {example}`" in data["error"]["fix"]
+    assert not fake_render
+    for out in (vault.state_dir / "cv.pdf", vault.resumes / "cv.pdf"):
+        result, data = run_json("resume", "build", str(draft), "--out", str(out))
+        assert result.exit_code == 0, result.output
+        assert Path(data["pdf"]) == out
+    assert fake_render == [vault.state_dir / "cv.pdf", vault.resumes / "cv.pdf"]
+
+
+def _second_litware(vault: VaultPaths) -> str:
+    """A second Litware job of the same day: the vault names its note ``…-2.md``."""
+    note = vault.root / "02_Jobs" / f"{LITWARE_NOTE}.md"
+    twin_id = f"{LITWARE_ID}-2"
+    text = note.read_text(encoding="utf-8").replace(LITWARE_ID, twin_id)
+    (note.parent / f"{LITWARE_NOTE}-2.md").write_text(text, encoding="utf-8")
+    return twin_id
+
+
+def test_two_jobs_of_one_day_get_their_own_pdf(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path]
+) -> None:
+    twin_id = _second_litware(vault)
+    first, one = run_json(
+        "resume", "build", str(tailored_for(tmp_path, LITWARE_ID)), "--job", LITWARE_ID
+    )
+    assert first.exit_code == 0, first.output
+    second, two = run_json(
+        "resume", "build", str(tailored_for(tmp_path, twin_id)), "--job", twin_id
+    )
+    assert second.exit_code == 0, second.output
+    assert Path(one["pdf"]) == vault.resumes / f"{LITWARE_NOTE}.pdf"
+    assert Path(two["pdf"]) == vault.resumes / f"{LITWARE_NOTE}-2.pdf"
+    assert vault_io.find_job(vault, LITWARE_ID).job.resume_pdf == (
+        f"[[99_Attachments/Resumes/{LITWARE_NOTE}.pdf]]"
+    )
+    assert vault_io.find_job(vault, twin_id).job.resume_pdf == (
+        f"[[99_Attachments/Resumes/{LITWARE_NOTE}-2.pdf]]"
+    )
+
+
+def test_build_never_overwrites_another_jobs_pdf(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path]
+) -> None:
+    # Woodgrove (Tailored) already links its résumé; Litware (Discovered) must not replace it
+    vault.resumes.mkdir(parents=True, exist_ok=True)
+    woodgrove = vault_io.find_job(vault, WOODGROVE_ID)
+    theirs = vault.root / wikilink_path(woodgrove.job.resume_pdf)
+    theirs.write_bytes(b"%PDF-1.7 woodgrove")
+    draft = str(tailored_for(tmp_path, LITWARE_ID))
+
+    result, data = run_json("resume", "build", draft, "--job", LITWARE_ID, "--out", str(theirs))
+    assert result.exit_code == 1, result.output
+    assert data["error"]["code"] == "vault_error"
+    assert data["error"]["details"]["owner"] == WOODGROVE_ID
+    assert theirs.read_bytes() == b"%PDF-1.7 woodgrove" and not fake_render
+
+    # a note pointing at the name Litware would use by default (older naming): a _v2 file
+    note = woodgrove.path.read_text(encoding="utf-8")
+    woodgrove.path.write_text(note.replace(theirs.name, f"{LITWARE_NOTE}.pdf"), encoding="utf-8")
+    taken = vault.resumes / f"{LITWARE_NOTE}.pdf"
+    taken.write_bytes(b"%PDF-1.7 woodgrove")
+    result, data = run_json("resume", "build", draft, "--job", LITWARE_ID)
+    assert result.exit_code == 0, result.output
+    assert Path(data["pdf"]) == vault.resumes / f"{LITWARE_NOTE}_v2.pdf"
+    assert taken.read_bytes() == b"%PDF-1.7 woodgrove"
+
+
+def wikilink_path(link: str | None) -> str:
+    assert link
+    return link.removeprefix("[[").removesuffix("]]")
+
+
+def test_every_coverage_figure_uses_one_half_up_formatter(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5/8 before and 3/8 after: the table, the note and `resume ats` all say 63% → 38%."""
+    eight = ["Go", "Kafka", "PostgreSQL", "Java", "Raft", "Rust", "C++", "Paxos"]
+    monkeypatch.setattr(cli_resume, "extract_keywords", lambda *_, **__: list(eight))
+    draft = str(tailored_for(tmp_path, LITWARE_ID))
+    built = run("resume", "build", draft, "--job", LITWARE_ID)
+    assert built.exit_code == 0, built.output
+    assert "ATS 关键词覆盖  63% → 38%" in built.stdout
+    note = vault_io.read_note(vault_io.find_job(vault, LITWARE_ID).path).content
+    assert "覆盖率 63% → 38%" in note
+    ats = run("resume", "ats", "--job", LITWARE_ID)
+    assert "ATS 关键词覆盖  63% → 38%" in ats.stdout
+    assert "62%" not in built.stdout + note + ats.stdout
+
+
+def test_ats_uses_the_keyword_set_of_build(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path]
+) -> None:
+    draft = str(tailored_for(tmp_path, LITWARE_ID))
+    built, data = run_json("resume", "build", draft, "--job", LITWARE_ID)
+    assert built.exit_code == 0, built.output
+    ats, report = run_json("resume", "ats", "--job", LITWARE_ID)
+    assert ats.exit_code == 0, ats.output
+    assert report["keywords"] == data["ats"]["keywords"]
+    assert {"retries", "design reviews"} <= set(report["keywords"])  # the draft's target words
+    assert report["coverage_after"] == data["ats"]["coverage_after"]
+
+
+def test_a_coverage_drop_is_a_warning(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path]
+) -> None:
+    draft = str(tailored_for(tmp_path, LITWARE_ID))
+    built, data = run_json("resume", "build", draft, "--job", LITWARE_ID)
+    assert built.exit_code == 0, built.output
+    assert data["ats"]["lost"] and "Java" in data["ats"]["lost"]
+    assert any(w.startswith("ATS 关键词覆盖率下降：67% → 17%") for w in data["warnings"])
+    human = run("resume", "build", draft, "--job", LITWARE_ID)
+    assert "! ATS 关键词覆盖率下降：67% → 17%（定制后少了 " in human.stdout
+    note = vault_io.read_note(vault_io.find_job(vault, LITWARE_ID).path).content
+    assert "! ATS 关键词覆盖率下降：67% → 17%" in note
+    _, report = run_json("resume", "ats", "--job", LITWARE_ID)
+    assert report["warnings"] and report["warnings"][0].startswith("ATS 关键词覆盖率下降")
+    assert "! ATS 关键词覆盖率下降" in run("resume", "ats", "--job", LITWARE_ID).stdout
+
+
+def test_a_failed_audit_lists_every_problem_in_full(vault: VaultPaths, tmp_path: Path) -> None:
+    def fabricate(d: dict[str, Any]) -> None:
+        bullets = d["sections"][0]["entries"][0]["bullets"]
+        bullets[0]["text"] = "Cut p99 latency by 97% with Rust across every storage service."
+
+    bad = str(tailored_for(tmp_path, TAILSPIN_ID, mutate=fabricate))
+    _, data = run_json("resume", "audit", bad)
+    violations = data["error"]["details"]["violations"]
+    assert violations
+    human = run_at(80, "resume", "audit", bad)
+    assert human.exit_code == 4
+    assert human.stdout == ""
+    err = human.stderr
+    assert err.lstrip().startswith("✗ "), err  # the result first, then the list
+    assert err.index("✗ ") < err.index("无法追溯的内容") < err.index("1. ")
+    flat = "".join(err.split())
+    for v in violations:
+        assert v["kind"] not in err  # codes stay in --json
+        assert "".join(v["detail"].split()) in flat  # the whole sentence, wrapped not cut
+        assert "".join(v["location"].split()) in flat
+    assert "数字无出处" in err
+    assert "…" not in err
+    assert all(not line.endswith(" ") for line in err.splitlines())
+
+
+def test_a_two_page_no_fit_build_is_a_warning_result(
+    vault: VaultPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def render(tailored: Any, out: Path, **_: Any) -> resume_engine.RenderResult:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"%PDF-1.7 stub")
+        check = resume_engine.PageCheck(
+            pages=2, fits=False, overflow_lines=7, overflow_height_pt=90.0, page_height_pt=792.0
+        )
+        return resume_engine.RenderResult(
+            pdf_path=out, renderer="chromium", template="modern_clean", density=0, check=check
+        )
+
+    layer = resume_engine.TextLayerReport(ok=True, missing=[], order_ok=True, chars=100)
+
+    def fit(tailored: Any, out: Path, **kw: Any) -> resume_engine.FitResult:
+        return resume_engine.FitResult(
+            tailored=tailored, render=render(tailored, out, **kw), actions=[]
+        )
+
+    monkeypatch.setattr(resume_engine, "render_pdf", render)
+    monkeypatch.setattr(resume_engine, "fit_to_one_page", fit)
+    monkeypatch.setattr(resume_engine, "verify_text_layer", lambda *a, **k: layer)
+    draft = str(tailored_for(tmp_path, TAILSPIN_ID))
+    out = str(vault.state_dir / "cv.pdf")
+    human = run("resume", "build", draft, "--no-fit", "--out", out)
+    assert human.exit_code == 0, human.output
+    first = human.stdout.splitlines()[0]
+    assert first.startswith("! 简历已生成，但超过一页：2 页"), human.stdout
+    assert "✓" not in human.stdout
+    assert "vault/.landed/cv.pdf" in human.stdout
+    assert "--no-fit" in human.stdout  # the fix says how to get one page
+    _, data = run_json("resume", "build", draft, "--no-fit", "--out", out)
+    assert data["fits"] is False and data["pages"] == 2
+    assert any("超过一页" in w for w in data["warnings"])
+    # fitted and still too long: the fix does not suggest dropping --no-fit
+    fitted, data = run_json("resume", "build", draft, "--out", out)
+    assert fitted.exit_code == 0, fitted.output
+    assert data["fits"] is False
+    assert not any("--no-fit" in w for w in data["warnings"])
+
+
+@pytest.mark.parametrize("columns", [100, 80, 60, 40])
+def test_templates_show_the_whole_sample_path(vault: VaultPaths, columns: int) -> None:
+    result = run_at(columns, "resume", "templates")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.count("（默认）") == 1  # on the name only, not in the description too
+    lines = result.stdout.splitlines()
+    for name in resume_engine.TEMPLATES:
+        # whole, on one line: a short project-relative path, never cut or folded
+        assert any(f"docs/assets/resume_{name}.png" in line for line in lines), result.stdout
+    assert "…" not in result.stdout
+    assert all(len(line.rstrip()) <= columns for line in lines if "docs/assets/" not in line)
+    assert not any(line.lstrip().startswith(("，", "。", "、")) for line in lines)
+    if columns == 80:
+        assert any("说明" in line and "示例图" in line for line in lines)  # still one table
+    _, data = run_json("resume", "templates")
+    assert data["templates"][0]["sample"].endswith(".png")  # absolute in JSON
+    assert data["templates"][0]["sample_rel"].startswith("docs/assets/")
+
+
+# ── review round s9 (second pass) ───────────────────────────────────────────────────────────
+
+
+def test_a_shortest_path_link_still_owns_its_pdf(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path]
+) -> None:
+    """``[[x.pdf]]`` (Obsidian's shortest-path link) points at 99_Attachments/Resumes/x.pdf."""
+    vault.resumes.mkdir(parents=True, exist_ok=True)
+    woodgrove = vault_io.find_job(vault, WOODGROVE_ID)
+    note = woodgrove.path.read_text(encoding="utf-8")
+    old = wikilink_path(woodgrove.job.resume_pdf)
+    woodgrove.path.write_text(note.replace(old, f"{LITWARE_NOTE}.pdf"), encoding="utf-8")
+    theirs = vault.resumes / f"{LITWARE_NOTE}.pdf"
+    theirs.write_bytes(b"%PDF-1.7 woodgrove")
+    draft = str(tailored_for(tmp_path, LITWARE_ID))
+
+    result, data = run_json("resume", "build", draft, "--job", LITWARE_ID, "--out", str(theirs))
+    assert result.exit_code == 1 and data["error"]["details"]["owner"] == WOODGROVE_ID
+    result, data = run_json("resume", "build", draft, "--job", LITWARE_ID)
+    assert result.exit_code == 0, result.output
+    assert Path(data["pdf"]).name == f"{LITWARE_NOTE}_v2.pdf"
+    assert theirs.read_bytes() == b"%PDF-1.7 woodgrove"
+
+
+def test_the_next_step_never_splits_the_pdf_path(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # the vault is ./vault: the path is relative
+    draft = str(tailored_for(tmp_path, LITWARE_ID))
+    result = run_at(90, "resume", "build", draft, "--job", LITWARE_ID)
+    assert result.exit_code == 0, result.output
+    name = f"{LITWARE_NOTE}.pdf"
+    lines = result.stdout.splitlines()
+    step = next(i for i, line in enumerate(lines) if "下一步" in line)
+    assert any(
+        f"landed resume preview vault/99_Attachments/Resumes/{name}" in line
+        for line in lines[step : step + 2]
+    )
+
+
+def test_an_over_one_page_build_shows_the_path_before_the_fix(
+    vault: VaultPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def render(tailored: Any, out: Path, **_: Any) -> resume_engine.RenderResult:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"%PDF-1.7 stub")
+        check = resume_engine.PageCheck(
+            pages=2, fits=False, overflow_lines=7, overflow_height_pt=90.0, page_height_pt=792.0
+        )
+        return resume_engine.RenderResult(
+            pdf_path=out, renderer="chromium", template="modern_clean", density=0, check=check
+        )
+
+    layer = resume_engine.TextLayerReport(ok=True, missing=[], order_ok=True, chars=100)
+    monkeypatch.setattr(resume_engine, "render_pdf", render)
+    monkeypatch.setattr(resume_engine, "verify_text_layer", lambda *a, **k: layer)
+    out = str(vault.state_dir / "cv.pdf")
+    human = run(
+        "resume", "build", str(tailored_for(tmp_path, TAILSPIN_ID)), "--no-fit", "--out", out
+    )
+    lines = human.stdout.splitlines()
+    assert lines[0].startswith("! 简历已生成，但超过一页")
+    assert lines[1].strip() == "vault/.landed/cv.pdf"
+    assert lines[2].lstrip().startswith("修复：")
+
+
+# ── review round s9 (third pass) ──────────────────────────────────────────────────────────────
+
+
+def test_the_next_step_path_works_from_the_current_folder(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """User-guide repro: with LANDED_VAULT_PATH=<tmp>/vault the step said
+    `landed resume preview vault/…`, which fails with 找不到 PDF from any other folder."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    draft = str(tailored_for(tmp_path, LITWARE_ID))
+    result = run_at(400, "resume", "build", draft, "--job", LITWARE_ID)
+    assert result.exit_code == 0, result.output
+    step = next(line for line in result.stdout.splitlines() if "下一步" in line)
+    assert step.startswith("  下一步：landed resume preview ") and "`" not in step, step
+    shown = shlex.split(step.split("landed resume preview ", 1)[1].rsplit(" 生成预览图", 1)[0])[0]
+    assert Path(shown).is_absolute() and Path(shown).is_file(), step
+    assert Path(shown).resolve() == fake_render[-1].resolve()
+
+
+def test_missing_pdfs_have_their_own_error_titles(vault: VaultPaths, tmp_path: Path) -> None:
+    """User-guide repro: both errors were titled 「简历 PDF 生成失败」 (nothing was generated)."""
+    preview = run("resume", "preview", str(tmp_path / "missing.pdf"))
+    assert preview.exit_code == 1
+    assert "找不到要预览的 PDF" in preview.output and "生成失败" not in preview.output
+    ats = run("resume", "ats", "--job", LITWARE_ID)
+    assert ats.exit_code == 1
+    assert "还没有可对比的简历 PDF" in ats.output and "生成失败" not in ats.output
+
+
+def test_ats_says_which_keyword_set_it_used(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path]
+) -> None:
+    draft = str(tailored_for(tmp_path, LITWARE_ID))
+    assert run("resume", "build", draft, "--job", LITWARE_ID).exit_code == 0
+    same = run("resume", "ats", "--job", LITWARE_ID)
+    assert f"{LITWARE_ID}.final.json 的 target_keywords，与 `resume build` 相同" in same.stdout
+    _, data = run_json("resume", "ats", "--job", LITWARE_ID)
+    assert data["keyword_draft"].endswith(f"{LITWARE_ID}.final.json")
+    (vault.state_dir / "tailored" / f"{LITWARE_ID}.final.json").unlink()
+    jd_only = run("resume", "ats", "--job", LITWARE_ID)
+    assert "关键词来源：只有 JD" in jd_only.stdout
+    _, data = run_json("resume", "ats", "--job", LITWARE_ID)
+    assert data["keyword_draft"] is None
+
+
+# ── review round s9 (fourth pass) ─────────────────────────────────────────────────────────────
+
+
+def test_a_missing_ats_pdf_path_says_to_check_the_path(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review: `resume ats --pdf missing.pdf` said to rebuild; the typed path is what is wrong."""
+    monkeypatch.chdir(tmp_path)
+    result, data = run_json("resume", "ats", "--job", LITWARE_ID, "--pdf", "missing.pdf")
+    assert result.exit_code == 1
+    assert "检查 --pdf 的路径" in data["error"]["fix"]
+    assert "resume build" not in data["error"]["fix"]
+    assert str(tmp_path) in data["error"]["why"]
+    # a note whose resume_pdf file is gone still says to rebuild
+    draft = str(tailored_for(tmp_path, LITWARE_ID))
+    assert run("resume", "build", draft, "--job", LITWARE_ID).exit_code == 0
+    fake_render[-1].unlink()
+    result, data = run_json("resume", "ats", "--job", LITWARE_ID)
+    assert result.exit_code == 1
+    assert "resume build" in data["error"]["fix"]
+
+
+def test_ats_json_paths_are_both_absolute(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review: `pdf` echoed the typed --pdf (relative) while `keyword_draft` was absolute."""
+    draft = str(tailored_for(tmp_path, LITWARE_ID))
+    assert run("resume", "build", draft, "--job", LITWARE_ID).exit_code == 0
+    monkeypatch.chdir(fake_render[-1].parent)
+    _, data = run_json("resume", "ats", "--job", LITWARE_ID, "--pdf", fake_render[-1].name)
+    for key in ("pdf", "keyword_draft"):
+        assert Path(data[key]).is_absolute(), data[key]
+        assert Path(data[key]) == Path(data[key]).resolve()
+    assert Path(data["pdf"]) == fake_render[-1].resolve()
+
+
+def test_ats_notes_wrap_under_their_text(
+    vault: VaultPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review: the long `i 关键词来源` / `仍未覆盖` lines wrapped back to column 0."""
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(b"%PDF-1.4 placeholder")
+    monkeypatch.setattr(resume_engine, "extract_text", lambda _path: "Python")
+    result = run_at(48, "resume", "ats", "--job", LITWARE_ID, "--pdf", str(pdf))
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    for label in ("关键词来源", "仍未覆盖"):
+        start = next(i for i, line in enumerate(lines) if line.startswith(f"i {label}"))
+        rest = lines[start + 1 :]
+        assert rest and rest[0].startswith("  ") and rest[0].strip(), lines

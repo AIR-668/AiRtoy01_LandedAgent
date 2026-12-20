@@ -451,7 +451,7 @@ def list_command(
             else:
                 _next_step(
                     "运行 ",
-                    "landed vault new-job --company … --role …",
+                    "landed vault new-job --company <公司> --role <岗位>",
                     " 新建一个，或用 ",
                     "/scout",
                     " 搜索。",

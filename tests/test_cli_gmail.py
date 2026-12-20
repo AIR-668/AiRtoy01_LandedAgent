@@ -119,6 +119,7 @@ def test_setup_is_refused_when_headless(landed_home: Path, value: str) -> None:
     assert result.exit_code == 5
     assert data["ok"] is False
     assert data["error"]["code"] == "headless_not_allowed"
+    assert "`landed setup gmail`" in data["error"]["fix"]
     assert not (landed_home / "token.json").exists()
 
 
@@ -457,15 +458,54 @@ def test_no_llm_keeps_mail_on_this_machine(monkeypatch: pytest.MonkeyPatch) -> N
     assert seen["use_llm"] is True
 
 
-def test_apply_fixture_is_refused_headless_and_needs_a_fixture(tmp_path: Path) -> None:
+def test_apply_fixture_is_refused_headless_and_needs_a_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     before = vault_bytes(tmp_path)
     result, data = run_json(
         "gmail", "sync", "--fixture", str(FIXTURE), "--apply-fixture", env={"LANDED_HEADLESS": "1"}
     )
     assert result.exit_code == 5
     assert data["error"]["code"] == "headless_not_allowed"
+    # the fix is the same replay run by you, never `landed setup gmail`
+    fix = data["error"]["fix"]
+    shown = vault_io.cli_path(FIXTURE)  # from the current folder, as the résumé next step
+    assert f"`landed gmail sync --fixture {shown} --apply-fixture`" in fix
+    assert "setup gmail" not in fix and "LANDED_HEADLESS" in fix
+    assert vault_bytes(tmp_path) == before
+    _result, data = run_json(
+        "gmail",
+        "sync",
+        "--fixture",
+        str(FIXTURE),
+        "--days",
+        "30",
+        "--apply-fixture",
+        env={"LANDED_HEADLESS": "1"},
+    )
+    assert f"--fixture {shown} --days 30 --apply-fixture`" in data["error"]["fix"]
+    monkeypatch.chdir(FIXTURE.parent)  # a relative --fixture is shown from where you are
+    _result, data = run_json(
+        "gmail", "sync", "--fixture", FIXTURE.name, "--apply-fixture", env={"LANDED_HEADLESS": "1"}
+    )
+    assert f"`landed gmail sync --fixture {FIXTURE.name} --apply-fixture`" in data["error"]["fix"]
+    monkeypatch.chdir(tmp_path)
+    _result, data = run_json(
+        "gmail", "sync", "--fixture", str(FIXTURE), "--apply-fixture", env={"LANDED_HEADLESS": "1"}
+    )
+    assert f"--fixture {FIXTURE.resolve()} --apply-fixture`" in data["error"]["fix"]
     assert vault_bytes(tmp_path) == before
     assert run("gmail", "sync", "--apply-fixture").exit_code == 2
+
+
+@pytest.mark.parametrize("columns", [60, 80])
+def test_the_blocked_fix_keeps_its_command_on_one_line(columns: int) -> None:
+    """Review: the forced command was printed with a plain wrap and split across two lines."""
+    out = run("gmail", "sync", "--fixture", str(FIXTURE), env={"COLUMNS": str(columns)}).stdout
+    assert "! Litware Cloud：状态未改（Discovered 不能直接改为 Applied）" in out
+    [command] = [line for line in out.splitlines() if "set-status --force" in line]
+    assert command.lstrip().startswith(("修复：`landed vault set-status --force ", "`landed"))
+    assert command.rstrip().endswith(" <状态>`"), out
 
 
 def test_apply_fixture_updates_the_vault(tmp_path: Path) -> None:
@@ -478,15 +518,15 @@ def test_apply_fixture_updates_the_vault(tmp_path: Path) -> None:
     assert "→ Applied ▸ ◉ Onsite" in out
     assert "OA 截止 2026-12-28（还剩 9 天）" in out
     assert "! Litware Cloud：状态未改（Discovered 不能直接改为 Applied）" in out
+    # options first (the placeholder ends the command) and the command is never split
+    forced = [line for line in out.splitlines() if "set-status --force" in line]
+    assert len(forced) == 1 and forced[0].rstrip().endswith(" <状态>`"), out
     assert (
         "! 5 封新邮件待你确认，已写入今日晨报  vault/05_Daily_Briefings/2026-12-19_Briefing.md"
         in out
     )
     assert "2026-12-17  proseware.example     申请确认：没有找到对应的岗位笔记" in out
-    assert (
-        '下一步：打开晨报逐条确认；确认后运行 `landed vault set-status <job_id> <状态> --note "…"`'
-        in out
-    )
+    assert "下一步：打开晨报逐条确认；确认后运行 `landed vault set-status <job_id> <状态>`" in out
     prep = [line.strip() for line in out.splitlines() if line.strip().startswith("/prep ")]
     assert prep == [
         f"/prep {FABRIKAM} --stage Screen --date 2026-12-22",
@@ -633,6 +673,41 @@ def test_classify_json_and_table() -> None:
     assert "置信度" in human and "证据 · 岗位" in human
     narrow = run("gmail", "classify", str(FIXTURE), env={"COLUMNS": "90"}).stdout
     assert "2026-12-17" in narrow and "置信度" in narrow
+
+
+@pytest.mark.parametrize(
+    ("vault_name", "sender"),
+    [
+        ("O’Reilly Labs", "O'Reilly Labs Recruiting"),
+        ("O'Reilly Labs", "O’Reilly Labs Recruiting"),
+    ],
+    ids=["curly-vault", "curly-sender"],
+)
+def test_classify_prefilters_names_with_straight_quotes_like_sync(
+    tmp_path: Path, vault_name: str, sender: str
+) -> None:
+    """Review: classify compared the raw vault name and sender, so a curly apostrophe on one side
+    dropped a mail that ``gmail sync`` keeps (``company_name``)."""
+    vault = get_settings().paths
+    (vault.companies / f"{vault_name}.md").write_text(
+        f'---\ntype: company\nname: "{vault_name}"\ndomains: []\n---\n\n# {vault_name}\n',
+        encoding="utf-8",
+    )
+    message = {
+        "message_id": "q1-oreilly",
+        "thread_id": "t-q1-oreilly",
+        "sender": sender,
+        "sender_domain": "example.com",
+        "subject": "Hello again",
+        "snippet": "Thanks for chatting with us yesterday.",
+        "date": "2026-12-18T19:00:00Z",
+        "labels": ["INBOX"],
+    }
+    path = tmp_path / "one.json"
+    path.write_text(json.dumps({"messages": [message]}, ensure_ascii=False), encoding="utf-8")
+    result, data = run_json("gmail", "classify", str(path))
+    assert result.exit_code == 0, result.stdout
+    assert data["messages"][0]["prefilter"] == {"keep": True, "reason": "company_name"}
 
 
 def test_classify_without_a_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

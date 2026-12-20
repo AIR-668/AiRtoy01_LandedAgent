@@ -14,17 +14,17 @@ import json
 import logging
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 import typer
 from pydantic import ValidationError
+from rich.cells import cell_len
 from rich.padding import Padding
 from rich.text import Text
 
 from landed_agent import resume_engine, ui, vault_io
 from landed_agent.ats import AtsReport, ats_report, extract_keywords
 from landed_agent.config import VaultPaths, get_settings
-from landed_agent.config import today as config_today
 from landed_agent.dedup_store import DedupStore
 from landed_agent.errors import (
     ConfirmationRequired,
@@ -34,9 +34,9 @@ from landed_agent.errors import (
     SchemaValidationError,
     VaultError,
 )
-from landed_agent.fact_audit import AuditReport, audit
+from landed_agent.fact_audit import KIND_LABELS, AuditReport, audit
 from landed_agent.fact_bank import FactBank, load_master_resume, save_fact_bank
-from landed_agent.protected_paths import check_not_protected, is_inside
+from landed_agent.protected_paths import OutputPathError, check_not_protected, is_inside
 from landed_agent.resume_models import TailoredResume
 from landed_agent.schemas import JobRecord, JobStatus, wikilink_target
 
@@ -46,12 +46,12 @@ logger = logging.getLogger(__name__)
 
 ATS_START = "<!-- landed:ats:start -->"
 ATS_END = "<!-- landed:ats:end -->"
-_NEXT = "下一步  "
 TEMPLATE_INFO = {
-    "modern_clean": "现代简洁：单栏、品牌蓝小标题、留白充足，适合大多数岗位（默认）",
+    "modern_clean": "现代简洁：单栏、品牌蓝小标题、留白充足，适合大多数岗位",
     "compact_pro": "紧凑专业：信息密度更高、页边距更小，适合经历较多的候选人",
 }
-REPO_ASSETS = Path(__file__).resolve().parents[2] / "docs" / "assets"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ASSETS = REPO_ROOT / "docs" / "assets"
 #: Statuses whose résumé is still a draft; later ones were (or may have been) submitted.
 _DRAFT_STATUSES = frozenset({JobStatus.DISCOVERED, JobStatus.TAILORED})
 
@@ -83,21 +83,65 @@ def _rel(path: Path, vault: VaultPaths) -> str:
         return str(path)
 
 
-def _check_output(path: Path, suffix: str, vault: VaultPaths) -> Path:
-    """Refuse ``--out`` paths that could clobber notes, the user's profile or workflow state.
+_FACTS_FILES = "vault/.landed/facts*.json"
+
+
+def _output_folders(vault: VaultPaths, *, facts: bool) -> list[tuple[Path, str]]:
+    """``(folder, shown)`` where a ``--out`` of this command may go.
+
+    The fact bank (JSON) only goes into ``.landed/resume/`` (or ``.landed/facts*.json``, see
+    :func:`_is_facts_file`), never over other ``.landed/`` state such as ``tailored/<id>.json``;
+    PDFs and PNGs into ``99_Attachments/Resumes/`` or ``.landed/``.
+    """
+    if facts:
+        return [(vault.state_dir / "resume", "vault/.landed/resume/")]
+    return [(vault.resumes, "vault/99_Attachments/Resumes/"), (vault.state_dir, "vault/.landed/")]
+
+
+def _is_facts_file(path: Path, vault: VaultPaths) -> bool:
+    """``vault/.landed/facts*.json`` (``/tailor`` writes ``facts.json``; CLAUDE.md, §6.3)."""
+    state = vault.state_dir.resolve()
+    try:
+        parent = path.resolve().parent
+    except (OSError, RuntimeError):  # a symlink loop: check_not_protected reports it
+        return False
+    return parent == state and path.name.lower().startswith("facts")
+
+
+def _check_output(
+    path: Path, suffix: str, vault: VaultPaths, *, facts: bool = False, explicit: bool = True
+) -> Path:
+    """Refuse output paths that could clobber notes, the user's profile, workflow state or any
+    file outside the vault.
 
     The file must carry the command's own suffix (so no ``.md`` note can be overwritten) and may
     not resolve into ``01_Profile_Base/`` — the Master Résumé is the user's record of facts
     (iron rule 1) and nothing generated belongs next to it — nor into ``.landed/apply/``,
-    ``.landed/intel/`` or ``99_Attachments/Receipts/`` (exit 2, ``path_not_allowed``): ``resume``
-    is pre-approved for the agent, and a file written there could replace an application's saved
-    state, its screenshot or its receipt.
+    ``.landed/intel/`` or ``99_Attachments/Receipts/`` (exit 2, ``path_not_allowed``). It must
+    also lie in one of :func:`_output_folders` (with ``facts``: ``.landed/resume/`` or
+    ``.landed/facts*.json``), really inside the vault (exit 2 otherwise): ``resume`` is
+    pre-approved for the agent, and a free ``--out`` could replace ``~/.claude/settings.json``,
+    another job's draft or any other file. ``explicit`` is False for a default path (next to
+    the input file): the fix then asks for an ``--out``.
     """
+    folders = _output_folders(vault, facts=facts)
+    allowed = [name for _, name in folders] + ([_FACTS_FILES] if facts else [])
+    shown = " 或 ".join(allowed)
+    # typed from the current folder (relative when the vault is below it, else absolute)
+    example = vault_io.code_span(
+        f"--out {vault_io.cli_path(vault.state_dir / ('facts.json' if facts else f'x{suffix}'))}"
+    )
+    # `facts` without --out writes no file; build / preview write next to their input
+    drop = "或去掉 --out，只在终端列出事实、不写文件" if facts else "或去掉 --out 用默认位置"
+    # every refusal names the only places this command writes (never "outside the vault")
+    fix = f"换成 {shown}，例如 {example}；{drop}。"
+    if not explicit:
+        fix = f"默认位置在输入文件旁边，不在 {shown} 里：用 {example} 指定输出位置。"
     if path.suffix.lower() != suffix:
         raise LandedError(
             f"输出文件必须以 {suffix} 结尾：{path.name}",
             why="这样生成的文件不会覆盖 vault 里的笔记或其他资料。",
-            fix=f"换一个以 {suffix} 结尾的文件名，或去掉 --out 用默认位置。",
+            fix=f"换一个以 {suffix} 结尾的文件名，{drop}。",
             code="invalid_output_path",
             title="输出路径不可用",
         )
@@ -105,13 +149,53 @@ def _check_output(path: Path, suffix: str, vault: VaultPaths) -> Path:
         raise VaultError(
             "不能把生成的文件写进 01_Profile_Base/",
             why="母版简历和个人资料只能由你本人编辑，生成的文件不能放在那里或覆盖它们。",
-            fix="去掉 --out 用默认位置，或换到 vault/.landed/ 或 vault 之外的目录。",
+            fix=fix,
         )
-    return check_not_protected(path, vault)
+    checked = check_not_protected(path, vault, fix=fix)
+    root = vault.root.resolve()
+    inside = vault.state_dir.resolve().is_relative_to(root)
+    if not any(
+        folder.resolve().is_relative_to(root) and is_inside(path, folder) for folder, _ in folders
+    ) and not (facts and inside and _is_facts_file(path, vault)):
+        state = "、.landed/ 里的工作流状态（例如 tailored/<job_id>.json）" if facts else ""
+        raise OutputPathError(
+            f"输出文件只能放在 {shown} 里：{path.name}",
+            why="resume 命令可以不经确认直接运行，所以它只写 vault 里给生成文件留的位置，"
+            f"不会覆盖 vault 之外的文件（例如 ~/.claude/settings.json）{state}或你的笔记。"
+            "这些目录本身指向 vault 之外（符号链接）时也不行。",
+            fix=fix,
+            details={"path": str(path), "allowed": allowed},
+        )
+    return checked
 
 
-def _next_step(text: str) -> None:
-    ui.get_console().print(Padding(Text.assemble((_NEXT, "ld.muted"), text), (0, 0, 0, 2)))
+def _print_path(where: str, path: Path) -> None:
+    """The result path under a ``!`` result line (as ``print_success`` shows it under ``✓``)."""
+    text = Text(ui.escape_controls(where), style="ld.path")
+    if path.is_absolute() and path.exists():
+        text.stylize(f"link {path.as_uri()}")
+    ui.get_console().print(Text.assemble("  ", text), soft_wrap=True, crop=False)
+
+
+def _print_fix(fix: str) -> None:
+    """The ``修复：`` line of :func:`ui.print_warning`, for a warning with a path in between."""
+    lead = Text.assemble("    ", (ui.FIX_LABEL, "ld.muted"))
+    shown = Text(ui.escape_controls(fix, keep_newlines=True))
+    ui.print_hanging(lead, shown, indent=4 + cell_len(ui.FIX_LABEL))
+
+
+def _print_note(message: str) -> None:
+    """``i message`` (as :func:`ui.print_info`), a long one wrapped under its text, not under
+    the ``i``."""
+    token = ui.LEVEL_TOKENS["info"]
+    prefix = Text.assemble((ui.glyph(token), token.rich_style), " ")
+    ui.print_hanging(prefix, Text(ui.escape_controls(message), style=token.rich_style), indent=2)
+
+
+def _next_step(command: str, after: str = "") -> None:
+    """``下一步：<command><after>`` (``ui.print_next_step``): the command is ``ld.cmd``, never
+    split (the path in it included) and printed without backticks."""
+    ui.print_next_step(Text.assemble((ui.escape_controls(command), "ld.cmd"), after))
 
 
 def _load_bank(vault: VaultPaths) -> FactBank:
@@ -162,7 +246,7 @@ def _audit_error(report: AuditReport) -> FactAuditError:
     return FactAuditError(
         f"事实审计未通过：{len(report.violations)} 处内容无法追溯到母版简历",
         why="简历零编造：每条内容都必须能在 Master_Resume.md 的事实中找到依据。",
-        fix="按表格逐条改写或删除，再运行 `landed resume audit`；不会生成 PDF。",
+        fix="把每一处无法追溯的内容改写或删除，再运行 `landed resume audit`；不会生成 PDF。",
         details={"violations": [v.model_dump() for v in report.violations]},
     )
 
@@ -210,20 +294,38 @@ def _split_csv(value: str | None) -> list[str]:
     return [k.strip() for k in (value or "").split(",") if k.strip()]
 
 
-def _violation_table(report: AuditReport) -> None:
-    table = ui.make_table("无法追溯的内容")
-    table.add_column("位置", style="ld.muted", no_wrap=True)
-    table.add_column("问题", no_wrap=True)
-    table.add_column("说明")
-    for v in report.violations:
-        table.add_row(Text(v.location), Text(v.kind), Text(v.detail))
-    ui.get_console().print(Padding(table, (0, 0, 0, 2)))
+def _fail_audit(report: AuditReport, flags: ui.AppContext) -> NoReturn:
+    """Exit 4 for a failed fact audit.
+
+    ``--json``: the usual error object (each violation with its ``kind`` code). Human: the
+    ``✗`` result first, then one block per violation — a Chinese label for the problem, the
+    line it is on, the full explanation wrapped (never cut) and the cited fact IDs.
+    """
+    err = _audit_error(report)
+    if flags.json:
+        raise err
+    ui.print_error(err, verbose=flags.verbose)
+    console = ui.get_console(stderr=True)
+    console.print(Text("  无法追溯的内容", style="ld.title"))
+    for number, v in enumerate(report.violations, start=1):
+        lead = f"  {number}. "
+        indent = cell_len(lead)
+        label = KIND_LABELS.get(v.kind, v.kind)
+        # the location and the explanation quote the draft: never let it steer the terminal
+        where = ui.escape_controls(v.location)
+        head = Text.assemble((label, "ld.level.error"), ("  ", ""), (where, "ld.muted"))
+        detail = Text(ui.escape_controls(v.detail))
+        ui.print_hanging(Text(lead), head, indent=indent, console=console)
+        ui.print_hanging(Text(" " * indent), detail, indent=indent, console=console)
+        if v.fact_ids:
+            ids = ui.escape_controls("、".join(v.fact_ids))
+            cited = Text.assemble(("引用事实  ", "ld.muted"), ids)
+            ui.print_hanging(Text(" " * indent), cited, indent=indent, console=console)
+    raise typer.Exit(code=err.exit_code)
 
 
 def _ats_table(report: AtsReport) -> None:
-    table = ui.make_table(
-        f"ATS 关键词覆盖  {report.coverage_before:.0%} → {report.coverage_after:.0%}"
-    )
+    table = ui.make_table(f"ATS 关键词覆盖  {report.coverage_text}")
     table.add_column("关键词")
     table.add_column("定制前", justify="center")
     table.add_column("定制后", justify="center")
@@ -247,7 +349,7 @@ def facts_command(
     vault = get_settings().paths
     bank = _load_bank(vault)
     if out is not None:
-        save_fact_bank(bank, _check_output(out, ".json", vault))
+        save_fact_bank(bank, _check_output(out, ".json", vault, facts=True))
     by_kind: dict[str, int] = {}
     for fact in bank.facts.values():
         by_kind[fact.kind] = by_kind.get(fact.kind, 0) + 1
@@ -294,9 +396,7 @@ def audit_command(
     tailored = load_tailored(tailored_path)
     report = audit(tailored, bank)
     if not report.passed:
-        if not flags.json:
-            _violation_table(report)
-        raise _audit_error(report)
+        _fail_audit(report, flags)
     data = {
         "passed": True,
         "job_id": tailored.job_id,
@@ -364,8 +464,54 @@ def _inside_vault(path: Path, vault: VaultPaths) -> bool:
     return path.resolve().is_relative_to(vault.root.resolve())
 
 
-def _check_job_target(record: JobRecord, out: Path, vault: VaultPaths, *, replace: bool) -> Path:
-    """Where the job's PDF may go: ``99_Attachments/Resumes/``, never over a submitted résumé."""
+def _link_target(link: str | None, vault: VaultPaths) -> Path | None:
+    """The file a ``resume_pdf`` wikilink points at (inside the vault), else None.
+
+    A bare file name (Obsidian's "shortest path" link, ``[[x.pdf]]``) is resolved like
+    Obsidian does for a unique name: the vault root if the file is there, else
+    ``99_Attachments/Resumes/`` — where every résumé PDF lives — so the overwrite protection
+    also sees those links.
+    """
+    if not link:
+        return None
+    target = link.strip().removeprefix("[[").removesuffix("]]").split("|", 1)[0].strip()
+    target = target.split("#", 1)[0].strip()
+    if not target:
+        return None
+    root = vault.root.resolve()
+    path = (vault.root / target).resolve()
+    if "/" not in target.replace("\\", "/") and not path.exists():
+        path = (vault.resumes / target).resolve()
+    return path if path.is_relative_to(root) else None
+
+
+def _pdf_owners(vault: VaultPaths, record: JobRecord) -> dict[str, str]:
+    """``normalised path → job_id`` of the résumé PDFs that *other* job notes point at."""
+    owners: dict[str, str] = {}
+    for other in vault_io.list_jobs(vault):
+        if other.job.job_id == record.job.job_id or other.path == record.path:
+            continue
+        target = _link_target(other.job.resume_pdf, vault)
+        if target is not None:
+            owners[_path_key(target)] = other.job.job_id
+    return owners
+
+
+def _path_key(path: Path) -> str:
+    # macOS file systems ignore case: two spellings of one PDF must count as the same file
+    return str(path.resolve()).casefold()
+
+
+def _check_job_target(
+    record: JobRecord, out: Path, vault: VaultPaths, *, replace: bool, explicit: bool
+) -> Path:
+    """Where the job's PDF may go: ``99_Attachments/Resumes/``, never over a submitted résumé
+    and never over a PDF that another job note's ``resume_pdf`` points at.
+
+    The default name is the job note's own name, so every job has its own file; when another job
+    already owns that file (an older naming scheme, a copied note), ``_v2`` … is used instead.
+    An explicit ``--out`` onto another job's PDF is refused.
+    """
     resumes = vault.resumes.resolve()
     if not _inside_vault(resumes, vault) or not out.resolve().is_relative_to(resumes):
         raise VaultError(
@@ -373,17 +519,30 @@ def _check_job_target(record: JobRecord, out: Path, vault: VaultPaths, *, replac
             why=f"{out} 不在简历文件夹里（或经过了指向 vault 外部的符号链接）。",
             fix="去掉 --out（默认存到 99_Attachments/Resumes/），或换成该文件夹里的文件名。",
         )
-    if record.job.status in _DRAFT_STATUSES:
-        return out
-    if not replace:
+    owners = _pdf_owners(vault, record)
+    owner = owners.get(_path_key(out))
+    if owner is not None and explicit:
+        raise VaultError(
+            f"{out.name} 是岗位 {owner} 的简历，不能覆盖",
+            why=f"岗位笔记 {owner} 的 resume_pdf 指向这个文件；覆盖后那个岗位就对不上"
+            "当时生成（可能已经投出）的简历了。",
+            fix="去掉 --out，用这个岗位自己的默认文件名；或换一个新文件名。",
+            details={"pdf": str(out), "owner": owner},
+        )
+    sent = record.job.status not in _DRAFT_STATUSES
+    if sent and not replace:
         raise ConfirmationRequired(
             f"这个岗位已经是「{record.job.status.value}」状态，简历可能已经投出",
             why="重新生成会把笔记里的 resume_pdf 换成新文件，之后就看不出当时投的是哪一版。",
             fix="确认要换成新简历时加 --replace（旧 PDF 会保留，新文件另存一份）。",
             details={"status": record.job.status.value, "resume_pdf": record.job.resume_pdf},
         )
+
+    def taken(path: Path) -> bool:
+        return _path_key(path) in owners or (sent and path.exists())
+
     candidate, n = out, 2
-    while candidate.exists():
+    while taken(candidate):
         candidate = out.with_name(f"{out.stem}_v{n}{out.suffix}")
         n += 1
     return candidate
@@ -397,30 +556,50 @@ def _build_target(
     *,
     replace: bool,
 ) -> Path:
-    """The PDF path: ``--out`` or the default, checked before anything is rendered."""
+    """The PDF path: ``--out`` or the default, checked before anything is rendered.
+
+    With a job the default is ``99_Attachments/Resumes/<job note name>.pdf`` (one file per job,
+    also for same-day ``-2`` notes); without one, next to the draft.
+    """
+    explicit = out is not None
     if out is None:
         if record is not None:
-            name = resume_engine.default_pdf_name(
-                config_today(get_settings()), wikilink_target(record.job.company), record.job.role
-            )
-            out = vault.resumes / name
+            out = vault.resumes / resume_engine.job_pdf_name(record.path)
         else:
             out = tailored_path.with_suffix(".pdf")
-    out = _check_output(out, ".pdf", vault)
+    out = _check_output(out, ".pdf", vault, explicit=explicit)
     if record is not None:
-        out = _check_job_target(record, out, vault, replace=replace)
+        out = _check_job_target(record, out, vault, replace=replace, explicit=explicit)
     return out
 
 
+_OVERFLOW_FIX = (
+    "在定制简历草稿里把次要要点的优先级 `priority` 设为 3（最先省略），或删掉一段较早的经历"
+)
+_COVERAGE_FIX = (
+    "在定制简历草稿里把这些关键词所在要点的优先级 `priority` 设为 1（始终保留），"
+    "或换回含有它们的要点，再重新生成。"
+)
+
+
+def _overflow_fix(*, fit: bool) -> str:
+    """How to get back to one page (``--no-fit`` builds are also told about the fitter)."""
+    return _OVERFLOW_FIX + ("。" if fit else "；去掉 --no-fit 会自动收紧。")
+
+
+def _overflow_warning(result: resume_engine.RenderResult, *, fit: bool) -> str:
+    return (
+        f"PDF 有 {result.check.pages} 页，超过一页（溢出约 {result.check.overflow_lines} 行）："
+        + _overflow_fix(fit=fit)
+    )
+
+
 def _render_warnings(
-    result: resume_engine.RenderResult, layer: resume_engine.TextLayerReport
+    result: resume_engine.RenderResult, layer: resume_engine.TextLayerReport, *, fit: bool
 ) -> list[str]:
     warnings: list[str] = []
     if not result.check.fits:
-        warnings.append(
-            f"PDF 有 {result.check.pages} 页（溢出约 {result.check.overflow_lines} 行）："
-            "请在定制简历里把次要要点的 priority 设为 3，或删掉一段较早的经历。"
-        )
+        warnings.append(_overflow_warning(result, fit=fit))
     if not layer.ok:
         problems = []
         if layer.missing:
@@ -480,9 +659,7 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         )
     report = audit(tailored, bank)
     if not report.passed:
-        if not flags.json:
-            _violation_table(report)
-        raise _audit_error(report)
+        _fail_audit(report, flags)
 
     out = _build_target(out, tailored_path, record, vault, replace=replace)
     engine_renderer = renderer.value if renderer else settings.resume_renderer
@@ -500,7 +677,11 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     layer = resume_engine.verify_text_layer(
         result.pdf_path, expected_sections=resume_engine.expected_sections(final)
     )
-    warnings = _render_warnings(result, layer)
+    warnings = _render_warnings(result, layer, fit=fit)
+    # what the human output prints below the result line (the overflow is the result line)
+    notes: list[tuple[str, str | None]] = [
+        (w, None) for w in warnings if result.check.fits or w != _overflow_warning(result, fit=fit)
+    ]
 
     ats: AtsReport | None = None
     if record is not None:
@@ -513,6 +694,11 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         )
         record, more = _attach_to_job(record, result.pdf_path, ats, vault)
         warnings += more
+        notes += [(w, None) for w in more]
+        drop = ats.drop_warning()
+        if drop:
+            warnings.append(f"{drop}：{_COVERAGE_FIX}")
+            notes.append((drop, _COVERAGE_FIX))
 
     data: dict[str, Any] = {
         "pdf": str(result.pdf_path),
@@ -531,30 +717,71 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     }
 
     def human() -> None:
-        console = ui.get_console()
-        ui.print_success(
-            f"简历已生成：{result.check.pages} 页 · 模板 {result.template} · "
-            f"{result.renderer} · 事实审计通过（{report.checked_bullets} 条）",
-            where=_rel(result.pdf_path, vault),
+        _print_build(
+            result,
+            vault,
+            checked=report.checked_bullets,
+            fit=fit,
+            actions=actions,
+            job=(record, ats) if record is not None and ats is not None else None,
+            notes=notes,
         )
-        for action in actions:
-            console.print(Padding(Text.assemble(("调整  ", "ld.muted"), action), (0, 0, 0, 2)))
-        if ats is not None and record is not None:
-            _ats_table(ats)
-            console.print(
-                Padding(
-                    Text.assemble(("岗位  ", "ld.muted"), ui.status_text(record.job.status.value)),
-                    (0, 0, 0, 2),
-                )
-            )
-        for warning in warnings:
-            ui.print_warning(warning)
-        _next_step(f"`landed resume preview {_rel(result.pdf_path, vault)}` 生成预览图")
 
     ui.emit(data, json_mode=flags.json, human=human)
 
 
+def _print_build(
+    result: resume_engine.RenderResult,
+    vault: VaultPaths,
+    *,
+    checked: int,
+    fit: bool,
+    actions: list[str],
+    job: tuple[JobRecord, AtsReport] | None,
+    notes: list[tuple[str, str | None]],
+) -> None:
+    """Human output of ``resume build``: the result line (``!`` when over one page), the fit
+    actions, the ATS table and job status, then the warnings and the next step."""
+    console = ui.get_console()
+    where = _rel(result.pdf_path, vault)
+    details = f"模板 {result.template} · {result.renderer} · 事实审计通过（{checked} 条）"
+    if result.check.fits:
+        ui.print_success(f"简历已生成：{result.check.pages} 页 · {details}", where=where)
+    else:  # --no-fit, or still too long after fitting: a warning result, never ✓
+        ui.print_warning(f"简历已生成，但超过一页：{result.check.pages} 页 · {details}")
+        _print_path(where, result.pdf_path)  # the path under the result line, then the fix
+        _print_fix(_overflow_fix(fit=fit))
+    for action in actions:
+        console.print(Padding(Text.assemble(("调整  ", "ld.muted"), action), (0, 0, 0, 2)))
+    if job is not None:
+        record, ats = job
+        _ats_table(ats)
+        status = ui.status_text(record.job.status.value)
+        console.print(Padding(Text.assemble(("岗位  ", "ld.muted"), status), (0, 0, 0, 2)))
+    for message, fix in notes:
+        ui.print_warning(message, fix=fix)
+    _next_step(f"landed resume preview {vault_io.cli_path(result.pdf_path)}", " 生成预览图")
+
+
 # ── ats ─────────────────────────────────────────────────────────────────────────────────────
+
+
+def _stored_draft(record: JobRecord, vault: VaultPaths) -> tuple[TailoredResume, Path] | None:
+    """The draft behind the job's PDF, for its ``target_keywords`` (the keyword set of ``build``).
+
+    ``<job_id>.final.json`` is what ``build`` rendered; the drafter's ``<job_id>.json`` is the
+    fallback. A missing or unreadable draft only means no extra keywords (the output says so).
+    """
+    folder = vault.state_dir / "tailored"
+    for name in (f"{record.job.job_id}.final.json", f"{record.job.job_id}.json"):
+        path = folder / name
+        if path.is_file():
+            try:
+                return load_tailored(path), path
+            except LandedError as err:
+                logger.debug("Draft %s not used for ATS keywords (%s).", path.name, err.code)
+                return None
+    return None
 
 
 def _resume_pdf_path(record: JobRecord, vault: VaultPaths) -> Path:
@@ -564,10 +791,10 @@ def _resume_pdf_path(record: JobRecord, vault: VaultPaths) -> Path:
             "这个岗位还没有定制简历 PDF",
             why="ATS 报告需要对比母版简历和定制后的 PDF。",
             fix=f"先运行 `/tailor {record.job.job_id}`，或用 --pdf 指定一个 PDF。",
+            title="还没有可对比的简历 PDF",
         )
-    target = link.strip().removeprefix("[[").removesuffix("]]").split("|", 1)[0].strip()
-    path = (vault.root / target).resolve()
-    if not path.is_relative_to(vault.root.resolve()):
+    path = _link_target(link, vault)
+    if path is None:
         raise VaultError(
             "resume_pdf 指向了 vault 之外的位置",
             why=f"笔记里写的是 {link}。",
@@ -600,24 +827,43 @@ def ats_command(
     bank = _load_bank(vault)
     record = vault_io.find_job(vault, job)
     target = pdf or _resume_pdf_path(record, vault)
+    if not target.is_file() and pdf:  # a path the user typed: a typo, not a missing build
+        raise ResumeRenderError(
+            f"找不到简历 PDF：{pdf}",
+            why=f"--pdf 指定的文件不存在（相对路径从当前文件夹 {Path.cwd()} 算起）。",
+            fix="检查 --pdf 的路径：从当前文件夹写相对路径，或者写绝对路径。",
+            title="找不到要检查的简历 PDF",
+        )
     if not target.is_file():
         raise ResumeRenderError(
             f"找不到简历 PDF：{target.name}",
             why="笔记里的 resume_pdf 指向的文件不存在。",
-            fix=f"重新运行 `landed resume build <json> --job {record.job.job_id}`。",
+            fix=f"重新运行 `landed resume build --job {record.job.job_id} {_DRAFT}`。",
+            title="找不到要检查的简历 PDF",
         )
+    stored = _stored_draft(record, vault)
     report = ats_report(
-        _keywords(record, None, _split_csv(keywords)),
+        _keywords(record, stored[0] if stored else None, _split_csv(keywords)),
         _master_text(bank),
         resume_engine.extract_text(target),
     )
+    # say which keyword set was used: `build` adds the draft's target_keywords to the JD's
+    source = (
+        f"JD + 草稿 {stored[1].name} 的 target_keywords，与 `resume build` 相同"
+        if stored
+        else "只有 JD：.landed/tailored/ 里没有这个岗位的草稿，少了草稿的 target_keywords，"
+        "覆盖率可能和 `resume build` 显示的不同"
+    )
     if write:
         _write_ats(record, report)
+    drop = report.drop_warning()
     data = {
         "job_id": record.job.job_id,
-        "pdf": str(target),
+        "pdf": str(target.resolve()),
         "written": write,
+        "keyword_draft": str(stored[1].resolve()) if stored else None,
         **report.model_dump(),
+        "warnings": [f"{drop}：{_COVERAGE_FIX}"] if drop else [],
     }
 
     def human() -> None:
@@ -628,8 +874,11 @@ def ats_command(
             )
             return
         _ats_table(report)
+        _print_note(f"关键词来源：{source}")
+        if drop:
+            ui.print_warning(drop, fix=_COVERAGE_FIX)
         if report.missing:
-            ui.print_info(
+            _print_note(
                 "仍未覆盖："
                 + "、".join(report.missing)
                 + "（只有母版简历里真实存在的经历才能补上，不要编造）"
@@ -653,10 +902,13 @@ def preview_command(
     if not pdf.is_file():
         raise ResumeRenderError(
             f"找不到 PDF：{pdf}",
-            why="preview 需要一个已生成的 PDF。",
-            fix="先运行 `landed resume build …`。",
+            why="preview 需要一个已生成的 PDF（相对路径从当前目录算起）。",
+            fix="先运行 `landed resume build …`，或照它「下一步」里的命令复制路径。",
+            title="找不到要预览的 PDF",
         )
-    target = _check_output(out or pdf.with_suffix(".png"), ".png", get_settings().paths)
+    target = _check_output(
+        out or pdf.with_suffix(".png"), ".png", get_settings().paths, explicit=out is not None
+    )
     resume_engine.preview_png(pdf, target, page=page - 1)
     check = resume_engine.check_pages(pdf)
     data = {"png": str(target), "pdf": str(pdf), "page": page, "pages": check.pages}
@@ -665,6 +917,10 @@ def preview_command(
         ui.print_success(f"预览图已生成（第 {page} / {check.pages} 页）", where=str(target))
 
     ui.emit(data, json_mode=flags.json, human=human)
+
+
+_DESCRIPTION_MIN = 12  # cells the 说明 column keeps before the sample paths leave the table
+_GAP = 3  # cells between two columns of ui.make_table (padding + the blank divider)
 
 
 @app.command("templates", help="列出可用的简历模板和示例图。List résumé templates.")
@@ -682,21 +938,54 @@ def templates_command(ctx: typer.Context) -> None:
                 "description": TEMPLATE_INFO.get(name, ""),
                 "default": name == settings.resume_template,
                 "sample": str(sample) if sample.is_file() else None,
+                "sample_rel": sample.relative_to(REPO_ROOT).as_posix()
+                if sample.is_file()
+                else None,
             }
         )
     data = {"templates": rows, "renderers": renderers}
 
     def human() -> None:
-        table = ui.make_table("简历模板")
-        table.add_column("模板", no_wrap=True)
-        table.add_column("说明")
-        table.add_column("示例图", style="ld.path")
-        for row in rows:
+        console = ui.get_console()
+        shown = [str(row["sample_rel"] or "—") for row in rows]
+        labels, paths = [], []
+        for row, sample in zip(rows, shown, strict=True):
             label = Text(str(row["name"]), style="ld.title" if row["default"] else "")
             if row["default"]:
                 label.append("（默认）", style="ld.muted")
-            table.add_row(label, Text(str(row["description"])), Text(str(row["sample"] or "—")))
-        ui.get_console().print(Padding(table, (0, 0, 0, 2)))
+            path = Text(sample, style="ld.path")
+            if row["sample"]:
+                path.stylize(f"link {Path(str(row['sample'])).as_uri()}")
+            labels.append(label)
+            paths.append(path)
+        # The sample path is never cut or wrapped (DESIGN_SYSTEM §8.1): the description wraps;
+        # when even that leaves it too little room, the paths move under the table.
+        name_width = max(cell_len("模板"), *(cell_len(label.plain) for label in labels))
+        path_width = max(cell_len("示例图"), *map(cell_len, shown))
+        room = console.width - 2 - name_width - _GAP  # cells left for 说明 (and 示例图)
+        with_paths = room - _GAP - path_width >= _DESCRIPTION_MIN
+        if with_paths:
+            room -= _GAP + path_width
+        room = max(room, _DESCRIPTION_MIN)
+        table = ui.make_table("简历模板")
+        table.add_column("模板", no_wrap=True)
+        table.add_column("说明", overflow="fold", width=room)
+        if with_paths:
+            table.add_column("示例图", no_wrap=True, min_width=path_width)
+        for row, label, path in zip(rows, labels, paths, strict=True):
+            # pre-wrapped by the house rules (no 「，」 at a line start)
+            about = Text("\n").join(ui.wrap_text(str(row["description"]), room))
+            table.add_row(label, about, *([path] if with_paths else []))
+        console.print(Padding(table, (0, 0, 0, 2)))
+        if not with_paths:
+            console.print(Text("  示例图", style="ld.th"))
+            width = max(len(str(row["name"])) for row in rows)
+            for row, path in zip(rows, paths, strict=True):
+                lead = Text(f"  {row['name']!s:<{width}}  ")
+                if cell_len(lead.plain) + path.cell_len > console.width:
+                    console.print(Text(f"  {row['name']}"))  # the path on a line of its own
+                    lead = Text("    ")
+                console.print(Text.assemble(lead, path), soft_wrap=True, crop=False)
         if renderers:
             ui.print_info("可用渲染器：" + "、".join(renderers))
         else:

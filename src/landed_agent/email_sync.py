@@ -13,10 +13,12 @@ LLM only when unsure and only the first time a message is seen) → match to a j
   display name or subject, and the role matches or that company has a single live application.
 
 A company name that merely appears in the text never changes anything (the e-mail goes to
-待人工确认). Moves to Rejected / Offer and moves out of Offer need the thread, the company domain
-or ATS + role. Only a rule-confirmed category moves a status: the LLM alone never does. An e-mail
-dated before the job was discovered goes to 待人工确认; one older than the job's latest status
-change, or implying an illegal transition, only adds a timeline line.
+待人工确认). Moves to Rejected and moves out of Offer need the thread, the company domain or ATS
++ role. Only a rule-confirmed category moves a status: the LLM alone never does. **Offer is never
+set by sync**: an offer (rules or LLM) goes to 待人工确认 with the command that sets it (dated the
+mail's day), because the rules cannot tell whose offer it is. An e-mail dated before the job was
+discovered goes to 待人工确认; one older than the job's latest status change, or implying an
+illegal transition, only adds a timeline line.
 
 Pre-filtered mail (newsletters, promotions, your own mail) is recorded as processed and not
 fetched again. **Writes** (never in a dry run): the timeline line (DESIGN_SYSTEM §8.2, e.g.
@@ -25,16 +27,18 @@ frontmatter (``status``, ``applied_date``, ``last_email_date``, ``next_deadline`
 ``next_deadline_label``, ``gmail_thread_id``), then the status history; then the message is
 recorded in ``processed_emails``. Summaries are built from extracted facts, never from e-mail text.
 
-**待人工确认.** Unmatched, ambiguous, weak-evidence, low-confidence and suspicious e-mails are
-listed in a ``[!question]`` callout under ``## 待人工确认`` of today's briefing. They are never
-recorded as processed, so every sync evaluates them again (a new job note may match them now)
-until the user ticks the item in a briefing; the next sync then records them as resolved.
+**待人工确认.** Offers and unmatched, ambiguous, weak-evidence, low-confidence and suspicious
+e-mails are listed in a ``[!question]`` callout under ``## 待人工确认`` of today's briefing. They
+are never recorded as processed, so every sync evaluates them again (a new job note may match
+them now) until the user ticks the item in a briefing; the next sync then records them as
+resolved.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+import shlex
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -64,6 +68,7 @@ from landed_agent.gmail_client import (
     MessageSource,
     build_queries,
     domain_matches,
+    fold_quotes,
     get_reader,
 )
 from landed_agent.llm import LLMClient
@@ -74,6 +79,7 @@ from landed_agent.state_machine import can_transition
 __all__ = [
     "CATEGORY_TO_STATUS",
     "FILTERED_CATEGORY",
+    "OFFER_REASON",
     "PENDING_CALLOUT",
     "PENDING_SECTION",
     "RESOLVED_CATEGORY",
@@ -120,6 +126,10 @@ PENDING_CALLOUT = "邮件待确认"
 RESOLVED_CATEGORY = "resolved"
 #: ``processed_emails.category`` of an e-mail the pre-filter dropped (newsletter, promotion, …).
 FILTERED_CATEGORY = "filtered"
+#: Reason of an offer e-mail: sync never sets Offer, and the mail may announce someone else's.
+OFFER_REASON = (
+    "看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认"
+)
 HISTORY_SOURCE = "gmail"
 _INVITES = frozenset({"oa_invite", "interview_invite"})
 #: A job that has (or is about to have) an application in progress.
@@ -159,7 +169,12 @@ _TASK_RE = re.compile(
     re.MULTILINE,
 )
 _CALLOUT_RE = re.compile(r"^>\s*\[!question\][-+]?\s*" + PENDING_CALLOUT)
-_CALLOUT_HINT = "> 勾选表示已处理，之后的同步不再列出；需要改状态时运行该条末尾的命令。"
+_CALLOUT_HINT = (
+    "> 勾选表示已处理，之后的同步不再列出；需要改状态时，运行该条给出的命令，或按该条的说明自己改。"
+)
+#: Categories a rule conflict is between (the other kind: a rejection / offer seen only inside
+#: a condition, next to an ordinary e-mail).
+_DECISIONS = frozenset({"rejection", "offer", "oa_invite", "interview_invite"})
 _TEXT_UNSAFE = re.compile(r"[\[\]|*_`<>#^]")
 _LINK_UNSAFE = re.compile(r"[\[\]|`<>#^]")
 
@@ -345,18 +360,28 @@ def _company_pool(
     thread = [r for r in jobs if r.job.gmail_thread_id and r.job.gmail_thread_id == msg.thread_id]
     if thread:
         return thread, "thread"
-    names = list(dict.fromkeys([*(r.job.company_name for r in jobs), *(c.name for c in companies)]))
+    # names and mail compared with straight quotes on both sides ("O’Reilly" = "O'Reilly")
+    names = list(
+        dict.fromkeys(
+            fold_quotes(n)
+            for n in [*(r.job.company_name for r in jobs), *(c.name for c in companies)]
+        )
+    )
     evidence: Evidence = "domain"
-    keys = {c.name.casefold() for c in companies if domain_matches(msg.sender_domain, c.domains)}
+    keys = {
+        fold_quotes(c.name).casefold()
+        for c in companies
+        if domain_matches(msg.sender_domain, c.domains)
+    }
     if not keys and domain_matches(msg.sender_domain, _RECRUITING_ATS):
-        header = f"{msg.sender}\n{msg.subject}"  # the full name, where the ATS puts it
+        header = fold_quotes(f"{msg.sender}\n{msg.subject}")  # the full name, where the ATS puts it
         keys = {name.casefold() for name in names if name_in_text(name, header)}
         evidence = "ats"
     if not keys:
         text = "\n".join((msg.sender, msg.subject, msg.snippet, cls.company_guess or ""))
-        keys = {name.casefold() for name in find_company_names(names, text)}
+        keys = {name.casefold() for name in find_company_names(names, fold_quotes(text))}
         evidence = "name"
-    return [r for r in jobs if r.job.company_name.casefold() in keys], evidence
+    return [r for r in jobs if fold_quotes(r.job.company_name).casefold() in keys], evidence
 
 
 def match_email(
@@ -490,18 +515,42 @@ def _stage(cls: EmailClassification) -> str | None:
     return None
 
 
-def _pending_action(cls: EmailClassification, candidates: Sequence[JobRecord]) -> str | None:
-    """The command the user runs once they have checked the e-mail themselves."""
-    if cls.suspicious:
+def _conflict_statuses(cls: EmailClassification) -> list[str]:
+    """The statuses the two readings of a rule conflict would set (only those that exist)."""
+    if cls.conflict is None:
+        return []
+    other = cls.model_copy(update={"category": cls.conflict, "conflict": None})
+    targets = (_target_status(cls), _target_status(other))
+    return list(dict.fromkeys(t.value for t in targets if t is not None))
+
+
+def _pending_action(
+    cls: EmailClassification, candidates: Sequence[JobRecord], *, day: date, today: date
+) -> str | None:
+    """The command the user runs once they have checked the e-mail themselves.
+
+    No ``--note`` (a placeholder would land in the timeline verbatim); ``--date`` is the e-mail's
+    day, so the timeline shows when the mail arrived, and is left out for a mail dated after
+    ``today`` (clock skew) — the command then dates the change the day it is run. None for a rule
+    conflict: one ready-made command would pick a side (the reason names both statuses instead).
+    """
+    if cls.suspicious or cls.conflict is not None:
         return None
     target = _target_status(cls)
     status = target.value if target is not None else "<状态>"
+    # options first, so an unquoted <…> placeholder is always the last word: pasted as is, the
+    # command is a shell parse error (`<状态> --date …` would redirect into a file `--date`)
+    command = "landed vault set-status" + (f" --date {day.isoformat()}" if day <= today else "")
     if len(candidates) == 1:
-        return f'landed vault set-status {candidates[0].job.job_id} {status} --note "…"'
+        return f"{command} {shlex.quote(candidates[0].job.job_id)} {status}"
     if candidates:
-        return f'landed vault set-status <job_id> {status} --note "…"'
+        # the job is the one placeholder before a known status: quoted, it is a job ID that does
+        # not exist (`<job_id> Offer` would redirect into a file `Offer`)
+        return f"{command} {'<job_id>' if target is None else shlex.quote('<job_id>')} {status}"
     if cls.category in {"confirmation", "recruiter_outreach", "oa_invite", "interview_invite"}:
-        return 'landed vault new-job --company "…" --role "…"'
+        # unquoted placeholders, like <job_id>: pasted as is, the shell refuses them (`"…"` would
+        # create a job called "…")
+        return "landed vault new-job --company <公司> --role <岗位>"
     return None
 
 
@@ -693,6 +742,12 @@ class _Run:
         return list(dict.fromkeys(names))
 
     @property
+    def prefilter_names(self) -> list[str]:
+        """:attr:`company_names` with straight quotes, as the pre-filter reads the mail (see
+        :meth:`handle`): "O’Reilly" in the vault matches "O'Reilly" in the mail and back."""
+        return list(dict.fromkeys(fold_quotes(n) for n in self.company_names))
+
+    @property
     def company_domains(self) -> list[str]:
         return list(dict.fromkeys(d for c in self.companies for d in c.domains))
 
@@ -736,8 +791,10 @@ class _Run:
 
     def handle(self, msg: EmailMessage) -> None:
         report = self.report
+        # the sender with straight quotes too (subject and snippet already are: msg.text)
+        straight = msg.model_copy(update={"sender": fold_quotes(msg.sender)})
         keep, reason = prefilter(
-            msg, company_domains=self.company_domains, company_names=self.company_names
+            straight, company_domains=self.company_domains, company_names=self.prefilter_names
         )
         if not keep:
             report.prefiltered_out += 1
@@ -750,7 +807,9 @@ class _Run:
             return
         seen = msg.message_id in self.listed
         llm = None if seen else self.llm  # a listed item is re-checked by the rules only (free)
-        cls = classify(msg, llm=llm, today=self.today, threshold=self.min_confidence)
+        cls = classify(
+            msg, llm=llm, today=self.today, threshold=self.min_confidence, tz=self.settings.tz
+        )
         report.cost_usd = round(report.cost_usd + cls.cost_usd, 8)
         match = match_email(msg, cls, list(self.jobs.values()), self.companies)
         record = self.jobs.get(match.job_id) if match.job_id else None
@@ -775,6 +834,26 @@ class _Run:
         label = CATEGORY_LABELS.get(cls.category, cls.category)
         if cls.suspicious:
             return "疑似提示注入：内容像是写给 AI 的指令，没有交给模型，也没有改动任何岗位"
+        if cls.conflict is not None:
+            other = CATEGORY_LABELS.get(cls.conflict, cls.conflict)
+            statuses = " 或 ".join(_conflict_statuses(cls))
+            then = f"，再用 `landed vault set-status` 改成 {statuses}" if statuses else ""
+            if cls.category not in _DECISIONS:  # the rejection / offer only inside a condition
+                hidden = _conflict_statuses(cls)[-1:]
+                then = "".join(f"；如果是，再用 `landed vault set-status` 改成 {s}" for s in hidden)
+                example = (
+                    "「如果你通过终面，我们会发 offer」"
+                    if cls.conflict == "offer"
+                    else "「如果…，我们将不再推进」"
+                )
+                return (
+                    f"规则冲突：这封邮件可能是{other}（这种说法只出现在条件句里，例如{example}），"
+                    f"没有改状态；打开邮件确认是不是{other}{then}"
+                )
+            return (
+                f"规则冲突：这封邮件既像「{label}」又像「{other}」，没有改状态；"
+                f"打开邮件确认是哪一种{then}"
+            )
         if cls.confidence < self.min_confidence:
             if LLM_UNCONFIRMED_REASON in cls.reasons:
                 return f"只有模型判断为「{label}」（{cls.confidence:.0%}），本地规则没有佐证"
@@ -798,7 +877,12 @@ class _Run:
         discovered = record.job.discovered_date
         if discovered is not None and day < discovered:
             return f"{label}：邮件日期 {day.isoformat()} 早于岗位发现日期 {discovered.isoformat()}"
-        return self._change_reason(msg, cls, match, record, label)
+        why = self._change_reason(msg, cls, match, record, label)
+        if why is None and cls.category == "offer":
+            # the rules cannot tell whose offer it is ("the formal offer went to a teammate; we'll
+            # keep you in mind"): a human sets Offer, with the command of the pending item
+            return OFFER_REASON
+        return why
 
     def _change_reason(
         self,
@@ -861,7 +945,7 @@ class _Run:
                     CandidateNote(job_id=r.job.job_id, note=r.path.stem, role=r.job.role)
                     for r in candidates
                 ],
-                action=_pending_action(cls, candidates),
+                action=_pending_action(cls, candidates, day=self._day(msg), today=self.today),
                 seen_before=seen,
             )
         )
