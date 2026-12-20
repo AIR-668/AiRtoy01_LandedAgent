@@ -68,7 +68,23 @@ jobs:
         # (tests/local_ports.py, 安全红线 rule 3 in CLAUDE.md).
         env:
           LANDED_LOCAL_PORT_TESTS: "1"
-        run: uv run pytest -q --cov --cov-report=term-missing
+        shell: bash
+        run: |
+          set -o pipefail
+          uv run pytest -q --cov --cov-report=term-missing 2>&1 | tee pytest-output.txt
+
+      - name: Report test failures as annotations
+        # The failing lines become annotations on the run, readable without opening the log.
+        if: failure()
+        shell: bash
+        run: |
+          [ -f pytest-output.txt ] || exit 0
+          summary=$(grep -E '^(FAILED|ERROR) |^=+ .*(failed|error)' pytest-output.txt | head -60 \
+            | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=pytest failures::${summary}"
+          details=$(grep -E '^E  |^tests/[^ ]*:[0-9]+: |^(ERROR|FAILED) at ' pytest-output.txt \
+            | head -150 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=pytest details::${details}"
 
   secrets:
     name: secrets
