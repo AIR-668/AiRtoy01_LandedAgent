@@ -529,18 +529,25 @@ def local_tz(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Callab
 
 
 @pytest.mark.parametrize(
-    ("tz", "said"),
+    ("tz", "said", "example"),
     [
-        pytest.param("IST-5:30", "UTC+05:30", id="half-hour offset (India)"),
-        pytest.param("PST8PDT,M3.2.0,M11.1.0", "夏令时", id="POSIX rule with daylight saving"),
-        pytest.param("", "没有找到本机时区的名字", id="no zone name"),
+        pytest.param("IST-5:30", "UTC+05:30", "Asia/Kolkata", id="half-hour offset (India)"),
+        pytest.param(
+            "PST8PDT,M3.2.0,M11.1.0",
+            "夏令时",
+            "America/Los_Angeles",
+            id="POSIX rule with daylight saving",
+        ),
+        pytest.param("", "没有找到本机时区的名字", "America/Los_Angeles", id="no zone name"),
     ],
 )
 def test_an_inexact_system_zone_asks_for_landed_timezone(
-    vault: Path, local_tz: Callable[[str], None], tz: str, said: str
+    vault: Path, local_tz: Callable[[str], None], tz: str, said: str, example: str
 ) -> None:
     """LANDED_TIMEZONE unset and only a whole-hour stand-in known: ! with the cause from the
-    zone's note (its 「在 .env 里设置…」 half would repeat the fix), and the .env line to add."""
+    zone's note (its 「在 .env 里设置…」 half would repeat the fix), and the .env line to add.
+    Docs pass (s10): the hint's example zone is the note's (a half-hour one for a half-hour
+    offset: Asia/Kolkata), never a different one."""
     local_tz(tz)
     zone = config.detect_system_timezone()
     assert not zone.exact and zone.note is not None
@@ -549,7 +556,8 @@ def test_an_inexact_system_zone_asks_for_landed_timezone(
     assert zone.note.startswith(check.detail + "；") and said in check.detail
     assert "LANDED_TIMEZONE" not in check.detail and "Etc/" not in check.detail
     assert check.fix == "open -e .env"
-    assert check.hint == "加一行 LANDED_TIMEZONE=America/Los_Angeles，换成你的时区"
+    assert check.hint == f"加一行 LANDED_TIMEZONE={example}，换成你的时区"
+    assert f"`LANDED_TIMEZONE={example}`" in zone.note
     assert cell_len(check.hint) <= doctor.HINT_MAX_CELLS
 
 

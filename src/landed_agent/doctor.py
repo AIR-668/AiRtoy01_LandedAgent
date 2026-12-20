@@ -130,8 +130,13 @@ _WHERE_TO_GET = {
 }
 #: A hint fits on one line after ``      修复：`` at 80 columns.
 HINT_MAX_CELLS = 56
-#: The hint when the system zone has no exact name: the ``.env`` line, with an example zone.
-_TZ_HINT = "加一行 LANDED_TIMEZONE=America/Los_Angeles，换成你的时区"
+#: The hint when the system zone has no exact name: the ``.env`` line, with an example zone
+#: (``{}``: the one the zone's note suggests, see :func:`_tz_hint`).
+_TZ_HINT = "加一行 LANDED_TIMEZONE={}，换成你的时区"
+_TZ_EXAMPLE = "America/Los_Angeles"
+#: The example of a :class:`SystemZone` note (``LANDED_TIMEZONE=Asia/Kolkata`` for a half-hour
+#: offset, ``America/Los_Angeles`` when no zone name was found).
+_NOTE_EXAMPLE = re.compile(r"`LANDED_TIMEZONE=([^`\s]+)`")
 _LINK_COMMAND = (
     'mkdir -p "$HOME/.local/bin" && ln -sf "$(command -v {name})" "$HOME/.local/bin/{name}"'
 )
@@ -1259,6 +1264,13 @@ def _same_zone(a: str, b: str) -> bool:
     return all(m.astimezone(first).utcoffset() == m.astimezone(second).utcoffset() for m in moments)
 
 
+def _tz_hint(note: str | None) -> str:
+    """「加一行 LANDED_TIMEZONE=Asia/Kolkata，换成你的时区」: the example zone of the zone's note
+    (a half-hour one for a half-hour offset), so the row and the note never disagree."""
+    found = _NOTE_EXAMPLE.search(note or "")
+    return _TZ_HINT.format(found[1] if found else _TZ_EXAMPLE)
+
+
 def _timezone(settings: Settings, probes: Probes, root: Path) -> Iterable[Check]:
     """The zone the brief's dates and 「今天」 follow.
 
@@ -1280,7 +1292,7 @@ def _timezone(settings: Settings, probes: Probes, root: Path) -> Iterable[Check]
                 # the note's cause only: its 「在 .env 里设置…」 half is this row's fix and hint
                 (zone.note or "没有找到本机时区的名字").split("；", 1)[0],
                 f"open -e {shell_path(env_file_path(), root)}",
-                _TZ_HINT,
+                _tz_hint(zone.note),
             )
         return
     if not zone.exact:

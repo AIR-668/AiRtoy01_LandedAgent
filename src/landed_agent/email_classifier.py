@@ -84,6 +84,8 @@ SUSPICIOUS_REASON = "suspicious_instructions"
 #: for …"), or a rejection / offer appears only inside a condition: the e-mail goes to
 #: 待人工确认 and never moves a status.
 CONFLICT_REASON = "rule_conflict"
+#: Reason of a rejection / offer kept from winning by an explicit phone-screen invitation.
+_PHONE_INVITE_REASON = "interview_invite.phone_invite"
 _CONFLICT_CAP = 0.5
 _SUSPICIOUS_CAP = 0.4
 _UNSURE = 0.3
@@ -501,6 +503,56 @@ _FEEDBACK = re.compile(
     r"|\bfeedback\s+(?:call|chat|meeting|conversation|session)\b",
     _I,
 )
+#: An explicit invitation to a phone screen: "invite you to / for", "invitation to", an optional
+#: article and length ("a 30-minute", "a short"), then "phone screen(ing)", "phone interview" or
+#: "screening call". It scores nothing (see :func:`_phone_invite`). Not "a quick call", "a call
+#: with the hiring manager", "a background screening": none of them is a phone screen.
+_PHONE_INVITE = re.compile(
+    r"\b(?:invit(?:e|ing)\s+you\s+(?:to|for)|invitation\s+to)\s+(?:an?\s+|the\s+|your\s+)?"
+    r"(?:(?:\d+[- ]?min(?:ute)?s?|short|brief|quick|first|initial|virtual)\s+)?"
+    r"(?:phone\s+(?:screen(?:ing)?|interview)|screening\s+call)\b",
+    _I,
+)
+#: "Thank you for accepting our invitation to the phone screen": an invitation already taken.
+_ACCEPTED = re.compile(r"\baccept(?:ed|ing)?\s+(?:our|the|your|this|my)\s+$", _I)
+#: "… a phone screen to share feedback", "… to walk through the offer": no next round.
+_FEEDBACK_OR_OFFER = re.compile(r"\b(?:feedback|offer)\b", _I)
+#: "Should another role open up, we'd be glad to invite you to a phone screen", "… if a
+#: similar position opens": an invitation that depends on something else is none.
+_IF = r"\b(?:if|unless|should|once|when(?:ever)?|in\s+case)\b"
+_IF_BEFORE = re.compile(_IF, _I)
+_IF_A_ROLE = re.compile(
+    rf"{_IF}(?:\s+[\w'-]+){{0,4}}?\s+(?:roles?|positions?|openings?|opportunit(?:y|ies)|jobs?)\b",
+    _I,
+)
+#: A negation anywhere before the invitation in its sentence ("you were not selected to receive
+#: an invitation to …", "No invitation to a phone screen will be sent"). Only for this check: the
+#: rules keep :data:`_NEGATION` (at most two words before).
+_NOT_BEFORE = re.compile(r"\b(?:not|no|never|without|cannot|unable)\b|n't\b", _I)
+#: "An invitation to a phone screen (for the role) will not be sent": the invitation is the
+#: subject of a negated verb (no punctuation between).
+_NOT_AFTER = re.compile(
+    r"(?:\s+[\w'-]+){0,3}?\s+(?:(?:will|would|can|could|is|was|has|have)\s+(?:not|never)\b"
+    r"|won't|wouldn't|can't|cannot|isn't|wasn't|hasn't)",
+    _I,
+)
+#: The hiring process described, not an invitation ("Our process: we invite you to a phone
+#: screen, then …", "Typically we invite you to …", "Next steps include an invitation to …").
+_PROCESS = re.compile(
+    r"\b(?:our|the)\s+(?:(?:interview|hiring|recruiting|application)\s+)?process\b"
+    r"|\b(?:typically|usually|generally|normally)\b|\bnext\s+steps?\s+include\b",
+    _I,
+)
+#: Where quoted or forwarded text starts in a snippet (one line in Gmail): "… wrote:",
+#: "Forwarded message", "Original Message", an Outlook "From: … Sent:" header ("From: … Date:"
+#: in Outlook for Mac and mobile), or a ">" at the start of the text, of a line or after a space
+#: (never the ">" closing "<jordan@…>").
+_QUOTE_START = re.compile(
+    r"\bwrote:|\bforwarded\s+message\b|\boriginal\s+message\b"
+    r"|\bFrom:\s.{0,200}?\b(?:Sent|Date):"
+    r"|(?:^|(?<=\s))>",
+    _I | re.DOTALL,
+)
 #: Tie-break order (scores within 0.05) for the other categories: OA invites mention later
 #: interview rounds, interview invites thank you for applying.
 _TIE_ORDER: tuple[str, ...] = (
@@ -560,6 +612,47 @@ def _negated(text: str, match: re.Match[str]) -> bool:
         len(re.findall(r"[\w'-]+", head[neg.end() :])) <= _NEGATION_GAP
         for neg in _NEGATION.finditer(head)
     )
+
+
+def _own_words(snippet: str) -> str:
+    """``snippet`` up to the first quote marker (:data:`_QUOTE_START`): what the sender wrote,
+    not the earlier mail a reply or forward quotes."""
+    quote = _QUOTE_START.search(snippet)
+    return snippet[: quote.start()] if quote else snippet
+
+
+def _phone_invite(snippet: str) -> bool:
+    """Whether ``snippet`` invites the reader to a phone screen (:data:`_PHONE_INVITE`) that
+    looks ahead. Only the sender's own words count (:func:`_own_words`; the caller never passes
+    the subject: "Re: Invitation to a phone screen" is a reply). Not when a negation comes
+    earlier in its sentence ("you were not selected to receive an invitation to …") or right
+    after "invitation to …" ("… will not be sent"), not after "thank you for" / "accepted our" or
+    a condition ("should another role open up, …"), not in a sentence about future roles or the
+    process ("Our process: we invite you to …", "Typically …"), and with no "feedback" /
+    "offer" or "if … role" later in its sentence ("… to a phone screen to share feedback", "… if
+    a similar position opens")."""
+    text = _own_words(snippet)
+    for match in _PHONE_INVITE.finditer(text):
+        starts = [m.end() for m in _SENTENCE_END.finditer(text, 0, match.start())]
+        start = starts[-1] if starts else 0
+        after = _SENTENCE_END.search(text, match.end())
+        end = after.start() if after else len(text)
+        noun = match.group().lower().startswith("invitation")
+        if (
+            _negated(text, match)
+            or _NOT_BEFORE.search(text, start, match.start())
+            or (noun and _NOT_AFTER.match(text, match.end()))
+            or _THANKED_FOR.search(text, start, match.start())
+            or _ACCEPTED.search(text, start, match.start())
+            or _IF_BEFORE.search(text, start, match.start())
+            or _FUTURE_ROLES.search(text, start, end)
+            or _PROCESS.search(text, start, end)
+            or _FEEDBACK_OR_OFFER.search(text, match.end(), end)
+            or _IF_A_ROLE.search(text, match.end(), end)
+        ):
+            continue
+        return True
+    return False
 
 
 def _hit(rule: _Rule, text: str) -> bool | None:
@@ -622,14 +715,17 @@ def _direct_offer(text: str) -> bool:
 @dataclass
 class _Evidence:
     """What the rules found: ``scores`` per category, the categories with a forward-looking
-    invitation rule, the rejection / offer categories found only inside a condition, and
-    whether the mail has an offer signal and a rejection signal at once (``offer_clash``)."""
+    invitation rule, the rejection / offer categories found only inside a condition, whether
+    the mail has an offer signal and a rejection signal at once (``offer_clash``), and whether
+    a strong rejection / offer sits next to an explicit phone-screen invitation
+    (``phone_invite``, :func:`_phone_invite`)."""
 
     scores: dict[str, float]
     reasons: list[str]
     forward: set[str]
     conditional: set[str]
     offer_clash: bool = False
+    phone_invite: bool = False
 
 
 def _scores(msg: EmailMessage) -> _Evidence:
@@ -680,7 +776,17 @@ def _scores(msg: EmailMessage) -> _Evidence:
     cheered = congrats and (rejected or (not offered and _declined_others(text)))
     # any rejection rule at all next to an offer, even a weak one ("unfortunately")
     clash = (offered and (rejected or "rejection" in scores)) or cheered
-    return _Evidence(scores, reasons, forward, conditional - set(scores), clash)
+    # "invite you to a phone screen … Unfortunately … your other application": only looked for
+    # next to a strong rejection / offer that is no conflict yet, so it changes no other mail
+    phone_invite = (
+        not clash
+        and not forward
+        and any(scores.get(c, 0.0) >= _STRONG for c in _DOMINANT)
+        and _phone_invite(text[len(msg.subject) + 1 :])  # the snippet (text = subject + snippet)
+    )
+    if phone_invite:
+        reasons.append(_PHONE_INVITE_REASON)
+    return _Evidence(scores, reasons, forward, conditional - set(scores), clash, phone_invite)
 
 
 def _pick(found: _Evidence) -> tuple[EmailCategory, float, EmailCategory | None]:
@@ -696,9 +802,10 @@ def _pick(found: _Evidence) -> tuple[EmailCategory, float, EmailCategory | None]
     comes first (the offer on a tie). A strong rejection / offer wins unless a forward-looking
     invitation (:data:`_FORWARD_RULES`) is in the same e-mail; then it is a conflict reported at
     ≤ 0.5 — the rejection / offer first unless the invitation is clearly stronger — and a human
-    decides. A rejection / offer found only inside a condition with no OA / interview rule at all
-    is a conflict too (never silently another category). A rival rejection hint (≥ 0.5) costs
-    0.2 confidence.
+    decides. So is an explicit phone-screen invitation (:func:`_phone_invite`), the rejection /
+    offer first. A rejection / offer found only inside a condition with no OA / interview rule
+    at all is a conflict too (never silently another category). A rival rejection hint (≥ 0.5)
+    costs 0.2 confidence.
     """
     scores = found.scores
     winner: str | None = next((c for c in _DOMINANT if scores.get(c, 0.0) >= _STRONG), None)
@@ -710,9 +817,10 @@ def _pick(found: _Evidence) -> tuple[EmailCategory, float, EmailCategory | None]
         confidence = round(min(scores.get(first, _UNSURE), _CONFLICT_CAP), 2)
         return cast("EmailCategory", first), confidence, cast("EmailCategory", other)
     invites = [c for c in _INVITES if c in found.forward]
-    if winner is not None and invites:
-        invite = max(invites, key=lambda c: scores[c])
-        ahead = scores[invite] > scores[winner] + _TIE
+    if winner is not None and (invites or found.phone_invite):
+        # a phone-screen invitation scores nothing of its own: the rejection / offer comes first
+        invite = max(invites, key=lambda c: scores[c]) if invites else "interview_invite"
+        ahead = bool(invites) and scores[invite] > scores[winner] + _TIE
         first, other = (invite, winner) if ahead else (winner, invite)
         confidence = round(min(scores[first], _CONFLICT_CAP), 2)
         return cast("EmailCategory", first), confidence, cast("EmailCategory", other)
@@ -767,9 +875,10 @@ def classify_rules(
     rejection rule or signal is an offer / rejection conflict (``email_sync`` never sets Offer
     on its own either way). A rejection / offer next to a forward-looking OA / interview
     invitation (not "thank you for taking the time to complete the assessment", "future roles"
-    or "a call to share feedback"), or one found only inside a condition when no OA / interview
-    rule matched, is a conflict (≤ 0.5, ``conflict`` set, :data:`CONFLICT_REASON`, never
-    ``rule_confirmed``): a human decides.
+    or "a call to share feedback") or next to an explicit invitation to a phone screen, phone
+    screening, screening call or phone interview, or one found only inside a condition when no
+    OA / interview rule matched, is a conflict (≤ 0.5, ``conflict`` set,
+    :data:`CONFLICT_REASON`, never ``rule_confirmed``): a human decides.
     ``deadline`` is the OA due date or the offer reply date, counted from the e-mail's own day
     in ``tz`` (default: the configured zone); ``today`` is only the fallback reference. Text
     that looks like instructions aimed at an AI is marked ``suspicious`` and capped at 0.4.

@@ -339,17 +339,17 @@ def _last_run(
 
 
 def _system_zone() -> tzinfo | None:
-    """The zone launchd uses, from :func:`config.detect_system_timezone` (the one detector of
-    ``landed doctor`` and ``LANDED_TIMEZONE``'s default), when it names it exactly.
+    """The zone launchd fires the job in: :func:`config.detect_system_timezone` with
+    ``use_tz=False`` (the one detector of ``landed doctor`` and ``LANDED_TIMEZONE``'s default),
+    when it names the zone exactly.
 
-    A ``TZ`` that names no zone exactly (invalid, a bare offset) is skipped: launchd never sees
-    the shell's ``TZ``, so the ``/etc/localtime`` link (then ``/etc/timezone``) decides when the
-    job fires. ``None`` when nothing names it (only a current offset, or a half-hour zone rounded
-    to an hour): the C library then applies the local rules per date.
+    The shell's ``TZ`` is always ignored, a valid one (``Asia/Tokyo``) included: launchd never
+    sees it, so the ``/etc/localtime`` link (then ``/etc/timezone``) decides when the job fires.
+    ``None`` when neither names the zone (only the current offset is known): the C library then
+    applies its local rules per date, which is all that is left (they follow ``TZ`` when the
+    shell sets it).
     """
-    zone = detect_system_timezone()
-    if not zone.exact and zone.source == "TZ":
-        zone = detect_system_timezone(use_tz=False)
+    zone = detect_system_timezone(use_tz=False)
     if not zone.exact:
         return None
     with contextlib.suppress(Exception):  # ZoneInfoNotFoundError, ValueError, OSError

@@ -596,12 +596,17 @@ def test_an_inexact_zone_leaves_the_next_run_to_the_local_rules(
     assert run == expected and run.utcoffset() == expected.utcoffset()
 
 
-@pytest.mark.parametrize("tz", ["Not/AZone", "<+0545>-5:45"], ids=["invalid", "inexact"])
-def test_a_tz_that_names_no_zone_falls_back_to_the_localtime_link(
+@pytest.mark.parametrize(
+    "tz",
+    ["Not/AZone", "<+0545>-5:45", "Asia/Tokyo", ":Asia/Tokyo", "/usr/share/zoneinfo/Asia/Tokyo"],
+    ids=["invalid", "inexact", "valid", "valid-colon", "valid-path"],
+)
+def test_the_shell_tz_never_decides_the_next_run(
     repo: Path, agents: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tz: str
 ) -> None:
     """Review: launchd never sees the shell's TZ, so an invalid or inexact one must not decide
-    the next run: the /etc/localtime link (here New York) does, as before the one detector."""
+    the next run: the /etc/localtime link (here New York) does, as before the one detector.
+    Docs pass (s10): neither does a valid one (Asia/Tokyo): launchd fires by /etc/localtime."""
     link = tmp_path / "localtime"
     link.symlink_to("/var/db/timezone/zoneinfo/America/New_York")  # the target need not exist
     monkeypatch.setattr(config, "LOCALTIME_LINK", link)

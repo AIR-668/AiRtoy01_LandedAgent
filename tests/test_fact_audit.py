@@ -2412,3 +2412,27 @@ def test_every_plus_form_passes_against_a_plus_fact(plussed: FactBank, text: str
     report = audit(one_bullet(plussed, text, f"{FAB}.2", entry_id=FAB), plussed)
     assert report.passed, report.violations
     assert not report.warnings
+
+
+# ── docs accuracy pass (s10): "sub-260 ms" is one violation ──────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "fact", "shown"),
+    [
+        # the fact says "9 minutes": "sub-" is the qualifier violation, nothing else
+        ("Cut build time to sub-9 minutes for a 40-engineer organization.", 5, "「sub-9 minutes」"),
+        ("Cut build time to SUB-9 minutes for a 40-engineer organization.", 5, "「SUB-9 minutes」"),
+        # the fact says "sub-200 ms": the number is the violation, "sub-260" is no name
+        ("Delivered sub-260 ms p99 latency for the payments API.", 4, "「260 ms」"),
+        ("Delivered sub-260ms p99 latency for the payments API.", 4, "260"),
+    ],
+)
+def test_sub_before_a_number_is_reported_once(
+    bounded: FactBank, text: str, fact: int, shown: str
+) -> None:
+    """Docs pass: 「sub-260 ms」 was reported twice, as the number / qualifier violation and as
+    专有名词无出处 「sub-260」. "sub-" before a number is a bound (like "under"), never a name."""
+    v = only(audit(one_bullet(bounded, text, f"{FAB}.{fact}", entry_id=FAB), bounded), NUM)
+    assert shown in v.detail
+    assert "sub-" not in v.detail.lower().replace(shown.lower(), "")
