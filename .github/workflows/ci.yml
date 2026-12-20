@@ -77,9 +77,19 @@ jobs:
         # The failing lines become annotations on the run, readable without opening the log.
         if: failure()
         shell: bash
+        # Never fails itself: `shell: bash` runs with -e and pipefail, and a grep that finds
+        # nothing (pytest died before its summary) would end the step before any annotation.
+        continue-on-error: true
         run: |
-          [ -f pytest-output.txt ] || exit 0
+          set +e +o pipefail
+          if [ ! -s pytest-output.txt ]; then
+            echo "::error title=pytest output missing::pytest-output.txt was not written"
+            exit 0
+          fi
           encode() { sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'; }
+          # 0. the end of the log: shows a crash, a timeout or a hang that has no summary
+          tail_lines=$(tail -n 40 pytest-output.txt | cut -c1-240 | encode)
+          echo "::error title=pytest log tail::${tail_lines}"
           # 1. the totals line, then failures grouped by file and reason (count first)
           totals=$(grep -E '^=+ .*(passed|failed|error)' pytest-output.txt | tail -1 | encode)
           grouped=$(grep -E '^(FAILED|ERROR) ' pytest-output.txt \
