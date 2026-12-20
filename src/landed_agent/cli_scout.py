@@ -398,7 +398,7 @@ def _candidates(candidates: Sequence[JobBrief]) -> None:
         console.print(
             Text.assemble(
                 " " * _INDENT,
-                (f"还有 {more} 个，完整列表见 `landed --json scout run …`。", "ld.muted"),
+                (f"还有 {more} 个没列出；命令里加 --json 可看完整列表。", "ld.muted"),
             )
         )
 
