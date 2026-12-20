@@ -5,12 +5,13 @@ from __future__ import annotations
 import functools
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from landed_agent import scoring, scout, vault_io
+from landed_agent import doctor, scoring, scout, vault_io
 from landed_agent.config import Settings, get_settings
 from landed_agent.config import today as config_today
 from landed_agent.dedup_store import DedupStore
@@ -24,6 +25,7 @@ from landed_agent.errors import (
 from landed_agent.llm import UsageLedger
 from landed_agent.preferences import load_preferences
 from landed_agent.protected_paths import OutputPathError
+from landed_agent.schemas import JobNote, JobStatus, Tier
 from landed_agent.scoring import SCORING_PURPOSE, ScoreBreakdown, ScoredJob, apply_claude_scores
 from landed_agent.scout import (
     build_profile_text,
@@ -859,3 +861,608 @@ def test_packet_without_created_or_scores_path(vault: Settings, tmp_path: Path) 
     scores.write_text("{}", encoding="utf-8")
     result = ingest_packet(vault, packet=path, scores=scores, today=DAY)
     assert result.new == 0 and result.created == []
+
+
+# ── duplicates, retries and the example preferences (Stage 9 UX fixes) ──────────────────────
+
+
+def test_score_file_dedupes_like_scout_run(vault: Settings) -> None:
+    """The recorded rows hold the same posting twice (one URL, "Contoso Payments" and
+    "Contoso Payments Inc."; Fabrikam Cloud on two URLs): `score` keeps one of each."""
+    rows = load_fixture(FIXTURE)
+    report = score_file(vault, FIXTURE, backend="claude", today=DAY)
+    packet = json.loads(at(report, report.packet_path).read_text(encoding="utf-8"))
+    keys = [entry["key"] for entry in packet["jobs"]]
+    assert len(keys) == len(set(keys))  # one entry per key
+    assert report.fetched == len(rows)
+    assert report.duplicates == len(rows) - len(keys) >= 2
+    assert report.new == report.unscored == len(keys)
+
+
+def test_ingest_counts_match_the_notes_created(vault: Settings) -> None:
+    """`ingest` reports A/B from the notes it actually wrote: the headline, the counts and the
+    Top 5 agree with 02_Jobs (no posting lost to a duplicate key)."""
+    before = job_files(vault)
+    report = score_file(vault, FIXTURE, backend="claude", today=DAY)
+    write_scores(report)
+    result = ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    created = job_files(vault) - before
+    assert len(result.created) == len(created) > 0
+    assert result.by_tier["A"] + result.by_tier["B"] == len(result.created)
+    with_notes = {item.job_id for item in result.top if item.tier in {"A", "B"}}
+    assert with_notes == set(result.created)
+    assert sum(result.by_tier.values()) == result.scored
+
+
+def test_ingest_dedupes_an_older_packet_with_a_duplicate_entry(vault: Settings) -> None:
+    report = score_file(vault, raw_file(vault), backend="claude", today=DAY)
+    path = at(report, report.packet_path)
+    packet = json.loads(path.read_text(encoding="utf-8"))
+    packet["jobs"].append(packet["jobs"][0])  # as `scout score` wrote before it deduped
+    path.write_text(json.dumps(packet, ensure_ascii=False), encoding="utf-8")
+    write_scores(report)
+    result = ingest_packet(vault, packet=path, today=DAY)
+    assert result.new == 5 and result.already_seen == 0
+    assert result.by_tier == TIERS and len(result.created) == 3
+    assert any("1 个重复岗位" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("step", ["append_timeline", "ensure_company_note"])
+def test_a_retry_after_a_failure_between_the_writes_reuses_the_note(
+    vault: Settings, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """The job note was written, then the next write failed: the job is not marked seen, and
+    the retry finishes that note instead of writing `…-2.md` (even on a later day)."""
+    items = scored_jobs(vault)
+    original = getattr(vault_io, step)
+    calls = {"n": 0}
+
+    def fail_once(*args: Any, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise VaultError("磁盘已满。", why="test", fix="test")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(vault_io, step, fail_once)
+    before = job_files(vault)
+    with DedupStore(vault.db_path) as store:
+        first = ingest_scored(items, settings=vault, store=store, today=DAY)
+    assert first.failed == [items[0].key] and not seen(vault, items[0].job)
+    written = job_files(vault) - before
+    assert len(written) == 3  # Contoso's note is on disk although its ingest failed
+    later = DAY.replace(day=DAY.day + 1)
+    with DedupStore(vault.db_path) as store:
+        retry = ingest_scored(items, settings=vault, store=store, today=later)
+    assert [c.key for c in retry.created] == [items[0].key] and retry.failed == []
+    assert job_files(vault) - before == written  # no …-2.md
+    note = vault.paths.root / (retry.scored[0].note_path or "")
+    assert note.name in written
+    text = note.read_text(encoding="utf-8")
+    assert text.count("/scout 发现岗位") == 1 and "2026-12-19" in text
+    company = (vault.paths.companies / "Contoso Payments.md").read_text(encoding="utf-8")
+    assert f"[[{note.stem}|" in company
+    assert seen(vault, items[0].job)
+
+
+def user_note(vault: Settings, job: RawJob, **fields: Any) -> Path:
+    """A job note the user made for ``job`` (like `vault new-job`, which marks nothing seen)."""
+    note = JobNote(
+        job_id=vault_io.make_job_id(
+            job.company, job.title, DAY, vault_io.existing_job_ids(vault.paths)
+        ),
+        company=job.company,
+        role=fields.pop("role", job.title),
+        apply_url=fields.pop("apply_url", job.apply_url or job.url),
+        source=fields.pop("source", "Manual"),
+        tier=fields.pop("tier", Tier.C),
+        discovered_date=DAY,
+        **fields,
+    )
+    return vault_io.create_job_note(vault.paths, note, today=DAY)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({}, id="new-job"),  # Manual, no match score
+        pytest.param(
+            {"status": JobStatus.APPLIED, "source": "LinkedIn", "match_score": 90}, id="applied"
+        ),
+        pytest.param({"source": "Referral", "match_score": 90}, id="other-source"),
+        pytest.param({"source": "LinkedIn"}, id="no-score"),
+    ],
+)
+def test_a_note_the_user_keeps_is_marked_seen_and_left_alone(
+    vault: Settings, fields: dict[str, Any]
+) -> None:
+    """Only a Discovered note from the same source with a match score (what an interrupted
+    ingest leaves) is reused; any other note for the posting is the user's own."""
+    items = scored_jobs(vault)
+    contoso = items[0]
+    assert contoso.tier == Tier.A and contoso.job.source == "LinkedIn"
+    path = user_note(vault, contoso.job, **fields)
+    before = path.read_text(encoding="utf-8")
+    job_id = vault_io.load_job(path).job_id
+    with DedupStore(vault.db_path) as store:
+        result = ingest_scored(items, settings=vault, store=store, today=DAY)
+    assert result.tracked == {job_id: path}
+    assert contoso.key not in {c.key for c in result.created}
+    assert contoso.key not in {item.key for item in result.scored}
+    assert path.read_text(encoding="utf-8") == before
+    assert seen(vault, contoso.job) and result.marked_seen == len(items)
+
+
+def contoso(vault: Settings) -> ScoredJob:
+    item = scored_jobs(vault)[0]
+    assert item.job.company == "Contoso Payments" and item.tier == Tier.A
+    return item
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        # Repro A: your note has another URL than the posting
+        pytest.param({"apply_url": "https://careers.contoso.example.com/req/1001"}, id="other-url"),
+        pytest.param({"apply_url": None}, id="no-url"),  # `vault new-job` without --url
+        pytest.param({"apply_url": None, "status": JobStatus.APPLIED}, id="no-url-applied"),
+    ],
+)
+def test_the_same_company_and_title_is_the_same_job(
+    vault: Settings, fields: dict[str, Any]
+) -> None:
+    """URL **or** company + title, as the dedupe of `scout run` and the seen store: a note of
+    yours for the posting is tracked, never a second `…-2` note."""
+    items = scored_jobs(vault)
+    path = user_note(vault, contoso(vault).job, **fields)
+    before = job_files(vault)
+    with DedupStore(vault.db_path) as store:
+        result = ingest_scored(items, settings=vault, store=store, today=DAY)
+    assert list(result.tracked.values()) == [path]
+    assert [c.tier for c in result.created] == [Tier.B, Tier.B]
+    assert not any(name.endswith("-2.md") for name in job_files(vault) - before)
+
+
+def test_a_posting_elsewhere_of_a_job_you_track_is_not_new(vault: Settings) -> None:
+    """Repro B: the same company + title in another city, with another URL."""
+    first = contoso(vault)
+    path = user_note(vault, first.job, status=JobStatus.APPLIED)
+    other = first.job.model_copy(
+        update={
+            "location": "Remote",
+            "is_remote": True,
+            "url": "https://www.example.com/jobs/contoso/7777",
+            "apply_url": None,
+        }
+    )
+    elsewhere = first.model_copy(update={"job": other, "key": other.key})
+    with DedupStore(vault.db_path) as store:
+        result = ingest_scored([elsewhere], settings=vault, store=store, today=DAY)
+    assert result.created == [] and list(result.tracked.values()) == [path]
+
+
+def test_a_url_seen_on_a_note_with_another_title_is_the_same_job(vault: Settings) -> None:
+    first = contoso(vault)
+    path = user_note(vault, first.job, role="Payments engineer (senior)")
+    with DedupStore(vault.db_path) as store:
+        result = ingest_scored([first], settings=vault, store=store, today=DAY)
+    assert result.created == [] and list(result.tracked.values()) == [path]
+
+
+def posting(item: ScoredJob, **job: Any) -> ScoredJob:
+    """``item`` with its job changed (same scores and tier)."""
+    other = item.job.model_copy(update=job)
+    return item.model_copy(update={"job": other, "key": other.key})
+
+
+def ingest_one(vault: Settings, *items: ScoredJob) -> Any:
+    with DedupStore(vault.db_path) as store:
+        return ingest_scored(list(items), settings=vault, store=store, today=DAY)
+
+
+LEVER_ROOT = "https://jobs.lever.co/contoso"
+CAREERS = "https://careers.contoso.example.com"
+WORKDAY_ROOT = "https://contoso.wd5.myworkdayjobs.com/en-US/ContosoExternalCareerSite"
+GREENHOUSE_JOB = "https://boards.greenhouse.io/contoso/jobs/4012345"
+ORACLE_ROOT = (
+    "https://ecqb.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/requisitions"
+)
+TALEO_ROOT = "https://contoso.taleo.net/careersection/2/jobsearch.ftl"
+STAFF = {"title": "Staff Data Engineer, Risk", "url": "https://www.example.com/jobs/contoso/2002"}
+
+
+@pytest.mark.parametrize(
+    ("first_apply", "second_apply"),
+    [
+        pytest.param(LEVER_ROOT, LEVER_ROOT, id="lever-root"),
+        # `ref=JR-…` is a tracking parameter: both are …/apply, a path root
+        pytest.param(f"{CAREERS}/apply?ref=JR-1", f"{CAREERS}/apply?ref=JR-2", id="ref-tracking"),
+        pytest.param(WORKDAY_ROOT, WORKDAY_ROOT, id="workday-site"),
+        pytest.param(f"{CAREERS}/careers/current-openings", None, id="current-openings"),
+        pytest.param(f"{CAREERS}/careers?location=98101", None, id="location-query"),
+        pytest.param(
+            "https://www.linkedin.com/jobs/search?geoId=103644278&keywords=engineer",
+            None,
+            id="linkedin-search",
+        ),
+        # an ID-bearing job page, but another title: another job
+        pytest.param(GREENHOUSE_JOB, None, id="job-page-other-title"),
+    ],
+)
+def test_two_jobs_behind_one_careers_url_are_two_notes(
+    vault: Settings, first_apply: str, second_apply: str | None
+) -> None:
+    """Run 1 files one Contoso job; run 2 finds another Contoso title with the same careers
+    page as apply URL: a new A note, never "tracked" under the first one."""
+    first = posting(contoso(vault), apply_url=first_apply)
+    assert len(ingest_one(vault, first).created) == 1
+    second = posting(contoso(vault), apply_url=second_apply or first_apply, **STAFF)
+    result = ingest_one(vault, second)
+    assert [c.tier for c in result.created] == [Tier.A] and result.tracked == {}
+    assert result.already_seen == result.in_vault == []
+    roles = {vault_io.load_job(path).role for path in vault_io.iter_job_files(vault.paths)}
+    assert {"Senior Backend Engineer, Payments", "Staff Data Engineer, Risk"} <= roles
+
+
+@pytest.mark.parametrize(
+    ("url", "page"),
+    [
+        (WORKDAY_ROOT, False),
+        (f"{WORKDAY_ROOT}/job/Seattle-WA/Senior-Backend-Engineer_JR-1234", True),
+        (LEVER_ROOT, False),
+        (f"{CAREERS}/", False),
+        (f"{CAREERS}/careers/current-openings", False),
+        (f"{CAREERS}/careers?location=98101", False),
+        (f"{CAREERS}/search?page=2&q=engineer&start=20&offset=10", False),
+        ("https://www.linkedin.com/jobs/search?geoId=103644278&keywords=engineer", False),
+        ("https://www.linkedin.com/jobs/search?currentJobId=3912345678", True),
+        ("https://www.linkedin.com/jobs/view/3912345678", True),
+        (GREENHOUSE_JOB, True),
+        (f"{CAREERS}/jobs?gh_jid=4012345", True),
+        ("https://www.example.com/viewjob?jk=fab23", True),
+        (f"{CAREERS}/apply?ref=JR-1", False),
+        ("https://jobs.example.com/contoso/1001/apply", True),
+        (ORACLE_ROOT, False),
+        (ORACLE_ROOT.replace("/requisitions", "/job/12345"), True),
+        (TALEO_ROOT, False),
+        (f"{CAREERS}/en-us/2/jobs", False),
+        (f"{CAREERS}/careers/v2/search", False),
+        (f"{CAREERS}/careers/v2", False),  # one or two digits are a site part, not an ID
+        (f"{CAREERS}/en-us/2", False),
+        (f"{CAREERS}/jobs?id=engineering", False),
+        (f"{CAREERS}/jobs?id=4012345", True),
+    ],
+)
+def test_a_job_page_names_one_job(url: str, page: bool) -> None:
+    assert scout._job_page(url) is page
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "close"),
+    [
+        ("Senior Backend Engineer, Payments", "Sr. Backend Eng., Payments", True),
+        ("Senior Backend Engineer, Payments", "Payments engineer (senior)", True),
+        ("SWE II, Platform", "Software Engineer II, Platform", True),
+        ("Senior Backend Engineer, Payments", "Staff Data Engineer, Risk", False),
+        ("Senior Backend Engineer, Payments", "Engineer", False),
+        ("Engineering Mgr", "Engineering Manager, Payments", True),
+        # siblings: each has a word the other lacks
+        ("Senior Backend Engineer, Payments", "Senior Backend Engineer, Platform", False),
+        ("Senior Software Engineer, Backend", "Senior Software Engineer, Frontend", False),
+    ],
+)
+def test_close_titles(first: str, second: str, close: bool) -> None:
+    assert scout._close_titles(first, second) is close
+
+
+PLATFORM = {
+    "title": "Senior Backend Engineer, Platform",
+    "url": "https://www.example.com/jobs/contoso/2002",
+}
+SIBLING_URLS = [
+    pytest.param(ORACLE_ROOT, id="oracle-root"),
+    pytest.param(TALEO_ROOT, id="taleo-root"),
+    pytest.param(f"{CAREERS}/en-us/2/jobs", id="en-us-2-jobs"),
+    pytest.param(f"{CAREERS}/jobs?id=engineering", id="id-word"),
+    pytest.param(GREENHOUSE_JOB, id="job-page"),  # even one ID page: siblings are two jobs
+]
+
+
+@pytest.mark.parametrize("url", SIBLING_URLS)
+def test_a_sibling_title_behind_a_careers_url_is_its_own_job(vault: Settings, url: str) -> None:
+    """Run 1 files 「…, Payments」; run 2 brings 「…, Platform」 behind the same URL: filed."""
+    first = posting(contoso(vault), apply_url=url)
+    assert len(ingest_one(vault, first).created) == 1
+    result = ingest_one(vault, posting(contoso(vault), apply_url=url, **PLATFORM))
+    assert [c.tier for c in result.created] == [Tier.A]
+    assert result.tracked == {} and result.in_vault == [] and result.already_seen == []
+
+
+@pytest.mark.parametrize("url", SIBLING_URLS)
+def test_a_sibling_title_is_not_your_note(vault: Settings, url: str) -> None:
+    path = user_note(vault, contoso(vault).job, status=JobStatus.APPLIED, apply_url=url)
+    result = ingest_one(vault, posting(contoso(vault), apply_url=url, **PLATFORM))
+    assert len(result.created) == 1 and result.tracked == {}
+    assert result.created[0].path != path
+
+
+def test_a_close_title_at_a_careers_site_root_is_still_a_new_job(vault: Settings) -> None:
+    first = posting(contoso(vault), apply_url=WORKDAY_ROOT)
+    assert len(ingest_one(vault, first).created) == 1
+    close = posting(first, title="Senior Backend Engineer, Payments Platform", url=STAFF["url"])
+    result = ingest_one(vault, close)
+    assert len(result.created) == 1 and result.tracked == {}
+
+
+def test_a_careers_homepage_on_your_note_ties_no_posting_to_it(vault: Settings) -> None:
+    path = user_note(vault, contoso(vault).job, role="Payments engineer", apply_url=f"{CAREERS}/")
+    result = ingest_one(vault, posting(contoso(vault), apply_url=f"{CAREERS}/"))
+    assert len(result.created) == 1 and result.tracked == {}
+    assert result.created[0].path != path
+
+
+def test_a_job_page_of_another_company_is_not_your_note(vault: Settings) -> None:
+    first = contoso(vault)
+    user_note(vault, first.job, role="Payments engineer (senior)")  # the posting's job page
+    result = ingest_one(vault, posting(first, company="Fabrikam Cloud"))
+    assert len(result.created) == 1 and result.tracked == {}
+
+
+@pytest.mark.parametrize(
+    ("title", "tracked"),
+    [("Senior Backend Engineer, Payments", True), (STAFF["title"], False)],
+)
+def test_a_job_page_on_a_note_for_a_shorter_company_name(
+    vault: Settings, title: str, tracked: bool
+) -> None:
+    """Your note says 「Contoso」, the posting 「Contoso Payments」: the same job page and a close
+    title are the same job; another title behind that page is not."""
+    mine = posting(contoso(vault), company="Contoso", apply_url=GREENHOUSE_JOB).job
+    path = user_note(vault, mine)
+    result = ingest_one(vault, posting(contoso(vault), apply_url=GREENHOUSE_JOB, title=title))
+    if tracked:
+        assert result.created == [] and list(result.tracked.values()) == [path]
+    else:
+        assert len(result.created) == 1 and result.tracked == {}
+
+
+def test_a_url_two_postings_share_in_one_batch_is_a_listing(vault: Settings) -> None:
+    """A job page that two different Contoso jobs of one batch both carry names no single job:
+    neither is filed under the note of yours that has it."""
+    url = f"{CAREERS}/jobs?gh_jid=4012345"
+    user_note(vault, contoso(vault).job, role="Payments engineer (senior)", apply_url=url)
+    first = posting(contoso(vault), apply_url=url)
+    second = posting(contoso(vault), apply_url=url, **STAFF)
+    result = ingest_one(vault, first, second)
+    assert len(result.created) == 2 and result.tracked == {}
+
+
+def test_sr_and_senior_in_one_batch_are_one_job(vault: Settings) -> None:
+    """「Sr.」 and 「Senior」 behind one job page are the same job, not a listing: both postings
+    go to your note (`fingerprint` itself is unchanged: the seen store depends on it)."""
+    path = user_note(vault, contoso(vault).job, apply_url=GREENHOUSE_JOB)
+    senior = posting(contoso(vault), apply_url=GREENHOUSE_JOB)
+    short = posting(senior, title="Sr. Backend Engineer, Payments", url=STAFF["url"])
+    result = ingest_one(vault, senior, short)
+    assert result.created == [] and list(result.tracked.values()) == [path]
+
+
+def test_two_notes_behind_one_url_tie_no_posting(vault: Settings) -> None:
+    """A job page that notes of different jobs carry (pasted twice by mistake) is not used."""
+    url = f"{CAREERS}/jobs?gh_jid=4012345"
+    user_note(vault, contoso(vault).job, role="Payments engineer (senior)", apply_url=url)
+    user_note(vault, contoso(vault).job, role="Risk engineer", apply_url=url)
+    result = ingest_one(vault, posting(contoso(vault), url=url, apply_url=None))
+    assert len(result.created) == 1 and result.tracked == {}
+
+
+def test_notes_filed_before_a_lost_seen_store_are_not_filed_again(vault: Settings) -> None:
+    """The seen DB is gone (deleted, another machine): the finished /scout notes count as seen,
+    are left alone (no second timeline entry), and nothing is 新增 or tracked."""
+    items = scored_jobs(vault)
+    first = ingest_one(vault, *items)
+    assert len(first.created) == 3
+    jobs = vault.paths.jobs
+    before = {path.name: path.read_text(encoding="utf-8") for path in jobs.glob("*.md")}
+    vault.db_path.unlink()
+    later = DAY.replace(day=DAY.day + 1)
+    with DedupStore(vault.db_path) as store:
+        again = ingest_scored(items, settings=vault, store=store, today=later)
+    assert again.created == [] and again.tracked == {} and again.failed == []
+    assert sorted(again.in_vault) == sorted(c.key for c in first.created)
+    assert again.already_seen == []  # the seen store knew none of them
+    after = {path.name: path.read_text(encoding="utf-8") for path in jobs.glob("*.md")}
+    assert after == before  # no …-2.md, no second timeline line
+    assert all(seen(vault, item.job) for item in items)
+    with DedupStore(vault.db_path) as store:
+        third = ingest_scored(items, settings=vault, store=store, today=later)
+    assert len(third.already_seen) == len(items)  # now by the seen store itself
+
+
+@pytest.mark.parametrize("tier", [Tier.SKIP, Tier.C])
+def test_a_scout_note_you_moved_to_another_tier_is_yours(vault: Settings, tier: Tier) -> None:
+    """A Discovered scout note set to C / Skip by hand is not re-filed as 新增 A when the seen
+    state is lost: it is tracked like any note of yours."""
+    first = contoso(vault)
+    path = user_note(vault, first.job, source="LinkedIn", match_score=100, tier=tier)
+    with DedupStore(vault.db_path) as store:
+        result = ingest_scored([first], settings=vault, store=store, today=DAY)
+    assert result.created == [] and list(result.tracked.values()) == [path]
+
+
+def test_a_c_job_with_a_note_of_yours_is_left_out_too(vault: Settings) -> None:
+    items = scored_jobs(vault)
+    proseware = next(item for item in items if item.tier == Tier.C)
+    path = user_note(vault, proseware.job, status=JobStatus.APPLIED)
+    with DedupStore(vault.db_path) as store:
+        result = ingest_scored(items, settings=vault, store=store, today=DAY)
+    assert list(result.tracked.values()) == [path]
+    assert proseware.key not in {item.key for item in result.scored}
+
+
+def test_notes_that_fail_to_file_are_counted(vault: Settings) -> None:
+    """A read-only 03_Companies: each A/B job note is written but its company note is not. All
+    are counted in `failed` / `incomplete`, not marked seen, and the retry finishes them."""
+    before = job_files(vault)
+    report = score_file(vault, raw_file(vault), backend="claude", today=DAY)
+    write_scores(report)
+    companies = vault.paths.companies
+    companies.chmod(0o555)
+    try:
+        result = ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    finally:
+        companies.chmod(0o755)
+    assert result.failed == result.incomplete == 3 and result.created == []
+    assert result.by_tier == {"A": 0, "B": 0, "C": 1, "Skip": 1}
+    written = job_files(vault) - before
+    assert len(written) == 3  # the job notes are on disk: the text says so
+    half = [w for w in result.warnings if "的岗位笔记已写入 `02_Jobs/" in w]
+    assert len(half) == 3 and all("，公司笔记没写成：" in w for w in half)
+    assert not any(w.startswith("没有为「") for w in result.warnings)
+    retry = ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    assert retry.failed == 0 and len(retry.created) == 3  # the same notes, finished
+    assert job_files(vault) - before == written  # no …-2.md
+    for name in written:
+        text = (vault.paths.jobs / name).read_text(encoding="utf-8")
+        assert text.count("/scout 发现岗位") == 1  # the timeline entry is not repeated
+    assert len(retry.companies_created) == 3
+
+
+def test_a_note_that_was_never_written_is_not_called_half_written(
+    vault: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_note(*_args: Any, **_kwargs: Any) -> Any:
+        raise VaultError("磁盘已满。", why="test", fix="test")
+
+    monkeypatch.setattr(vault_io, "create_job_note", no_note)
+    with DedupStore(vault.db_path) as store:
+        result = ingest_scored(scored_jobs(vault), settings=vault, store=store, today=DAY)
+    assert len(result.failed) == 3 and result.incomplete == []
+    assert all(w.startswith("没有为「") for w in result.warnings)
+    assert scout.failed_text(3, 0) == "3 个 A/B 岗位没能建笔记"
+    assert scout.failed_text(3, 3) == "3 个 A/B 岗位的笔记没写完"
+    assert scout.failed_text(3, 1) == "3 个 A/B 岗位的笔记没建成或没写完"
+
+
+def test_scout_run_refuses_the_example_preferences(vault: Settings) -> None:
+    """Untouched example preferences (a fictional candidate's searches) are never scraped."""
+    profile = vault.paths.job_preferences.parent
+    shutil.copyfile(profile / "Job_Preferences.example.md", vault.paths.job_preferences)
+    fake = FakeJobspy()
+    for dry_run in (False, True):
+        with pytest.raises(LandedError) as info:
+            run_scout(vault, scrape_fn=fake, dry_run=dry_run, today=DAY)
+        assert info.value.code == scout.EXAMPLE_PREFERENCES
+    assert fake.calls == []  # refused before any request
+    err = info.value
+    assert err.what == "`Job_Preferences.md` 仍用示例的关键词和城市（虚构候选人），没有抓取新岗位。"
+    assert "01_Profile_Base/Job_Preferences.md" in err.fix and "landed doctor" in err.fix
+    assert not vault.db_path.exists()
+    # a recorded fixture scrapes nothing: still allowed (the offline demo and the e2e test)
+    assert run_scout(vault, fixture=FIXTURE, today=DAY).new == 5
+
+
+def example_preferences(vault: Settings) -> tuple[Path, str]:
+    profile = vault.paths.job_preferences.parent
+    return vault.paths.job_preferences, (profile / "Job_Preferences.example.md").read_text(
+        encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda text: text.replace("\n", "\n# 我的偏好\n", 1), id="comment-line"),
+        pytest.param(lambda text: text.replace("hours_old: 72", "hours_old: 24"), id="one-field"),
+        pytest.param(
+            lambda text: text.replace('["Seattle, WA", "Remote"]', '["remote", "seattle, wa"]'),
+            id="reordered-cities",
+        ),
+        pytest.param(
+            lambda text: text.replace("优先支付", "只看支付") + "\n联系：alex@example.com\n",
+            id="notes",
+        ),
+        pytest.param(
+            lambda text: text.replace("needs_sponsorship: true", "needs_sponsorship: false"),
+            id="visa-only",
+        ),
+        pytest.param(
+            lambda text: text.replace('"Remote"]', '"Ｒｅｍｏｔｅ"]'), id="fullwidth-city"
+        ),
+        pytest.param(
+            lambda text: text.replace('"backend engineer"', '"backend\u200b engineer"'),
+            id="zero-width-space",
+        ),
+    ],
+)
+def test_the_example_searches_are_refused_whatever_else_changed(vault: Settings, edit: Any) -> None:
+    """The example is told by what it searches for (keywords, cities, visa), not its text."""
+    path, example = example_preferences(vault)
+    edited = edit(example)
+    assert edited != example
+    path.write_text(edited, encoding="utf-8")
+    fake = FakeJobspy()
+    with pytest.raises(LandedError) as info:
+        run_scout(vault, scrape_fn=fake, today=DAY)
+    assert info.value.code == scout.EXAMPLE_PREFERENCES and fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('"distributed systems engineer"', '"platform engineer"'),
+        ('["Seattle, WA", "Remote"]', '["Austin, TX"]'),
+    ],
+    ids=["keyword", "cities"],
+)
+def test_own_searches_are_scraped(vault: Settings, old: str, new: str) -> None:
+    path, example = example_preferences(vault)
+    assert example.count(old) == 1
+    path.write_text(example.replace(old, new), encoding="utf-8")
+    scout.require_own_preferences(vault)  # no error
+
+
+def test_an_edited_vault_example_copied_with_doctors_fix_is_accepted(
+    vault: Settings, landed_home: Path
+) -> None:
+    """The vault's Job_Preferences.example.md is the one prefs file a new user sees: edit it,
+    run doctor's `cp -n`, and those are the user's searches. The fictional candidate is the one
+    in `vault_template`."""
+    template = landed_home / "vault_template" / "01_Profile_Base"
+    template.mkdir(parents=True)
+    profile = vault.paths.job_preferences.parent
+    example = profile / "Job_Preferences.example.md"
+    shutil.copyfile(example, template / example.name)
+    example.write_text(
+        example.read_text(encoding="utf-8").replace('"Seattle, WA", ', '"Austin, TX", '),
+        encoding="utf-8",
+    )
+    vault.paths.job_preferences.unlink()
+    command = doctor.copy_example_command(vault.paths.job_preferences)
+    assert command is not None and str(example.name) in command
+    shutil.copyfile(example, vault.paths.job_preferences)  # what that `cp -n` does
+    scout.require_own_preferences(vault)  # accepted
+    shutil.copyfile(template / example.name, vault.paths.job_preferences)
+    with pytest.raises(LandedError) as info:  # the template's searches are still refused
+        scout.require_own_preferences(vault)
+    assert info.value.code == scout.EXAMPLE_PREFERENCES
+
+
+def test_broken_preferences_are_not_called_the_example(vault: Settings) -> None:
+    """A YAML mistake is reported by load_preferences (exit 4), not as example content."""
+    path, example = example_preferences(vault)
+    path.write_text(example.replace("keywords: [", "keywords: [[", 1), encoding="utf-8")
+    scout.require_own_preferences(vault)
+    with pytest.raises(SchemaValidationError):
+        run_scout(vault, scrape_fn=FakeJobspy(), today=DAY)
+
+
+def test_missing_scores_file_says_to_score_with_claude_first(vault: Settings) -> None:
+    report = score_file(vault, raw_file(vault), backend="claude", today=DAY)
+    with pytest.raises(LandedError) as info:
+        ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
+    err = info.value
+    assert err.code == "file_not_found" and "评分文件" in err.what
+    assert "Claude Code" in err.why and "Claude Code" in err.fix
+    assert f"`{report.scores_path}`" in err.fix
+    assert "landed scout ingest --packet .landed/scout/2026-12-19_packet.json" in err.fix
+    assert "都在 `vault/.landed/scout/` 下" not in err.fix

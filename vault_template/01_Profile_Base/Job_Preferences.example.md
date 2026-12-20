@@ -23,13 +23,13 @@ scoring:
 
 # 求职偏好（示例：Avery Lin）
 
-> 上方 frontmatter 由程序读取，请保持 YAML 合法；下方正文是写给 Agent 的自由备注。`setup.sh` 已把本文件复制为 `Job_Preferences.md`，请直接改那份；本文件只作参考，工具不读。
+> 上方 frontmatter 由程序读取，请保持 YAML 合法；下方正文是写给 Agent 的自由备注。先把本文件复制为 `Job_Preferences.md`，在项目目录运行 `cp -n vault/01_Profile_Base/Job_Preferences.example.md vault/01_Profile_Base/Job_Preferences.md`，再改那份（`setup.sh` 不会替你复制）。关键词和城市还和示例一样时，`/scout` 和晨报的岗位雷达不会运行。本文件只作参考，工具不按它搜索。
 
 ## 字段说明
 
 ### search：怎么搜
 - `keywords`：每个关键词各搜一次（`/scout`）。用岗位名而不是技术栈，例如 `backend engineer`。
-- `locations`：城市或 `Remote`，每个地点与每个关键词组合搜索；`Remote` 表示只搜远程岗位。
+- `locations`：城市或 `Remote`，每个城市与每个关键词组合搜索；`Remote` 表示只搜远程岗位。
 - `remote_ok`：是否接受远程岗位。
 - `hours_old`：只看最近多少小时内发布的岗位，`72` 即 3 天，适合每天跑。
 - `sites`：数据源，可选 `linkedin`、`indeed`、`glassdoor`、`google`、`zip_recruiter`。

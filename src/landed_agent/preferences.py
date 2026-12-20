@@ -12,6 +12,7 @@ instead of being silently ignored.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ __all__ = [
     "SearchPrefs",
     "VisaPrefs",
     "load_preferences",
+    "same_searches",
 ]
 
 #: Site names accepted by ``jobspy.scrape_jobs`` (enum ``jobspy.model.Site``, python-jobspy 1.5.0).
@@ -224,7 +226,7 @@ _FIELD_FIXES: dict[str, str] = {
     "search": "frontmatter 里需要一个 `search:` 段，至少写上 `keywords` 和 `locations`。",
     "search.keywords": '至少写一个岗位关键词，例如 `keywords: ["backend engineer"]`。',
     "search.locations": '写城市或 `Remote`，例如 `locations: ["Seattle, WA", "Remote"]`；'
-    "不限地点就写 `locations: []`。",
+    "不限城市就写 `locations: []`。",
     "search.sites": "可选 linkedin、indeed、glassdoor、google、zip_recruiter 等，例如 "
     "`sites: [linkedin, indeed]`。",
     "search.hours_old": "填 1 到 1440 之间的小时数，`72` 即最近 3 天。",
@@ -315,6 +317,43 @@ def _notes(content: str) -> str:
     return text.strip()[:_NOTES_MAX]
 
 
+def _copy_fix(path: Path) -> str:
+    """Copy the example to ``Job_Preferences.md`` (the exact ``cp -n`` line), then edit it.
+
+    ``setup.sh`` leaves this file out on purpose: the searches must be the user's own.
+    """
+    from landed_agent.doctor import copy_example_command  # noqa: PLC0415 - doctor imports us
+
+    command = copy_example_command(path)
+    copy = f"（在项目目录运行 `{command}`）" if command else f"（示例是 {_PREFS_HINT}）"
+    return f"把示例复制为 `Job_Preferences.md`{copy}，再把关键词和城市改成你自己的。"
+
+
+def _folded(items: list[str]) -> set[str]:
+    """Items as compared: NFKC (fullwidth ｂ → b), no format characters (zero-width space),
+    case-folded, single spaces; empty ones dropped."""
+    folded = set()
+    for item in items:
+        text = unicodedata.normalize("NFKC", item)
+        text = "".join(char for char in text if unicodedata.category(char) != "Cf")
+        if text := " ".join(text.casefold().split()):
+            folded.add(text)
+    return folded
+
+
+def same_searches(prefs: JobPreferences, other: JobPreferences) -> bool:
+    """Whether ``prefs`` runs the same searches as ``other``: the same ``search.keywords`` and
+    ``search.locations`` (any order, case, width or invisible characters).
+
+    Comments, notes and every other field (visa, filters, scoring) do not count, so ``landed
+    doctor``, ``scout run`` and ``brief run`` still see the example's searches after an edit
+    elsewhere.
+    """
+    return _folded(prefs.search.keywords) == _folded(other.search.keywords) and _folded(
+        prefs.search.locations
+    ) == _folded(other.search.locations)
+
+
 def load_preferences(path: Path) -> JobPreferences:
     """Parse ``Job_Preferences.md`` (§2.5).
 
@@ -328,8 +367,7 @@ def load_preferences(path: Path) -> JobPreferences:
         raise VaultError(
             "没有找到求职偏好 `Job_Preferences.md`。",
             why="/scout 需要从这里读取关键词、城市、站点、黑名单和评分权重。",
-            fix=f"运行 `bash scripts/setup.sh`，或把 {_PREFS_HINT} 复制为 "
-            "`01_Profile_Base/Job_Preferences.md` 后按需修改。",
+            fix=_copy_fix(path),
             title="缺少求职偏好",
             details={"path": str(path)},
         )

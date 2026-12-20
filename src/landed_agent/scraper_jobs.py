@@ -518,7 +518,7 @@ class _Query(BaseModel):
 
     @property
     def label(self) -> str:
-        where = "远程" if self.remote else (self.location or "不限地点")
+        where = "远程" if self.remote else (self.location or "不限城市")
         return f"{SOURCE_LABELS.get(self.site, self.site)} · {self.keyword} · {where}"
 
 
