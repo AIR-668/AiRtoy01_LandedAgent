@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
 from typing import Literal
 
@@ -37,6 +38,7 @@ __all__ = [
     "ats_report",
     "canonical_term",
     "extract_keywords",
+    "format_pct",
     "lowercase_brand",
     "match_terms",
 ]
@@ -702,7 +704,10 @@ class AtsRow(BaseModel):
 
 
 class AtsReport(BaseModel):
-    """Keyword coverage of the master text vs. the tailored text (coverage = fraction 0–1)."""
+    """Keyword coverage of the master text vs. the tailored text (coverage = fraction 0–1).
+
+    ``lost`` are the keywords the master has and the tailored résumé dropped (coverage falls).
+    """
 
     keywords: list[str] = Field(default_factory=list)
     rows: list[AtsRow] = Field(default_factory=list)
@@ -710,13 +715,35 @@ class AtsReport(BaseModel):
     coverage_after: float = 0.0
     added: list[str] = Field(default_factory=list)
     missing: list[str] = Field(default_factory=list)
+    lost: list[str] = Field(default_factory=list)
+
+    @property
+    def coverage_text(self) -> str:
+        """``69% → 62%`` (:func:`format_pct`, the one formatter of every coverage figure)."""
+        return f"{format_pct(self.coverage_before)} → {format_pct(self.coverage_after)}"
+
+    @property
+    def dropped(self) -> bool:
+        """Whether the tailored résumé covers fewer keywords than the master."""
+        return format_pct(self.coverage_after) != format_pct(self.coverage_before) and (
+            self.coverage_after < self.coverage_before
+        )
+
+    def drop_warning(self) -> str | None:
+        """The ``!`` line for a coverage drop (None when coverage did not fall)."""
+        if not self.dropped:
+            return None
+        lost = "、".join(_md_text(k) for k in self.lost)
+        return f"ATS 关键词覆盖率下降：{self.coverage_text}" + (
+            f"（定制后少了 {lost}）" if lost else ""
+        )
 
     def to_markdown(self) -> str:
         """Render the Before → After table for the job note's 匹配度诊断 (Chinese)."""
         if not self.keywords:
             return "没有可对比的 ATS 关键词：JD 里没有识别出技术或技能关键词。\n"
         lines = [
-            f"**覆盖率 {_pct(self.coverage_before)} → {_pct(self.coverage_after)}**"
+            f"**覆盖率 {self.coverage_text}**"
             f"（共 {len(self.keywords)} 个关键词，新增 {len(self.added)} 个，"
             f"仍缺 {len(self.missing)} 个）",
             "",
@@ -733,11 +760,22 @@ class AtsReport(BaseModel):
                 f"仍缺：{'、'.join(_md_text(k) for k in self.missing)}"
                 "（母版里没有的技能不要硬加，可以在 Cover Letter 里说明）"
             )
+        warning = self.drop_warning()
+        if warning:
+            lines.append(
+                f"! {warning}：把这些关键词所在要点的 priority 调成 1，或换回含有它们的要点。"
+            )
         return "\n".join(lines) + "\n"
 
 
-def _pct(value: float) -> str:
-    return f"{int(value * 100 + 0.5)}%"
+def format_pct(value: float) -> str:
+    """A coverage fraction as a whole percentage, half rounded up: 0.625 → ``63%``.
+
+    Every coverage figure (terminal, job note, JSON consumers) goes through this one function,
+    so ``resume build`` and ``resume ats`` never show different numbers for the same résumé.
+    """
+    percent = (Decimal(repr(value)) * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    return f"{percent}%"
 
 
 def _mark(flag: bool) -> str:
@@ -768,4 +806,5 @@ def ats_report(keywords: Sequence[str], before_text: str, after_text: str) -> At
         coverage_after=sum(r.after for r in rows) / total if total else 0.0,
         added=[r.keyword for r in rows if r.after and not r.before],
         missing=[r.keyword for r in rows if not r.after],
+        lost=[r.keyword for r in rows if r.before and not r.after],
     )

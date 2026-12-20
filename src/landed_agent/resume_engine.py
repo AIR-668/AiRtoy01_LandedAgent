@@ -17,7 +17,6 @@ import math
 import os
 import tempfile
 from collections.abc import Sequence
-from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
@@ -522,8 +521,10 @@ def preview_png(pdf: Path, out: Path, *, page: int = 0, scale: float = 2.0) -> P
     return out
 
 
-def default_pdf_name(day: date, company: str, role: str) -> str:
-    """``YYYY-MM-DD_Company_Role.pdf`` using the vault filename rules."""
-    from landed_agent.vault_io import job_filename  # noqa: PLC0415 - avoid import cycle at load
+def job_pdf_name(note: Path) -> str:
+    """The résumé PDF name of the job whose note is ``note``: ``<note name>.pdf``.
 
-    return job_filename(day, company, role).removesuffix(".md") + ".pdf"
+    Job note names are unique in ``02_Jobs/`` (``2026-12-19_Contoso_SWE.md``, a second job of the
+    same day ``2026-12-19_Contoso_SWE-2.md``), so two jobs never share — and overwrite — one PDF.
+    """
+    return f"{note.stem}.pdf"
