@@ -128,6 +128,24 @@ def test_commit_on_protected_branch_is_blocked(tmp_path: Path) -> None:
     assert "develop" in result.stderr
 
 
+@pytest.mark.parametrize("branch", ["version/v1", "version/v2"])
+def test_commit_on_a_version_line_is_blocked(tmp_path: Path, branch: str) -> None:
+    subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path)], check=True)
+    result = run_guard("Bash", {"command": 'git commit -m "x"'}, cwd=tmp_path)
+    assert result.returncode == 2
+    assert f"direct commits to '{branch}'" in result.stderr
+    assert "fix/*" in result.stderr
+
+
+@pytest.mark.parametrize("branch", ["fix/version-typo", "feature/versioned", "versions", "test"])
+def test_commit_on_branches_that_only_look_like_a_version_line_is_allowed(
+    tmp_path: Path, branch: str
+) -> None:
+    subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path)], check=True)
+    result = run_guard("Bash", {"command": 'git commit -m "x"'}, cwd=tmp_path)
+    assert result.returncode == 0, (branch, result.stderr)
+
+
 @pytest.mark.parametrize(
     "name",
     [

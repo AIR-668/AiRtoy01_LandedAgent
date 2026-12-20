@@ -1,28 +1,32 @@
 #!/usr/bin/env bash
 # One-off publisher for the maintainer, once GitHub write access works.
-# Pushes main/develop/test/release/* and all tags (never --force, never deletes remote branches),
+# Pushes develop/test/version/* and all tags (never --force, never deletes remote branches),
 # then sets branch protection and creates the v1.0.0 release when `gh` is available.
+# main is pushed only with --with-main: do that after you have tested version/v1 and merged it.
 #
-# Usage: scripts/publish_to_github.sh [--yes] [--dry-run]
-#   --yes      do not prompt before each step
-#   --dry-run  only print what would be done
+# Usage: scripts/publish_to_github.sh [--yes] [--dry-run] [--with-main]
+#   --yes        do not prompt before each step
+#   --dry-run    only print what would be done
+#   --with-main  also push main (only after you tested the version line and merged it into main)
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-REPO="AIR-668/AIR01_LandedAgent"
+REPO="AIR-668/AiRtoy01_LandedAgent"
 REMOTE="origin"
 # Required status checks = job names in .github/workflows/ci.yml
 CHECKS=("lint-type-test (py3.11)" "lint-type-test (py3.12)" "secrets")
 
 YES=0
 DRY=0
+MAIN=0
 for arg in "$@"; do
   case "$arg" in
     --yes) YES=1 ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
-    *) echo "unknown option: $arg (use --yes, --dry-run)"; exit 2 ;;
+    --with-main) MAIN=1 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    *) echo "unknown option: $arg (use --yes, --dry-run, --with-main)"; exit 2 ;;
   esac
 done
 
@@ -61,12 +65,15 @@ fi
 # Step 2: push branches and tags (no --force) -----------------------------------------------
 echo "${BOLD}Step 2: push branches and tags${RESET}"
 branches=()
-for b in main develop test; do
-  git show-ref --verify --quiet "refs/heads/$b" && branches+=("$b")
+names=(develop test)
+[ "$MAIN" -eq 1 ] && names=(main develop test)
+for b in "${names[@]}"; do
+  if git show-ref --verify --quiet "refs/heads/$b"; then branches+=("$b"); fi
 done
 while IFS= read -r b; do
   [ -n "$b" ] && branches+=("$b")
-done < <(git for-each-ref --format='%(refname:short)' 'refs/heads/release/*')
+done < <(git for-each-ref --format='%(refname:short)' 'refs/heads/version/*')
+[ "$MAIN" -eq 1 ] || warn "main is not pushed (add --with-main after you have tested and merged the version line)"
 
 if [ "${#branches[@]}" -eq 0 ]; then
   warn "no branches to push"
