@@ -113,7 +113,7 @@ uv run landed --json vault list
 | `APPLY_MODE` | `assist` | 投递模式，见 [第 10 节](#10-投递chrome--apply) |
 | `NOTIFY_CHANNELS` | `macos` | 通知渠道，逗号分隔；空值、`none`、`off` 表示关闭 |
 
-密钥和 Google / OpenAI 控制台的操作步骤见 [USER_GUIDE 第 5 节「配置凭证」](USER_GUIDE.md)。
+密钥和 Google / OpenAI 控制台的操作步骤见 [DEPLOY_GUIDE「附录 B 配置凭证」](DEPLOY_GUIDE.md#附录-b-配置凭证)。
 
 ---
 
@@ -582,6 +582,7 @@ uv run landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-
 ```
 
 - 合法顺序：Discovered → Tailored → Applied → OA / Screen → Onsite → Offer（OA 和 Screen 可以互换）；
+  用自己的简历投递时可以直接 Discovered → Applied（不经过 Tailored）；
   任何进行中的状态都可以改成 Rejected 或 Ghosted，Ghosted 之后收到回音还能改回 OA / Screen / Onsite / Offer。
 - 不合法时：`invalid_transition`（退出码 1），笔记不会被修改，`fix` 会给出可以改成的状态和一条 `--force` 命令。
 - 用了 `--force` 时，时间线写成「（约在 12-30 终面；手动改，跳过了状态检查）」，终端多一行
@@ -690,7 +691,7 @@ uv run landed resume audit vault/.landed/tailored/litware-cloud-software-enginee
 - 点名某家公司、项目或学校的 Summary 句子只能用这个条目自己的事实（`cross_entry_source`）；「a decade」「half」也算数字。
 - 数字前的限定词：事实是不带限定词的数字时，`under` / `less than` / `<` 和 `more than` / `at least` / `>` / `18,000+` /
   `18,000-plus` 会被拦下；`over`、`up to`、`18,000 plus`、`~`、`nearly`、`about` 只是提示。完整的表见
-  [USER_GUIDE §6.3](USER_GUIDE.md#63-挑岗位定制简历tailor-job_id)。
+  [USER_GUIDE §3.3](USER_GUIDE.md#33-生成申请材料tailor)。
 - `warnings`（上面以 `!` 开头的行）：确定性审计拿不准的地方。它们不挡 PDF，`/tailor` 会交给只读的 `resume-auditor` 复审。
 - 其他错误：`file_not_found`、`schema_invalid`（4）。
 
@@ -895,7 +896,7 @@ uv run landed scout ingest --packet .landed/scout/2026-12-19_packet.json
 ## 8. Gmail：setup gmail · gmail
 
 只申请 `gmail.readonly`，只读取发件人、主题、日期和摘要。永远不发送、删除、标记或移动邮件。
-在 Google Cloud 控制台创建 OAuth 客户端的步骤见 [USER_GUIDE 第 5 节「配置凭证」](USER_GUIDE.md)。
+在 Google Cloud 控制台创建 OAuth 客户端的步骤见 [DEPLOY_GUIDE「附录 B 配置凭证」](DEPLOY_GUIDE.md#附录-b-配置凭证)。
 
 ### `landed setup gmail`
 
@@ -938,8 +939,8 @@ Gmail 授权状态
   i  授权文件      未找到 token.json
      同步          回溯 14 天 · 已处理邮件 0 封
 i 未设置（可选）：还没有 credentials.json 和授权
-  下一步：需要同步 Gmail 时，按 docs/USER_GUIDE.md「配置凭证」创建 Desktop OAuth 客户端，然后运行
-          `landed setup gmail`（只读授权）
+  下一步：需要同步 Gmail 时，按 docs/DEPLOY_GUIDE.md「附录 B 配置凭证」创建 Desktop OAuth 客户端，
+          然后运行 `landed setup gmail`（只读授权）
 ```
 
 - 没授权时退出码也是 `0`：看 JSON 里的 `ready`（`false` 时 `next_step` 说明缺什么）。
@@ -976,7 +977,7 @@ uv run landed gmail sync --fixture tests/fixtures/gmail/messages.json
   Adatum Health      Senior Backend En…   × Rejected                                                    已记录过，无需 …
   Woodgrove Bank     Senior Software E…   ✎ Tailored ▸ # OA      OA 截止 2026-12-28（还剩 8 天）        收到 OA 邀请（H…
   …
-! Litware Cloud：状态未改（Discovered 不能直接改为 Applied）
+! Litware Cloud：状态未改（Discovered 不能直接改为 OA）
     修复：如果这封邮件确实是最新进展，由你确认后运行
           `landed vault set-status --force litware-cloud-software-engineer-ii-storage-services-20261219 <状态>`
 ! 5 封邮件待你确认（试运行：没有写入晨报）

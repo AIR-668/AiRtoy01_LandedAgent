@@ -29,7 +29,7 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: "`landed doctor --json` output"
+      label: "`uv run landed --json doctor` output"
       render: json
   - type: input
     id: version

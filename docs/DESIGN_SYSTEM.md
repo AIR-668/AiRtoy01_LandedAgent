@@ -116,7 +116,7 @@ ink 0 `#FFFFFF` · 50 `#F7F8FA` · 100 `#EEF1F5` · 200 `#DDE2E9` · 300 `#C3CAD
 | Active | 进行中 | Applied → OA → Screen → Onsite | `brand` | 已投递（`applied_date` 非空）、面试中（OA + Screen + Onsite） |
 | Outcome | 已结束 | Offer · Rejected · Ghosted | `text` | Offer |
 
-合法流转（错误文案要引用它）：`Discovered → Tailored → Applied → OA / Screen → Onsite → Offer / Rejected`，任何状态都可以转到 `Rejected` / `Ghosted`。
+合法流转（错误文案要引用它）：`Discovered → Tailored → Applied → OA / Screen → Onsite → Offer / Rejected`（也可以 `Discovered → Applied`：用自己的简历投递），任何状态都可以转到 `Rejected` / `Ghosted`。
 
 ### 3.4 截止日期紧迫度
 
@@ -241,7 +241,7 @@ KPI 卡片内边距 `12px 16px`、间距 `12px`；callout 之间 1 个空行；�
 ✗ 无法读取 Gmail
   发生了什么  没有找到 Gmail 授权文件 credentials.json。
   为什么      首次使用要在 Google Cloud 创建一个只读（gmail.readonly）的 Desktop OAuth 客户端。
-  下一步      按 USER_GUIDE「配置凭证」一节创建并下载，然后运行 `landed setup gmail`。
+  下一步      按 DEPLOY_GUIDE「附录 B 配置凭证」创建并下载，然后运行 `landed setup gmail`。
 
 ✗ 今日 LLM 预算已用完，岗位评分已暂停
   发生了什么  今天已花费 $2.04，达到每日上限 $2.00；还有 38 个岗位未评分。

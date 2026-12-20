@@ -50,7 +50,7 @@ uv run landed --json gmail sync $ARGUMENTS
   `new_interviews`, `prep_commands`, `updated_jobs`, `changed_jobs`, `new_pending`, `open_pending`,
   `briefing_path`, `capped_queries`, `warnings`.
 - `blocked` = the e-mail implied a change that was not made (an illegal transition such as a
-  confirmation for a job still "Discovered", or a mail older than the job's latest status change):
+  OA invite for a job still "Discovered", or a mail older than the job's latest status change):
   only a timeline line was written. Mention it; do **not** force the status
   (`vault set-status --force` is for the user's own manual corrections).
 - `capped_queries` > 0: a query hit the 200-message limit, so older mail was not read. Say so and
