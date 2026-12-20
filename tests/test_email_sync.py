@@ -2136,7 +2136,7 @@ def test_a_guessed_job_keeps_every_candidate(
 
 
 def test_an_oa_from_a_personal_address_keeps_every_candidate(env: Settings) -> None:
-    """A HackerRank OA forwarded from gmail.com names Northwind only in the text."""
+    """A HackerRank OA forwarded from a personal mailbox names Northwind only in the text."""
     ghosted = add_job(
         env,
         "Northwind Traders",
