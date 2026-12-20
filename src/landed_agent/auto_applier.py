@@ -789,7 +789,7 @@ async def cdp_connector(url: str) -> AsyncIterator[Any]:
         raise ConfigError(
             "没有安装 Playwright",
             why="自动填表需要可选依赖 `apply`。",
-            fix="运行 `uv sync --extra apply`（或 `uv sync --all-extras`）。",
+            fix="运行 `uv sync --all-extras`。",
         ) from exc
     async with async_playwright() as playwright:
         try:

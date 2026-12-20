@@ -476,7 +476,7 @@ def _default_scrape_fn() -> ScrapeFn:
         raise ConfigError(
             "没有安装可选组件 scout（岗位抓取），无法抓取岗位。",
             why="只运行 `uv sync` 时不会装上它，`scripts/setup.sh` 会装全部可选组件。",
-            fix="运行 `uv sync --extra scout`（或 `uv sync --all-extras`），"
+            fix="运行 `uv sync --all-extras`，"
             "再用 `landed scout run --dry-run` 预览一次（不写笔记）。",
             code="missing_dependency",
             title="缺少岗位抓取组件",

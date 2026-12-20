@@ -116,3 +116,22 @@ def test_doctor_reports_the_missing_extras_instead_of_crashing(tmp_path: Path) -
     assert "Traceback" not in result.stderr, result.stderr[-2000:]
     assert result.returncode in (0, 1), result.stderr[-2000:]
     assert "ok" in json.loads(result.stdout)
+
+
+def test_no_fix_text_installs_a_single_extra() -> None:
+    """``uv sync --extra gmail`` is an exact sync: it uninstalls every other extra (and before
+    c1ca9da it also left a CLI that would not start). Fix texts say ``uv sync --all-extras``."""
+    import ast
+
+    import landed_agent
+
+    package = Path(landed_agent.__file__).parent
+    offenders = [
+        f"{module.relative_to(package)}:{node.lineno}"
+        for module in sorted(package.rglob("*.py"))
+        for node in ast.walk(ast.parse(module.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and re.search(r"uv sync[^`\n]*--extra\b", node.value)
+    ]
+    assert offenders == []
