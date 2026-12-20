@@ -84,6 +84,8 @@ SUSPICIOUS_REASON = "suspicious_instructions"
 #: for …"), or a rejection / offer appears only inside a condition: the e-mail goes to
 #: 待人工确认 and never moves a status.
 CONFLICT_REASON = "rule_conflict"
+#: Reason of a rejection / offer kept from winning by an explicit phone-screen invitation.
+_PHONE_INVITE_REASON = "interview_invite.phone_invite"
 _CONFLICT_CAP = 0.5
 _SUSPICIOUS_CAP = 0.4
 _UNSURE = 0.3
@@ -244,18 +246,6 @@ _OTHER_CANDIDATES = _Rule(
 )
 
 
-#: A phone screen named as such ("phone screen", "phone screening", "phone interview", "phone
-#: call", "screening call"): a mention ("thank you for the phone screen"), never forward-looking
-#: on its own; only "invite you to …" / "invitation to …" in front of it asks for a next step.
-_PHONE_SCREEN = r"\bphone\s+(?:screen(?:ing)?|interview|call)\b|\bscreening\s+call\b"
-#: What "invite you to …" / "invitation to …" may name besides an interview: a (phone) screen
-#: or screening, after the same optional article and up to two words ("a phone screen", "a
-#: 30-minute screening call", "a phone screening").
-_A_SCREEN = r"screen(?:ing)?\b"
-#: … or a call, only after an article ("invite you for a quick call", "to a phone call";
-#: never "we invite you to call us with any questions").
-_A_CALL = r"(?:an?|the)\s+(?:[\w-]+\s+){0,2}?call\b"
-
 _RULES: tuple[_Rule, ...] = (
     # rejection
     _r("rejection", "unfortunately", r"\bunfortunately\b", 0.55),
@@ -378,20 +368,19 @@ _RULES: tuple[_Rule, ...] = (
     ),
     _r("oa_invite", "zh", r"在线测评|在线笔试|笔试邀请|测评邀请", 0.9),
     # interview
-    _r("interview_invite", "phone", _PHONE_SCREEN, 0.9),
+    _r("interview_invite", "phone", r"\bphone\s+(?:screen|interview|call)\b", 0.9),
     _r(
         "interview_invite",
         "invite",
-        r"\binvit(?:e|ing)\s+you\s+(?:to|for)\s+(?:(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,2}"
-        rf"(?:interview|onsite|on-site|conversation|chat|{_A_SCREEN})|{_A_CALL})",
+        r"\binvit(?:e|ing)\s+you\s+(?:to|for)\s+(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,2}"
+        r"(?:interview|onsite|on-site|conversation|chat)",
         0.9,
     ),
     _r(
         "interview_invite",
         "invitation",
         r"\binterview\s+(?:invitation|invite|request|availability|schedule|confirmation)\b"
-        r"|\binvitation\s+to\s+(?:(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,2}"
-        rf"(?:(?:interview|on-?site)\b|{_A_SCREEN})|{_A_CALL})",
+        r"|\binvitation\s+to\s+(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,2}(?:interview|on-?site)\b",
         0.9,
     ),
     _r(
@@ -514,6 +503,28 @@ _FEEDBACK = re.compile(
     r"|\bfeedback\s+(?:call|chat|meeting|conversation|session)\b",
     _I,
 )
+#: An explicit invitation to a phone screen: "invite you to / for", "invitation to", an optional
+#: article and length ("a 30-minute", "a short"), then "phone screen(ing)", "phone interview" or
+#: "screening call". It scores nothing (see :func:`_phone_invite`). Not "a quick call", "a call
+#: with the hiring manager", "a background screening": none of them is a phone screen.
+_PHONE_INVITE = re.compile(
+    r"\b(?:invit(?:e|ing)\s+you\s+(?:to|for)|invitation\s+to)\s+(?:an?\s+|the\s+|your\s+)?"
+    r"(?:(?:\d+[- ]?min(?:ute)?s?|short|brief|quick|first|initial|virtual)\s+)?"
+    r"(?:phone\s+(?:screen(?:ing)?|interview)|screening\s+call)\b",
+    _I,
+)
+#: "Thank you for accepting our invitation to the phone screen": an invitation already taken.
+_ACCEPTED = re.compile(r"\baccept(?:ed|ing)?\s+(?:our|the|your|this|my)\s+$", _I)
+#: "… a phone screen to share feedback", "… to walk through the offer": no next round.
+_FEEDBACK_OR_OFFER = re.compile(r"\b(?:feedback|offer)\b", _I)
+#: "Should another role open up, we'd be glad to invite you to a phone screen", "… if a
+#: similar position opens": an invitation that depends on something else is none.
+_IF = r"\b(?:if|unless|should|once|when(?:ever)?|in\s+case)\b"
+_IF_BEFORE = re.compile(_IF, _I)
+_IF_A_ROLE = re.compile(
+    rf"{_IF}(?:\s+[\w'-]+){{0,4}}?\s+(?:roles?|positions?|openings?|opportunit(?:y|ies)|jobs?)\b",
+    _I,
+)
 #: Tie-break order (scores within 0.05) for the other categories: OA invites mention later
 #: interview rounds, interview invites thank you for applying.
 _TIE_ORDER: tuple[str, ...] = (
@@ -529,7 +540,9 @@ _ONSITE = re.compile(
     r"|终面|现场面试",
     _I,
 )
-_PHONE = re.compile(rf"{_PHONE_SCREEN}|\brecruiter\s+(?:screen|call)\b|电话面试", _I)
+_PHONE = re.compile(
+    r"\bphone\s+(?:screen|interview|call)\b|\brecruiter\s+(?:screen|call)\b|电话面试", _I
+)
 _ROLE_GUESS = re.compile(
     r"\b(?:for|to)\s+the\s+(?P<role>[A-Z][\w,/&+.\- ]{2,80}?)\s+(?:role|position|opening)\b"
 )
@@ -571,6 +584,31 @@ def _negated(text: str, match: re.Match[str]) -> bool:
         len(re.findall(r"[\w'-]+", head[neg.end() :])) <= _NEGATION_GAP
         for neg in _NEGATION.finditer(head)
     )
+
+
+def _phone_invite(text: str) -> bool:
+    """Whether ``text`` invites the reader to a phone screen (:data:`_PHONE_INVITE`) that looks
+    ahead: not negated ("we will not invite you to a phone screen"), not after "thank you for" /
+    "accepted our" or a condition ("should another role open up, …"), not in a sentence about
+    future roles, and with no "feedback" / "offer" or "if … role" later in its sentence ("… to a
+    phone screen to share feedback", "… if a similar position opens")."""
+    for match in _PHONE_INVITE.finditer(text):
+        starts = [m.end() for m in _SENTENCE_END.finditer(text, 0, match.start())]
+        start = starts[-1] if starts else 0
+        after = _SENTENCE_END.search(text, match.end())
+        end = after.start() if after else len(text)
+        if (
+            _negated(text, match)
+            or _THANKED_FOR.search(text, start, match.start())
+            or _ACCEPTED.search(text, start, match.start())
+            or _IF_BEFORE.search(text, start, match.start())
+            or _FUTURE_ROLES.search(text, start, end)
+            or _FEEDBACK_OR_OFFER.search(text, match.end(), end)
+            or _IF_A_ROLE.search(text, match.end(), end)
+        ):
+            continue
+        return True
+    return False
 
 
 def _hit(rule: _Rule, text: str) -> bool | None:
@@ -633,14 +671,17 @@ def _direct_offer(text: str) -> bool:
 @dataclass
 class _Evidence:
     """What the rules found: ``scores`` per category, the categories with a forward-looking
-    invitation rule, the rejection / offer categories found only inside a condition, and
-    whether the mail has an offer signal and a rejection signal at once (``offer_clash``)."""
+    invitation rule, the rejection / offer categories found only inside a condition, whether
+    the mail has an offer signal and a rejection signal at once (``offer_clash``), and whether
+    a strong rejection / offer sits next to an explicit phone-screen invitation
+    (``phone_invite``, :func:`_phone_invite`)."""
 
     scores: dict[str, float]
     reasons: list[str]
     forward: set[str]
     conditional: set[str]
     offer_clash: bool = False
+    phone_invite: bool = False
 
 
 def _scores(msg: EmailMessage) -> _Evidence:
@@ -691,7 +732,17 @@ def _scores(msg: EmailMessage) -> _Evidence:
     cheered = congrats and (rejected or (not offered and _declined_others(text)))
     # any rejection rule at all next to an offer, even a weak one ("unfortunately")
     clash = (offered and (rejected or "rejection" in scores)) or cheered
-    return _Evidence(scores, reasons, forward, conditional - set(scores), clash)
+    # "invite you to a phone screen … Unfortunately … your other application": only looked for
+    # next to a strong rejection / offer that is no conflict yet, so it changes no other mail
+    phone_invite = (
+        not clash
+        and not forward
+        and any(scores.get(c, 0.0) >= _STRONG for c in _DOMINANT)
+        and _phone_invite(text)
+    )
+    if phone_invite:
+        reasons.append(_PHONE_INVITE_REASON)
+    return _Evidence(scores, reasons, forward, conditional - set(scores), clash, phone_invite)
 
 
 def _pick(found: _Evidence) -> tuple[EmailCategory, float, EmailCategory | None]:
@@ -707,9 +758,10 @@ def _pick(found: _Evidence) -> tuple[EmailCategory, float, EmailCategory | None]
     comes first (the offer on a tie). A strong rejection / offer wins unless a forward-looking
     invitation (:data:`_FORWARD_RULES`) is in the same e-mail; then it is a conflict reported at
     ≤ 0.5 — the rejection / offer first unless the invitation is clearly stronger — and a human
-    decides. A rejection / offer found only inside a condition with no OA / interview rule at all
-    is a conflict too (never silently another category). A rival rejection hint (≥ 0.5) costs
-    0.2 confidence.
+    decides. So is an explicit phone-screen invitation (:func:`_phone_invite`), the rejection /
+    offer first. A rejection / offer found only inside a condition with no OA / interview rule
+    at all is a conflict too (never silently another category). A rival rejection hint (≥ 0.5)
+    costs 0.2 confidence.
     """
     scores = found.scores
     winner: str | None = next((c for c in _DOMINANT if scores.get(c, 0.0) >= _STRONG), None)
@@ -721,9 +773,10 @@ def _pick(found: _Evidence) -> tuple[EmailCategory, float, EmailCategory | None]
         confidence = round(min(scores.get(first, _UNSURE), _CONFLICT_CAP), 2)
         return cast("EmailCategory", first), confidence, cast("EmailCategory", other)
     invites = [c for c in _INVITES if c in found.forward]
-    if winner is not None and invites:
-        invite = max(invites, key=lambda c: scores[c])
-        ahead = scores[invite] > scores[winner] + _TIE
+    if winner is not None and (invites or found.phone_invite):
+        # a phone-screen invitation scores nothing of its own: the rejection / offer comes first
+        invite = max(invites, key=lambda c: scores[c]) if invites else "interview_invite"
+        ahead = bool(invites) and scores[invite] > scores[winner] + _TIE
         first, other = (invite, winner) if ahead else (winner, invite)
         confidence = round(min(scores[first], _CONFLICT_CAP), 2)
         return cast("EmailCategory", first), confidence, cast("EmailCategory", other)
@@ -778,9 +831,10 @@ def classify_rules(
     rejection rule or signal is an offer / rejection conflict (``email_sync`` never sets Offer
     on its own either way). A rejection / offer next to a forward-looking OA / interview
     invitation (not "thank you for taking the time to complete the assessment", "future roles"
-    or "a call to share feedback"), or one found only inside a condition when no OA / interview
-    rule matched, is a conflict (≤ 0.5, ``conflict`` set, :data:`CONFLICT_REASON`, never
-    ``rule_confirmed``): a human decides.
+    or "a call to share feedback") or next to an explicit invitation to a phone screen, phone
+    screening, screening call or phone interview, or one found only inside a condition when no
+    OA / interview rule matched, is a conflict (≤ 0.5, ``conflict`` set,
+    :data:`CONFLICT_REASON`, never ``rule_confirmed``): a human decides.
     ``deadline`` is the OA due date or the offer reply date, counted from the e-mail's own day
     in ``tz`` (default: the configured zone); ``today`` is only the fallback reference. Text
     that looks like instructions aimed at an AI is marked ``suspicious`` and capped at 0.4.

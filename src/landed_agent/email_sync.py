@@ -589,10 +589,12 @@ def _step_commands(job_id: str, steps: Sequence[JobStatus]) -> str:
     return f"{'依次' if len(steps) > 1 else ''}运行 {commands} 补记 {names}"
 
 
-def _only_after(target: JobStatus, step: JobStatus) -> str:
-    """「（Offer 只能接在 Onsite 之后）」 when ``step`` is the one way into ``target``."""
-    before = {s for s, nxt in ALLOWED_TRANSITIONS.items() if target in nxt and s not in _EXITS}
-    return f"（{target.value} 只能接在 {step.value} 之后）" if before == {step} else ""
+def _only_from(target: JobStatus) -> str:
+    """「（Offer 只能从 Onsite 或 Ghosted 改过来）」: every status ``target`` may follow, from the
+    state machine (「（OA 只能从 Applied、Screen 或 Ghosted 改过来）」)."""
+    names = [s.value for s, nxt in ALLOWED_TRANSITIONS.items() if target in nxt and s != target]
+    listed = names[0] if len(names) == 1 else f"{'、'.join(names[:-1])} 或 {names[-1]}"
+    return f"（{target.value} 只能从 {listed} 改过来）"
 
 
 def _no_way(current: JobStatus, target: JobStatus) -> str:
@@ -604,27 +606,33 @@ def _no_way(current: JobStatus, target: JobStatus) -> str:
 
 def _one_action(current: JobStatus, target: JobStatus, job_id: str, final: str) -> str:
     """The action of one job at ``current``: ``final`` when it may go straight to ``target``,
-    else the steps it needs first, or why it cannot get there (no command)."""
+    else the steps it needs first, or why it cannot get there / need not (no command)."""
+    if current == target:  # `set-status … Applied` for a job at Applied changes nothing
+        return f"岗位已经是「{current.value}」，状态不用改"
     steps = _route(current, target)
     if steps == []:
         return final
     if steps is None:
         return f"岗位现在是「{current.value}」，{_no_way(current, target)}"
     return (
-        f"岗位现在是「{current.value}」，不能直接改成 {target.value}"
-        f"{_only_after(target, steps[-1])}：确认后先{_step_commands(job_id, steps)}，"
-        f"再运行 `{final}`"
+        f"岗位现在是「{current.value}」，不能直接改成 {target.value}{_only_from(target)}："
+        f"确认后先{_step_commands(job_id, steps)}，再运行 `{final}`"
     )
 
 
 def _several_action(candidates: Sequence[JobRecord], target: JobStatus, final: str) -> str:
     """The action when the job is one of ``candidates``: ``final`` (with the ``'<job_id>'``
     placeholder), plus, for each candidate that cannot go straight to ``target``, the steps it
-    needs first or that it cannot get there."""
+    needs first, that it cannot get there, or that it is there already."""
+    if all(record.job.status == target for record in candidates):
+        return f"候选岗位都已经是「{target.value}」，状态不用改"
     notes: list[str] = []
     reachable = False
     for record in candidates:
         current, job_id = record.job.status, record.job.job_id  # a slug: safe in the briefing
+        if current == target:
+            notes.append(f"`{job_id}` 已经是「{current.value}」，状态不用改")
+            continue
         steps = _route(current, target)
         if steps == []:
             reachable = True
@@ -642,6 +650,15 @@ def _several_action(candidates: Sequence[JobRecord], target: JobStatus, final: s
     return f"确认是哪个岗位后运行 `{final}`；{'；'.join(notes)}"
 
 
+def _identified(match: MatchResult) -> bool:
+    """Whether ``match`` names its job on evidence sync itself would act on: the Gmail thread,
+    or the role named in a mail from the company's domain or a recruiting system that names
+    the company. Not the only live application at 0.8, not a company name alone (0.6)."""
+    if match.job_id is None:
+        return False
+    return match.evidence == "thread" or (match.role_match and match.evidence in {"domain", "ats"})
+
+
 def _pending_action(
     cls: EmailClassification, candidates: Sequence[JobRecord], *, day: date, today: date
 ) -> str | None:
@@ -655,9 +672,10 @@ def _pending_action(
 
     Never a command the state machine refuses: when the job cannot go straight to the e-mail's
     status, a sentence instead, with the commands in code spans: 「岗位现在是「Screen」，不能直接
-    改成 Offer（Offer 只能接在 Onsite 之后）：确认后先运行 `… Onsite --date <面试那天>` 补记
-    Onsite，再运行 `… Offer`」 (the interview day is not in the mail: a placeholder, last), or that
-    the job is already past that status / cannot get there (no command).
+    改成 Offer（Offer 只能从 Onsite 或 Ghosted 改过来）：确认后先运行 `… Onsite --date <面试那天>`
+    补记 Onsite，再运行 `… Offer`」 (the interview day is not in the mail: a placeholder, last), or
+    that the job is there already (「岗位已经是「Applied」，状态不用改」), already past that status
+    or cannot get there (no command).
     """
     if cls.suspicious or cls.conflict is not None:
         return None
@@ -1058,9 +1076,10 @@ class _Run:
         *,
         seen: bool,
     ) -> None:
-        # a confident single match is that job (its ID in the command, its link only); the
-        # other jobs of the company are candidates only when no single job matched
-        matched = self.jobs.get(match.job_id) if match.job_id else None
+        # a job found by strong evidence is that job (its ID in the command, its link only);
+        # a guess (the only live application, a company name, a recruiting system that names
+        # no role) keeps every job of the company as a candidate, with `'<job_id>'`
+        matched = self.jobs.get(match.job_id or "") if _identified(match) else None
         if matched is not None:
             candidates = [matched]
         else:
