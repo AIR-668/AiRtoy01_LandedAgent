@@ -22,6 +22,7 @@ from typer.testing import CliRunner, Result
 from landed_agent import cli_ops, doctor, notifier, scheduler, ui
 from landed_agent.cli import LandedGroup, main
 from landed_agent.config import reset_settings_cache
+from tests.help_support import help_problems, render_help
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = {"COLUMNS": "200", "NO_COLOR": "1"}
@@ -227,35 +228,30 @@ def test_notify_test_without_channels_is_a_config_error(value: str) -> None:
 
 def test_notify_help_shows_a_readable_metavar() -> None:
     result = run("notify", "test", "--help")
-    assert "CHANNEL" in result.stdout
+    assert re.search(r"--channel\s+-c\s+<渠道>", result.stdout), result.stdout
+    assert "可选：macos / slack / feishu / discord / telegram" in result.stdout
     assert "list[str]" not in result.stdout
 
 
-@pytest.mark.parametrize("columns", ["60", "80"])
-def test_help_texts_are_never_clipped(columns: str) -> None:
-    env = {"COLUMNS": columns}
-    channel_help = run("notify", "test", "--help", env=env).stdout
+@pytest.mark.parametrize("columns", [60, 80])
+def test_help_texts_are_never_clipped(columns: int) -> None:
+    channel_help = run("notify", "test", "--help", env={"COLUMNS": str(columns)}).stdout
     words = set(re.findall(r"[a-z]+", channel_help))
     for name in ("macos", "slack", "feishu", "discord", "telegram"):
         assert name in words, (name, channel_help)
     for args in (
-        ("--help",),
-        ("notify", "--help"),
-        ("notify", "test", "--help"),
-        ("schedule", "--help"),
-        ("schedule", "install", "--help"),
-        ("schedule", "uninstall", "--help"),
-        ("schedule", "status", "--help"),
-        ("doctor", "--help"),
+        (),
+        ("notify",),
+        ("notify", "test"),
+        ("schedule",),
+        ("schedule", "install"),
+        ("schedule", "uninstall"),
+        ("schedule", "status"),
+        ("doctor",),
     ):
-        out = run(*args, env=env).stdout
-        mine = [
-            line
-            for line in out.splitlines()
-            if any(word in line for word in ("doctor", "notify", "schedule", "--channel", "--time"))
-            or args != ("--help",)
-        ]
-        assert not any("…" in line for line in mine), (args, out)
+        result = render_help(APP, args, columns)
+        assert result.exit_code == 0, result.output
+        assert not help_problems(result.output, columns), result.output
 
 
 # ── schedule ────────────────────────────────────────────────────────────────────────────────

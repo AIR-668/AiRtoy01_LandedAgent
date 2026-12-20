@@ -465,7 +465,7 @@ def excel_command(
     ctx: typer.Context,
     out: Annotated[
         Path | None,
-        typer.Option("--out", help="输出路径，默认 99_Attachments/Exports/tracker.xlsx"),
+        typer.Option("--out", help="输出路径，默认 vault 的 99_Attachments/Exports/。Output."),
     ] = None,
 ) -> None:
     """Export every job note to the styled Excel tracker."""

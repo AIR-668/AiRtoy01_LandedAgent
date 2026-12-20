@@ -383,11 +383,39 @@ ANSI = Theme({  # 跟随终端自身配色；.badge 变体与基础样式相同
 4. 详情：缩进 2 格。路径用 `ld.path`，可复制的命令用 `ld.cmd`。
 5. `下一步：…`（有下一步就写）。
 
-**表格**：`Table(box=box.SIMPLE_HEAD, header_style="ld.th", show_edge=False, pad_edge=False)`；数字右对齐；长文本 `overflow="ellipsis", no_wrap=True, max_width=40`；最多 7 列。状态单元格写成 `Text.assemble((glyph, style), " ", (label, style))`，比如 `# OA`。tier A 渲染成 `" A "` 并用 `ld.tier.a`。终端宽度不够时按这个顺序删列：来源 → 地点 → 评级 → 匹配分（公司、岗位、状态、截止日始终保留）。表格为空时输出一行 muted 文字和下一步。
+**表格**：`Table(box=box.SIMPLE_HEAD, header_style="ld.th", show_edge=False, pad_edge=False)`；数字右对齐；长文本 `overflow="ellipsis", no_wrap=True, max_width=40`；最多 7 列。状态单元格写成 `Text.assemble((glyph, style), " ", (label, style))`，比如 `# OA`。tier A 渲染成 `" A "` 并用 `ld.tier.a`。终端宽度不够时按这个顺序删列：来源 → 地点 → 评级 → 匹配分（公司、岗位、状态、截止日始终保留）。`job_id` 从不删、从不截断：留着 `job_id` 这一列会把公司、岗位挤得比内容还窄时，它移到所在行的下一行单独显示（`ld.muted`，缩进 2 格；比终端还宽时折行），其余列再按上面的顺序删。表格为空时输出一行 muted 文字和下一步。
 
 **面板**：`Panel(…, box=box.ROUNDED, title_align="left", border_style="ld.border", padding=(0, 1), expand=False)`。面板只用于两种场景：确认危险操作（`border_style="ld.level.warning"`）和多段汇总。普通结果不要套面板。
 
-**`--json`**：完全绕过 rich。stdout 只输出一个 JSON（`ensure_ascii=False`，结构为扁平的 `{"ok": true, …字段}`，出错为 `{"ok": false, "error": {…}}`，见 `docs/dev/INTERFACES.md` §0），不输出颜色、spinner、进度；日志只在 `--verbose` 时输出到 stderr。
+**命令帮助（`--help`）**：占位符只有一种写法，由 `cli_help.polish()` 统一生成，命令里不用逐个写 `metavar=`；显式写了 `metavar=` 时以它为准。
+
+| 参数 | 占位符 | 例子 |
+| :--- | :--- | :--- |
+| 开关 | 不写 | `--dry-run` |
+| 固定取值，连起来不超过 12 个字符 | 按规范大小写原样列出 | `--tier A\|B\|C\|Skip` |
+| 固定取值，更长 | 中文名词；帮助文字后另起一行「可选：…」，不分大小写时注明 | `--status <状态>`，`可选：Discovered / … / Ghosted（不分大小写）` |
+| 只有一个取值 | 这个值本身 | `--engine playwright` |
+| 有固定格式 | 格式本身 | `<YYYY-MM-DD>`、`<HH:MM>`、`<KEY=TEXT>` |
+| 数字 | `<N>`；有上限时写范围 | `--days <N>`、`--max-results <1–20>` |
+| 标识符 | 字段名 | `<job_id>` |
+| 文件、目录、其他文本 | 中文名词；知道是哪种文件就写出来 | `<文件>`、`<目录>`、`<路径>`、`<文本>`、`<草稿.json>`、`<PDF>` |
+
+不出现 Python 的类型名和格式串：`<bool>`、`<str>`、`<list[…]>`、`<int range> [x>=1]`、`<%Y-%m-%d>`、`{ref}`、`CHANNEL`。用法行里的参数也写占位符：`landed vault set-status [OPTIONS] <job_id> <状态>`。
+
+帮助文字先写中文，再写一句很短的英文：`时间线日期，默认今天。Timeline date.`（中文句末和英文之间自动补一个空格，方便折行）。最要紧的提醒放在最前面：`只预览：仍会联网，但不写入、不推送。`。补充说明另起一段（`\n\n`）；命令列表里只显示第一段。帮助文字按中文的习惯换行：两个汉字之间、汉字和英文之间都可以断开，英文单词和 `<占位符>` 不拆开；句末标点（。，、；：）」）不放在行首，开括号（（「）不放在行尾；不用「…」截断。不出现只有一两个汉字的行（段落末行也一样：`知。` 会从上一行拉下一两个字，变成 `送通知。`）。每个命令的 `--help` 在 60 列和 80 列下都要完整（`tests/test_cli_help.py` 逐个检查）。`--help -h` 写「显示帮助。Show this help.」。
+
+**用法错误**（值写错、缺参数、选项后面缺值、开关后面跟了值、未知的选项或子命令、多了参数）：和其他错误一样用 §7.3 的三行，标题「命令参数有误」，退出码 2，不显示 Click 的英文提示框；「下一步」指向出错的那个命令的 `--help`。全局选项（`--json`、`-v`、`--verbose`）写在子命令后面时，提示把它移到 `landed` 后面；其他错误不提全局选项。多了参数时，只有多出来的词像是前一个选项的值，才举加引号的例子（用这个选项本身）。`--json` 时 `code` 是 `usage_error`（命令自己定义的更具体：`invalid_date`、`invalid_stage`、`invalid_time` 等），`details` 的键见 INTERFACES.md「Usage errors」：`param`、`option`、`placeholder`、`value`、`allowed`、`extra`、`command`、`suggestions`；`landed --json vault` 这类缺子命令的情况，stdout 也只有这个 JSON。错误里引用的用户输入先转义控制字符（ESC 显示成 `\x1b`，双向控制符显示成 `\u202e`），不让它清屏、改颜色或打乱这一行；`details` 里保留原样。所有错误面板、警告和提示都这样转义（不只用法错误：笔记、网页、邮件里的文字也会出现在错误里）。
+
+```text
+✗ 命令参数有误
+  发生了什么  `--status` 的值不对：`bogus`。
+  为什么      可选值：Discovered / Tailored / Applied / OA / Screen / Onsite /
+              Offer / Rejected / Ghosted（不分大小写）。
+  下一步      换成其中一个，例如 `--status Discovered`；运行
+              `landed vault list --help` 查看用法。
+```
+
+**`--json`**：完全绕过 rich。stdout 只输出一个 JSON（`ensure_ascii=False`，中文原样输出；控制字符和双向控制符一律写成 `\uXXXX`，结构为扁平的 `{"ok": true, …字段}`，出错为 `{"ok": false, "error": {…}}`，见 `docs/dev/INTERFACES.md` §0），不输出颜色、spinner、进度；日志只在 `--verbose` 时输出到 stderr。
 
 `landed doctor` 的样子：
 

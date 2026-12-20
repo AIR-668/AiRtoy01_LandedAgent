@@ -12,6 +12,7 @@ from typing import Any, ClassVar
 
 import pytest
 import typer
+from rich.cells import cell_len
 from typer.testing import CliRunner, Result
 
 from landed_agent import board, cli_vault, db, vault_io
@@ -200,21 +201,82 @@ def test_list_filters(vault: VaultPaths) -> None:
     assert run("vault", "list", "--status", "Interviewing").exit_code == 2
 
 
-def test_list_narrow_terminal_drops_columns(vault: VaultPaths) -> None:
-    result = run("vault", "list", columns=100)
-    assert result.exit_code == 0, result.output
-    assert "Tailspin Payme" in result.stdout  # squeezed, but 评级 / 匹配分 survive
-    assert "# OA" in result.stdout
-    assert TAILSPIN_ID not in result.stdout
-    assert "--json vault list" in result.stdout
-
-
-def test_list_drops_job_id_before_tier_and_score(vault: VaultPaths) -> None:
-    result = run("vault", "list", columns=110)
+def test_list_wide_terminal_shows_a_job_id_column(vault: VaultPaths) -> None:
+    result = run("vault", "list", columns=200)
     assert result.exit_code == 0, result.output
     header = next(line for line in result.stdout.splitlines() if "公司" in line)
-    assert "评级" in header and "匹配分" in header and "job_id" not in header
-    assert TAILSPIN_ID not in result.stdout
+    assert "job_id" in header and "评级" in header and "匹配分" in header
+    assert TAILSPIN_ID in next(line for line in result.stdout.splitlines() if "Tailspin" in line)
+
+
+def _rows_with_ids(output: str) -> list[tuple[str, str]]:
+    """Pair each table row with the id printed under it (an id may fold over several lines)."""
+    lines = output.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("─")) + 1
+    end = next(i for i, line in enumerate(lines) if line.startswith("共 "))
+    pairs: list[tuple[str, list[str]]] = []
+    for line in lines[start:end]:
+        if line.startswith(" "):
+            assert pairs, f"an id line comes before any row: {line!r}"
+            pairs[-1][1].append(line.strip())
+        else:
+            pairs.append((line, []))
+    return [(row, "".join(parts)) for row, parts in pairs]
+
+
+@pytest.mark.parametrize("columns", [60, 80, 100, 110, 120, 160])
+def test_list_puts_each_job_id_directly_under_its_own_row(vault: VaultPaths, columns: int) -> None:
+    result = run("vault", "list", columns=columns)
+    assert result.exit_code == 0, result.output
+    _, data = run_json("vault", "list")
+    header = next(line for line in result.stdout.splitlines() if "公司" in line)
+    assert "job_id" not in header
+    pairs = _rows_with_ids(result.stdout)
+    assert [job_id for _, job_id in pairs] == [job["job_id"] for job in data["jobs"]]
+    for (row, _), job in zip(pairs, data["jobs"], strict=True):
+        assert row.startswith(job["company"][:4]), (row, job["job_id"])
+    assert all(cell_len(line) <= columns for line in result.stdout.splitlines())
+    assert "未显示 job_id" not in result.stdout
+
+
+@pytest.mark.parametrize("columns", [120, 160])
+def test_list_moves_job_ids_below_rather_than_squeeze_company_and_role(
+    vault: VaultPaths, columns: int
+) -> None:
+    result = run("vault", "list", columns=columns)
+    assert result.exit_code == 0, result.output
+    _, data = run_json("vault", "list")
+    assert "…" not in result.stdout
+    header = next(line for line in result.stdout.splitlines() if "公司" in line)
+    assert all(name in header for name in ("评级", "匹配分")) and "job_id" not in header
+    for (row, job_id), job in zip(_rows_with_ids(result.stdout), data["jobs"], strict=True):
+        assert job["company"] in row and job["role"] in row
+        assert job_id == job["job_id"]
+
+
+def test_list_at_60_columns_indents_ids_and_folds_them(vault: VaultPaths) -> None:
+    result = run("vault", "list", columns=60)
+    assert result.exit_code == 0, result.output
+    id_lines = [line for line in result.stdout.splitlines() if line.startswith(" ")]
+    assert id_lines
+    for line in id_lines:
+        assert line.startswith("  ") and not line.startswith("   "), repr(line)
+        assert cell_len(line.rstrip()) <= 60
+    assert any(cell_len(line.rstrip()) == 60 for line in id_lines)  # folded at width - 2
+
+
+@pytest.mark.parametrize("columns", [80, 100])
+def test_list_keeps_every_job_id_whole_at_80_columns(vault: VaultPaths, columns: int) -> None:
+    result = run("vault", "list", columns=columns)
+    assert result.exit_code == 0, result.output
+    _, data = run_json("vault", "list")
+    shown = [line.strip() for line in result.stdout.splitlines()]
+    for job in data["jobs"]:
+        assert job["job_id"] in shown, job["job_id"]
+    assert all(cell_len(line) <= columns for line in result.stdout.splitlines())
+    header = next(line for line in result.stdout.splitlines() if "公司" in line)
+    assert all(name in header for name in ("公司", "岗位", "状态", "截止/面试日"))
+    assert "# OA" in result.stdout  # 状态 always stays
 
 
 def test_list_empty_vault_and_invalid_notes(vault: VaultPaths) -> None:
@@ -257,6 +319,17 @@ def test_show_json_by_stem(vault: VaultPaths) -> None:
     assert data["jd_archived"] is True and data["has_diagnosis"] is True
     assert data["timeline"][0]["day"] == "2026-12-17"
     assert len(data["timeline"]) == 4
+
+
+def test_show_not_found_panel_escapes_control_characters(vault: VaultPaths) -> None:
+    typed = "x\x1b[2Jy\u202e\x9b"
+    result = run("vault", "show", typed)
+    assert result.exit_code != 0
+    assert not any(char in result.output for char in ("\x1b", "\u202e", "\x9b"))
+    assert "`x\\x1b[2Jy\\u202e\\x9b`" in result.output
+    json_result, data = run_json("vault", "show", typed)
+    assert not any(char in json_result.stdout for char in ("\x1b", "\u202e", "\x9b"))
+    assert typed in data["error"]["what"]  # JSON keeps it as it was (escaped by JSON itself)
 
 
 def test_show_unknown_suggests(vault: VaultPaths) -> None:

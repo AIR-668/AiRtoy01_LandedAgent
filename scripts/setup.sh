@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Landed Agent first-run installer. Idempotent, never needs sudo, never deletes anything.
-# Usage: scripts/setup.sh
+# Landed Agent 首次安装：可以重复运行，不需要 sudo，不删除任何文件。
+# 用法：bash scripts/setup.sh
 set -euo pipefail
 
 case "${1:-}" in
@@ -19,35 +19,38 @@ ok() { echo "${GREEN}✓${RESET} $*"; }
 warn() { echo "${YELLOW}!${RESET} $*"; }
 fail() { echo "${RED}✗${RESET} $*"; exit 1; }
 
+# Remember the caller's PATH: if uv ends up in a folder it does not search, the next steps say how
+# to add it (every later command in this script finds uv either way).
+USER_PATH="$PATH"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
 # 1. uv ------------------------------------------------------------------------------------
 if command -v uv >/dev/null 2>&1; then
-  ok "uv found ($(uv --version))"
+  ok "已找到 uv（$(uv --version)）"
 else
-  warn "uv not found; installing with the official installer"
-  curl -LsSf https://astral.sh/uv/install.sh | sh || fail "uv install failed. Fix: install manually (brew install uv) and re-run."
+  warn "没有找到 uv，正在用官方安装脚本安装"
+  curl -LsSf https://astral.sh/uv/install.sh | sh || fail "uv 安装失败。修复：手动安装（brew install uv）后重新运行。"
   export PATH="$HOME/.local/bin:$PATH"
-  command -v uv >/dev/null 2>&1 || fail "uv still not on PATH. Fix: open a new terminal or add ~/.local/bin to PATH, then re-run."
-  ok "uv installed"
+  command -v uv >/dev/null 2>&1 || fail "装好后仍找不到 uv。修复：打开一个新终端，或把 ~/.local/bin 加进 PATH，然后重新运行。"
+  ok "uv 已安装"
 fi
 
 # 2. dependencies --------------------------------------------------------------------------
-uv sync --all-extras || fail "uv sync failed. Fix: check your network and that Python >= 3.11 is available (uv python install 3.12)."
-ok "Python dependencies synced"
+uv sync --all-extras || fail "依赖安装失败（uv sync）。修复：检查网络，并确认有 Python 3.11 或更新的版本（uv python install 3.12）。"
+ok "Python 依赖已同步"
 
 # 3. Playwright Chromium -------------------------------------------------------------------
 if uv run playwright install chromium; then
-  ok "Playwright Chromium installed"
+  ok "Playwright Chromium 已安装"
 else
-  warn "Playwright Chromium install failed. Fix: run 'uv run playwright install chromium' later; PDF fallback and browser apply need it."
+  warn "Playwright Chromium 安装失败。修复：稍后运行 'uv run playwright install chromium'；备用的 PDF 渲染和浏览器辅助投递都要用它。"
 fi
 
 # 4. vault ---------------------------------------------------------------------------------
 if [ -d vault_template ]; then
   mkdir -p vault
   cp -Rn vault_template/. vault/ 2>/dev/null || true
-  ok "vault/ populated from vault_template/ (existing files untouched)"
+  ok "已用 vault_template/ 补齐 vault/（已有的文件不动）"
   PROFILE_DIR="vault/01_Profile_Base"
   if [ -d "$PROFILE_DIR" ]; then
     created=0
@@ -58,50 +61,68 @@ if [ -d vault_template ]; then
         created=$((created + 1))
       fi
     done < <(find "$PROFILE_DIR" -type f \( -name '*.example.md' -o -name '*.example.json' \) -print0)
-    ok "profile files ready ($created new copy/copies of *.example.* created; edit them with your real data)"
+    ok "个人资料文件已就绪（新复制了 $created 份 *.example.*；请改成你的真实信息）"
   else
-    warn "$PROFILE_DIR missing in vault/. Fix: check vault_template/01_Profile_Base exists."
+    warn "vault/ 里没有 $PROFILE_DIR。修复：确认 vault_template/01_Profile_Base 存在。"
   fi
 else
-  warn "vault_template/ not found; skipping vault creation. Fix: git pull, then re-run scripts/setup.sh."
+  warn "没有找到 vault_template/，跳过创建 vault。修复：git pull 后重新运行 scripts/setup.sh。"
 fi
 
 # 5. .env ----------------------------------------------------------------------------------
 if [ -f .env ]; then
-  ok ".env already exists (left untouched)"
+  ok ".env 已存在（没有改动）"
 elif [ -f .env.example ]; then
   cp .env.example .env
   chmod 600 .env
-  ok ".env created from .env.example (chmod 600); fill in your keys"
+  ok "已用 .env.example 创建 .env（chmod 600）；请填写你的 Key"
 else
-  warn ".env.example missing; cannot create .env."
+  warn "没有 .env.example，无法创建 .env。"
 fi
 
 # 6. pre-commit ----------------------------------------------------------------------------
 if [ -d .git ] || git rev-parse --git-dir >/dev/null 2>&1; then
   hooks_path="$(git config --get core.hooksPath || true)"
   if [ -n "$hooks_path" ]; then
-    warn "core.hooksPath is set ($hooks_path); skipping pre-commit install. Fix: unset it ('git config --unset core.hooksPath') or wire pre-commit into your hooks manually."
+    warn "已设置 core.hooksPath（$hooks_path），跳过安装 pre-commit。修复：取消这个设置（git config --unset core.hooksPath），或手动把 pre-commit 接进你的 hooks。"
   elif uv run pre-commit install; then
-    ok "pre-commit hooks installed"
+    ok "pre-commit 钩子已安装"
   else
-    warn "pre-commit install failed. Fix: run 'uv run pre-commit install' manually."
+    warn "pre-commit 安装失败。修复：手动运行 'uv run pre-commit install'。"
   fi
 else
-  warn "not a git repository; skipping pre-commit install."
+  warn "这里不是 git 仓库，跳过安装 pre-commit。"
 fi
 
 # 7. pango (WeasyPrint) --------------------------------------------------------------------
 if { command -v pkg-config >/dev/null 2>&1 && pkg-config --exists pango; } \
   || { command -v brew >/dev/null 2>&1 && brew list pango >/dev/null 2>&1; }; then
-  ok "pango found (WeasyPrint PDF rendering available)"
+  ok "已找到 pango（可以用 WeasyPrint 生成 PDF）"
 else
-  warn "pango not found. Fix: brew install pango. Without it, résumé PDFs fall back to Playwright Chromium (RESUME_RENDERER=auto)."
+  warn "没有找到 pango。修复：brew install pango。没有它时，简历 PDF 改用 Playwright Chromium 生成（RESUME_RENDERER=auto）。"
 fi
 
 # Next steps -------------------------------------------------------------------------------
+# A hint only when the user's own PATH has no uv at all (`hash -r`: this shell already ran uv).
+uv_dir="$(dirname "$(command -v uv)")"
+uv_hint=""
+if [ -z "$(hash -r; PATH="$USER_PATH" command -v uv || true)" ]; then
+  uv_hint="${uv_dir/#"$HOME"/\$HOME}"
+fi
+if [ "$(uname -s)" = "Darwin" ]; then bash_rc="~/.bash_profile"; else bash_rc="~/.bashrc"; fi
+
 echo
-echo "${BOLD}Next steps${RESET}"
-echo "  1. Open ${ROOT}/vault as a vault in Obsidian and enable Dataview, Kanban and Tasks."
-echo "  2. Fill in .env (OPENAI_API_KEY etc.; every key is optional) and edit vault/01_Profile_Base/."
-echo "  3. Run: uv run landed doctor"
+echo "${BOLD}下一步${RESET}"
+step=1
+if [ -n "$uv_hint" ]; then
+  echo "  ${step}. 把 uv 加进 PATH：uv 装在 ${uv_hint}，当前终端还找不到它。"
+  echo "     按你用的 shell 复制一行运行："
+  echo "     zsh：  echo 'export PATH=\"${uv_hint}:\$PATH\"' >> ~/.zshrc && source ~/.zshrc"
+  echo "     bash： echo 'export PATH=\"${uv_hint}:\$PATH\"' >> ${bash_rc} && source ${bash_rc}"
+  step=$((step + 1))
+fi
+echo "  ${step}. 用 Obsidian 打开 ${ROOT}/vault，启用 Dataview、Kanban 和 Tasks 插件。"
+step=$((step + 1))
+echo "  ${step}. 填写 .env（OPENAI_API_KEY 等，每个 Key 都可以不填），并修改 vault/01_Profile_Base/。"
+step=$((step + 1))
+echo "  ${step}. 运行：uv run landed doctor"

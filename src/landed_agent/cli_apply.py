@@ -39,7 +39,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Span, Text
 
-from landed_agent import ui
+from landed_agent import cli_help, ui
 from landed_agent.auto_applier import (
     AGENT_CLI,
     CONFIRM_TIMEOUT_S,
@@ -139,6 +139,9 @@ _SUBMITTING = (
     f"正在提交，等待招聘网站的确认页面（最多 {int(CONFIRM_TIMEOUT_S)} 秒）…"
     "请不要按 Ctrl+C 或关闭窗口"
 )
+
+_REF_HELP = "job_id 或笔记路径。Job ID or note path."
+_ENGINE_HELP = "填表引擎，v1.0 只有这一个。Form engine."
 
 chrome_app = typer.Typer(
     help="求职专用 Chrome（独立用户目录，调试端口只在 127.0.0.1）。Job-search Chrome.",
@@ -492,10 +495,10 @@ def _extra_warnings(plan: ApplyPlan) -> list[str]:
 @apply_app.command("preflight", help="投递前检查（不打开浏览器、不写文件）。Preflight checks.")
 def preflight_command(
     ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="job_id 或笔记路径。Job id or note path.")],
+    ref: Annotated[str, typer.Argument(metavar=cli_help.JOB_ID, help=_REF_HELP)],
     engine: Annotated[
         str | None,
-        typer.Option("--engine", help="playwright（v1.0 唯一可用的引擎）。Form engine."),
+        typer.Option("--engine", metavar="playwright", help=_ENGINE_HELP),
     ] = None,
 ) -> None:
     """Run every preflight check; exit 1 (5 when headless) if one fails."""
@@ -1136,25 +1139,27 @@ def _non_interactive_review(packet: ReviewPacket, settings: Settings) -> None:
 @apply_app.command("start", help="填好申请表，停在提交前等你确认。Fill and stop for review.")
 def start_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="job_id 或笔记路径。Job id or note path.")],
+    ref: Annotated[str, typer.Argument(metavar=cli_help.JOB_ID, help=_REF_HELP)],
     engine: Annotated[
         str | None,
-        typer.Option("--engine", help="playwright（v1.0 唯一可用的引擎）。Form engine."),
+        typer.Option("--engine", metavar="playwright", help=_ENGINE_HELP),
     ] = None,
     answer: Annotated[
         list[str] | None,
-        typer.Option("--answer", help="开放问题的回答 KEY=TEXT，可重复。Open-question answer."),
+        typer.Option(
+            "--answer", metavar="<KEY=TEXT>", help="开放问题的回答，可重复。Open-question answer."
+        ),
     ] = None,
     use_drafts: Annotated[
         bool,
-        typer.Option("--use-drafts", help="把上一轮确认界面里的草稿填进表单。Fill drafts."),
+        typer.Option("--use-drafts", help="填入上一轮确认界面里的草稿。Fill drafts."),
     ] = False,
     reload: Annotated[
         bool,
-        typer.Option("--reload", help="在同一个标签页里重新打开申请页面。Reload the page."),
+        typer.Option("--reload", help="在同一标签页重新打开申请页。Reload the page."),
     ] = False,
     no_llm: Annotated[
-        bool, typer.Option("--no-llm", help="草稿只摘录母版简历原句，不调用 LLM。No LLM.")
+        bool, typer.Option("--no-llm", help="草稿只摘母版简历原句，不调用 LLM。No LLM.")
     ] = False,
 ) -> None:
     """Fill the form and stop at the review (exit 5 with the packet unless a TTY can ask)."""
@@ -1241,10 +1246,12 @@ def _interrupted(settings: Settings, job_id: str, *, json_mode: bool = False) ->
 @apply_app.command("submit", help="提交你确认过的申请表（需要一次性确认码）。Submit.")
 def submit_command(
     ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="job_id 或笔记路径。Job id or note path.")],
+    ref: Annotated[str, typer.Argument(metavar=cli_help.JOB_ID, help=_REF_HELP)],
     nonce: Annotated[
         str,
-        typer.Option("--nonce", help="apply start 给出的一次性确认码。One-time review token."),
+        typer.Option(
+            "--nonce", metavar="<确认码>", help="`apply start` 给出的一次性确认码。One-time token."
+        ),
     ],
 ) -> None:
     """Submit the reviewed form; exit 0 only when the confirmation page was seen."""
@@ -1269,7 +1276,7 @@ def submit_command(
 @apply_app.command("abort", help="放弃这次投递（不会提交）。Abort the application.")
 def abort_command(
     ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="job_id 或笔记路径。Job id or note path.")],
+    ref: Annotated[str, typer.Argument(metavar=cli_help.JOB_ID, help=_REF_HELP)],
 ) -> None:
     """Stop the current application and invalidate its one-time token (works headless)."""
     flags = ui.app_context(ctx)
@@ -1282,11 +1289,11 @@ def abort_command(
 
 @apply_app.command(
     "resolve",
-    help="告诉 Landed 上次没有确认的提交有没有送达（只由你本人运行）。Resolve a submit.",
+    help="告诉 Landed 上次未确认的提交是否送达（只由你本人运行）。Resolve a submit.",
 )
 def resolve_command(
     ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="job_id 或笔记路径。Job id or note path.")],
+    ref: Annotated[str, typer.Argument(metavar=cli_help.JOB_ID, help=_REF_HELP)],
     submitted: Annotated[
         bool,
         typer.Option(

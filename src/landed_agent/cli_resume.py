@@ -64,6 +64,9 @@ class RendererChoice(StrEnum):
     CHROMIUM = "chromium"
 
 
+_DRAFT = "<草稿.json>"
+_DRAFT_HELP = "定制简历草稿 JSON。Tailored résumé JSON."
+
 app = typer.Typer(
     help="简历：事实库、事实审计、生成一页 PDF、ATS 报告。Résumé tools.",
     no_args_is_help=True,
@@ -236,7 +239,7 @@ def _ats_table(report: AtsReport) -> None:
 def facts_command(
     ctx: typer.Context,
     out: Annotated[
-        Path | None, typer.Option("--out", help="把事实库写成 JSON。Write the fact bank JSON.")
+        Path | None, typer.Option("--out", help="把事实库写成 JSON。Write the fact bank.")
     ] = None,
 ) -> None:
     """Parse ``Master_Resume.md`` into the fact bank used by /tailor and the fact audit."""
@@ -283,7 +286,7 @@ def facts_command(
 @app.command("audit", help="事实审计：每一行都要能追溯到母版简历。Run the fact audit.")
 def audit_command(
     ctx: typer.Context,
-    tailored_path: Annotated[Path, typer.Argument(help="定制简历 JSON。Tailored résumé JSON.")],
+    tailored_path: Annotated[Path, typer.Argument(metavar=_DRAFT, help=_DRAFT_HELP)],
 ) -> None:
     """Exit 0 when every line traces back to the Master Résumé; exit 4 with the table otherwise."""
     flags = ui.app_context(ctx)
@@ -431,30 +434,32 @@ def _render_warnings(
 @app.command("build", help="审计通过后生成一页 PDF；--job 时写回岗位笔记。Build the PDF.")
 def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     ctx: typer.Context,
-    tailored_path: Annotated[Path, typer.Argument(help="定制简历 JSON。Tailored résumé JSON.")],
+    tailored_path: Annotated[Path, typer.Argument(metavar=_DRAFT, help=_DRAFT_HELP)],
     template: Annotated[
         str | None,
-        typer.Option("--template", help="模板名，见 `landed resume templates`。Template."),
+        typer.Option(
+            "--template",
+            metavar="<模板>",
+            help="简历模板，见 `landed resume templates`。Template.",
+        ),
     ] = None,
     renderer: Annotated[
         RendererChoice | None,
-        typer.Option("--renderer", help="auto / weasyprint / chromium。PDF renderer."),
+        typer.Option("--renderer", metavar="<渲染器>", help="PDF 渲染器。PDF renderer."),
     ] = None,
     fit: Annotated[
         bool,
-        typer.Option(
-            "--fit/--no-fit", help="超出一页时自动收紧版式、删低优先级要点。Fit to 1 page."
-        ),
+        typer.Option("--fit/--no-fit", help="超出一页时收紧版式、删低优先级要点。Fit to 1 page."),
     ] = True,
     job: Annotated[
         str | None,
-        typer.Option("--job", help="岗位 job_id：PDF 存入 vault 并更新笔记。Attach to a job."),
+        typer.Option("--job", help="PDF 存入这个岗位并更新笔记。Job to attach to."),
     ] = None,
     out: Annotated[Path | None, typer.Option("--out", help="PDF 输出路径。Output path.")] = None,
     replace: Annotated[
         bool,
         typer.Option(
-            "--replace", help="岗位已投递时也换成新简历（旧 PDF 保留）。Replace a sent résumé."
+            "--replace", help="已投递的岗位也换成新简历（旧 PDF 保留）。Replace a sent résumé."
         ),
     ] = False,
 ) -> None:
@@ -571,18 +576,22 @@ def _resume_pdf_path(record: JobRecord, vault: VaultPaths) -> Path:
     return path
 
 
-@app.command("ats", help="ATS 关键词覆盖：母版 → 定制简历。ATS keyword coverage report.")
+@app.command("ats", help="ATS 关键词覆盖：母版 → 定制简历。ATS keyword report.")
 def ats_command(
     ctx: typer.Context,
-    job: Annotated[str, typer.Option("--job", help="岗位 job_id。Job ID.")],
+    job: Annotated[str, typer.Option("--job", help="要检查的岗位。Job ID.")],
     pdf: Annotated[
-        Path | None, typer.Option("--pdf", help="定制简历 PDF，默认用笔记里的 resume_pdf。")
+        Path | None,
+        typer.Option(
+            "--pdf", metavar="<PDF>", help="PDF 文件，默认是笔记里的 resume_pdf。Résumé PDF."
+        ),
     ] = None,
     keywords: Annotated[
         str | None, typer.Option("--keywords", help="额外关键词，逗号分隔。Extra keywords.")
     ] = None,
     write: Annotated[
-        bool, typer.Option("--write/--no-write", help="写回 匹配度诊断。Write to the note.")
+        bool,
+        typer.Option("--write/--no-write", help="写进笔记的「匹配度诊断」。Write to the note."),
     ] = False,
 ) -> None:
     """Compare JD keyword coverage before (Master Résumé) and after (tailored PDF)."""
@@ -635,7 +644,7 @@ def ats_command(
 @app.command("preview", help="把 PDF 第一页渲染成 PNG 预览。Render a PNG preview.")
 def preview_command(
     ctx: typer.Context,
-    pdf: Annotated[Path, typer.Argument(help="PDF 路径。PDF path.")],
+    pdf: Annotated[Path, typer.Argument(metavar="<PDF>", help="要预览的 PDF。PDF file.")],
     out: Annotated[Path | None, typer.Option("--out", help="PNG 输出路径。Output.")] = None,
     page: Annotated[int, typer.Option("--page", min=1, help="页码，从 1 开始。Page.")] = 1,
 ) -> None:

@@ -93,7 +93,16 @@ def print_error(err: LandedError, *, verbose: bool = False) -> None   # "✗ tit
 # also: AppContext / app_context(ctx) (json, verbose), emit_error, print_info, usd, make_table, glyph,
 #       use_ascii (LANDED_ASCII=1 or non-UTF-8 stream), detect_theme_mode (LANDED_THEME), build_theme
 def emit(data: Mapping[str, Any], *, json_mode: bool, human: Callable[[], None] | None = None) -> None
+def escape_controls(text: str, *, keep_newlines: bool = False) -> str   # ESC → "\x1b", U+202E → "\u202e"
 ```
+Untrusted text never reaches the terminal raw: `print_error` (title, what / why / fix, code,
+traceback), `print_warning`, `print_success`, `print_info` and the `emit` fallback table pass
+their text through `escape_controls` (C0, DEL, C1 and the bidi controls U+061C, U+200E, U+200F,
+U+202A–U+202E, U+2066–U+2069; an error part keeps its `\n` line breaks). Text is always a Rich
+`Text`, so `[red]` is printed as typed, never as markup. JSON output (`--json` and the `-v`
+`details:` line) stays `ensure_ascii=False`, so Chinese is readable; `json.dumps` escapes C0
+itself and DEL, C1 and the bidi controls are rewritten as `\uXXXX`, so `json.loads` returns the
+value exactly as it was.
 
 ### `schemas.py` (Stage 1 = enums only; Stage 2 adds models)
 ```python
@@ -157,6 +166,39 @@ CLI: `landed llm usage [--day YYYY-MM-DD]`, `landed llm budget`.
   `gmail`, `setup` (5); `intel`, `prep` (6); `apply`, `chrome` (7); `notify`, `brief`, `schedule`,
   `doctor` (8).
 - Entry point: `[project.scripts] landed = "landed_agent.cli:app"`.
+- Help pages and usage errors (`cli_help.py`, DESIGN_SYSTEM §8.1 「命令帮助」). Before parsing,
+  `LandedGroup.make_context` calls `cli_help.polish(command)` on the whole tree: every option and
+  argument gets one placeholder style (`placeholder(param) -> str`; constants `JOB_ID`, `DATE`,
+  `TIME`, `NUMBER`, `TEXT`, `FILE`, `DIR`, `PATH`, `URL`, `CHOICES_LEAD`, `CHOICES_INLINE_MAX`,
+  `HELP_OPTION_HELP`), `spaced(text)` puts a space between 「中文。」 and the English phrase, and
+  the commands become `cli_help.ReadableHelpCommand` subclasses: a bare bilingual `--help`, help
+  text that wraps like Chinese (between characters, never inside a Latin word or a
+  `<placeholder>`, no line of only one or two Chinese characters, never cut with 「…」), and
+  parse errors that carry their own command's context. Presentation only: option
+  names, parsing, validation and JSON output are unchanged. Typer is pinned `>=0.29.5,<0.30`
+  (`rich_utils.highlighter` is the hook; `tests/test_cli_help.py` checks it is there).
+- **Usage errors** (exit 2): `cli_help.describe_usage_error(exc, command_path) -> UsageParts(what,
+  why, fix, details)` translates Click's errors (bad value, missing argument or option, a value
+  missing after an option, a value given to a flag, unknown option or sub-command, extra
+  arguments — `cli_help.ExtraArgumentsError(extra, given, ctx)`) and `cli.usage_error` wraps them in
+  a `LandedError(code="usage_error", title="命令参数有误")`; commands keep their own codes
+  (`invalid_date`, `invalid_stage`, `invalid_time`, `unknown_framework`…). With `--json`, a group
+  run without a sub-command prints only the JSON error (`ctx.meta[cli_help.JSON_MODE_KEY]`).
+  What / why / fix pass through `escape_controls` (`ui.py`, re-exported by `cli_help`; a newline
+  typed in an argument is written out too): control characters appear as `\x1b` / `\u202e`,
+  never as raw bytes; `details` keeps the values exactly as typed.
+  `error.details` keys (`cli_help.DETAIL_KEYS`; each present only when known):
+
+  | key | type | meaning |
+  | :--- | :--- | :--- |
+  | `param` | str | the parameter's name in the code: `"status"`, `"max_results"` |
+  | `option` | str | the option as written: `"--status"` (absent for an argument) |
+  | `placeholder` | str | what the help shows for the value: `"<状态>"`, `"<YYYY-MM-DD>"` |
+  | `value` | str | the refused value, as typed |
+  | `allowed` | list[str] | the values it accepts, in their canonical spelling |
+  | `extra` | list[str] | arguments the command has no place for |
+  | `command` | str | an unknown sub-command, as typed |
+  | `suggestions` | list[str] | close matches for an unknown option or sub-command |
 
 ## 2. Vault file formats (contract between the template, the parsers and the docs)
 
@@ -701,8 +743,10 @@ still work) and behaviour choices the contract left open:
   Templater `<%` are escaped. `scout.clean_jd` only trims. Postings that look like prompt
   injection get a warning callout in 匹配度诊断.
 - **UI (shared).** `ui.tier_text` renders `[A]` (not the ` A ` badge) under `NO_COLOR`,
-  `LANDED_THEME=none`, ASCII or a non-TTY stdout. `cli_vault._LIST_DROP_ORDER` drops `job_id`
-  first, then 评级, 匹配分.
+  `LANDED_THEME=none`, ASCII or a non-TTY stdout. `vault list` never drops or cuts `job_id`:
+  when a `job_id` column would squeeze 公司 / 岗位 below their natural width, each id goes on its
+  own muted line under its row (indented 2, folded when wider than the terminal), and
+  `cli_vault._LIST_DROP_ORDER` drops 评级, then 匹配分, if the row still does not fit.
 - No new error classes, no DB migration (seen marks use the v2 `jobs_seen` table).
 
 ## 6. Stage 5 — `/sync-gmail` (read-only)
