@@ -431,11 +431,14 @@ def test_doctor_every_row_prints_its_own_command_and_hint(
 def test_doctor_next_step_names_how_many_items_share_the_command(
     tmp_path: Path, landed_home: Path
 ) -> None:
-    """The repository vault without profile files: setup.sh fixes all three."""
+    """The repository vault without profile files: setup.sh fixes two of them; it never
+    copies the example Job_Preferences.md (its searches must be the user's own)."""
     shutil.copytree(tmp_path / "vault", landed_home / "vault")
     out = run("doctor", env={"LANDED_VAULT_PATH": str(landed_home / "vault")}).stdout
-    assert "  下一步（简历母版等 3 项）：bash scripts/setup.sh" in out.splitlines()
-    assert out.count("修复：bash scripts/setup.sh") == 3  # each row still has its command
+    assert "  下一步（简历母版等 2 项）：bash scripts/setup.sh" in out.splitlines()
+    assert out.count("修复：bash scripts/setup.sh") == 2  # each row still has its command
+    example = "vault/01_Profile_Base/Job_Preferences.example.md"
+    assert f"修复：cp -n {example} vault/01_Profile_Base/Job_Preferences.md" in out
 
 
 def test_doctor_says_where_to_run_the_fixes(
