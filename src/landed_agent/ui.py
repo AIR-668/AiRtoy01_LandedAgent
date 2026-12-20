@@ -439,13 +439,40 @@ def usd(amount: float) -> str:
     return f"${amount:,.2f}"
 
 
+# ── untrusted text (DESIGN_SYSTEM §8.1: control characters are shown, never sent) ─────────
+
+_BIDI = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
+#: Terminal control characters (C0, DEL, C1) and the bidi controls that reorder a line.
+_CONTROLS = re.compile(f"[\x00-\x1f\x7f-\x9f{_BIDI}]")
+_CONTROLS_BUT_NEWLINE = re.compile(f"[\x00-\x09\x0b-\x1f\x7f-\x9f{_BIDI}]")
+#: What ``json.dumps(ensure_ascii=False)`` leaves raw (it escapes C0 itself): DEL, C1, bidi.
+_JSON_RAW_CONTROLS = re.compile(f"[\x7f-\x9f{_BIDI}]")
+
+
+def _written_out(match: re.Match[str]) -> str:
+    code = ord(match.group())
+    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+
+def escape_controls(text: str, *, keep_newlines: bool = False) -> str:
+    """``text`` with its control characters written out: ESC → ``\\x1b``, U+202E → ``\\u202e``.
+
+    Text that came from outside (arguments typed or built by an agent from posting and e-mail
+    text, file contents, exception messages) reaches the terminal through this, so it cannot
+    clear the screen, recolour it or reorder the line. ``keep_newlines`` keeps ``\\n`` (an error
+    part's line break) and escapes every other control character.
+    """
+    return (_CONTROLS_BUT_NEWLINE if keep_newlines else _CONTROLS).sub(_written_out, text)
+
+
 def _level_line(level: str, message: str) -> Text:
     token = LEVEL_TOKENS[level]
-    return Text.assemble((glyph(token), token.rich_style), " ", (message, token.rich_style))
+    shown = escape_controls(message)
+    return Text.assemble((glyph(token), token.rich_style), " ", (shown, token.rich_style))
 
 
 def _path_text(where: str, link: str | Path | None = None) -> Text:
-    text = Text(where, style="ld.path")
+    text = Text(escape_controls(where), style="ld.path")
     path = Path(link if link is not None else where).expanduser()
     if path.is_absolute() and path.exists():
         text.stylize(f"link {path.as_uri()}")
@@ -597,7 +624,8 @@ def print_success(
     console = get_console()
     token = LEVEL_TOKENS["success"]
     prefix = Text.assemble((glyph(token), token.rich_style), " ")
-    print_hanging(prefix, Text(message, style=token.rich_style), indent=2, console=console)
+    body = Text(escape_controls(message, keep_newlines=True), style=token.rich_style)
+    print_hanging(prefix, body, indent=2, console=console)
     if where:
         console.print(Text.assemble("  ", _path_text(where, link)), soft_wrap=True, crop=False)
 
@@ -612,10 +640,12 @@ def print_warning(message: str, *, fix: str | None = None) -> None:
     console = get_console()
     token = LEVEL_TOKENS["warning"]
     prefix = Text.assemble((glyph(token), token.rich_style), " ")
-    print_hanging(prefix, Text(message, style=token.rich_style), indent=2, console=console)
+    body = Text(escape_controls(message, keep_newlines=True), style=token.rich_style)
+    print_hanging(prefix, body, indent=2, console=console)
     if fix:
         lead = Text.assemble("    ", (FIX_LABEL, "ld.muted"))
-        print_hanging(lead, Text(fix), indent=4 + cell_len(FIX_LABEL), console=console)
+        shown = Text(escape_controls(fix, keep_newlines=True))
+        print_hanging(lead, shown, indent=4 + cell_len(FIX_LABEL), console=console)
 
 
 def print_error(err: LandedError, *, verbose: bool = False) -> None:
@@ -623,7 +653,8 @@ def print_error(err: LandedError, *, verbose: bool = False) -> None:
 
     A ``✗ <title>`` result line, then the indented, aligned parts 发生了什么 / 为什么 / 下一步
     (empty parts are omitted; ``\n`` in a part starts a new aligned line). ``verbose`` adds the
-    error code, details and the traceback.
+    error code, details and the traceback. Every part goes through :func:`escape_controls`:
+    an error often quotes what the user typed or what a file contained.
     """
     console = get_console(stderr=True)
     console.print(_level_line("error", err.title))
@@ -637,17 +668,18 @@ def print_error(err: LandedError, *, verbose: bool = False) -> None:
         for label, value in rows:
             pad = " " * (width - cell_len(label) + 2)
             prefix = Text.assemble("  ", (label, "ld.muted"), pad)
-            print_hanging(prefix, Text(value), indent=width + 4, console=console)
+            shown = Text(escape_controls(value, keep_newlines=True))
+            print_hanging(prefix, shown, indent=width + 4, console=console)
     if verbose:
-        console.print(Text(f"  code: {err.code}", style="ld.muted"))
-        if err.details:
+        console.print(Text(f"  code: {escape_controls(err.code)}", style="ld.muted"))
+        if err.details:  # _dumps already writes every control character as \uXXXX
             console.print(Text(f"  details: {_dumps(err.details)}", style="ld.muted"))
         source: BaseException = err
         if err.__traceback__ is None and err.__cause__ is not None:
             source = err.__cause__  # wrapped unexpected error: show the original traceback
         if source.__traceback__ is not None:
             text = "".join(traceback.format_exception(source))
-            console.print(Text(redact(text), style="ld.muted"))
+            console.print(Text(escape_controls(redact(text), keep_newlines=True), style="ld.muted"))
 
 
 def styled_value(value: str) -> Text:
@@ -701,7 +733,14 @@ def _json_default(value: Any) -> Any:  # noqa: PLR0911 - one branch per type
 
 
 def _dumps(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, default=_json_default)
+    """JSON with Chinese kept readable and no control character left raw.
+
+    ``ensure_ascii=False`` keeps 中文 as is; ``json.dumps`` escapes C0 itself, and DEL, C1 and
+    the bidi controls are rewritten as ``\\uXXXX``. That is safe on the dumped string: outside
+    strings JSON holds only ASCII, so these characters can only be inside a string.
+    """
+    dumped = json.dumps(data, ensure_ascii=False, default=_json_default)
+    return _JSON_RAW_CONTROLS.sub(lambda match: f"\\u{ord(match.group()):04x}", dumped)
 
 
 def _write_json(payload: Mapping[str, Any]) -> None:
@@ -730,8 +769,8 @@ def emit(
     table.add_column("Key", style="ld.muted", no_wrap=True)
     table.add_column("Value", overflow="fold")
     for key, value in data.items():
-        shown = value if isinstance(value, str) else _dumps(value)
-        table.add_row(Text(str(key)), Text(shown))
+        shown = escape_controls(value) if isinstance(value, str) else _dumps(value)
+        table.add_row(Text(escape_controls(str(key))), Text(shown))
     get_console().print(table)
 
 
