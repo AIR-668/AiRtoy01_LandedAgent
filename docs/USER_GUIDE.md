@@ -770,7 +770,7 @@ uv run landed setup gmail
 4. 确认页面只申请一项**只读**权限（英文界面为 *View your email messages and settings*，即「查看您的电子邮件和设置」）→「继续」。
 5. 浏览器显示「授权完成」后回到终端，终端会显示「Gmail 只读授权完成」、`token.json` 的位置
    （默认在 Landed Agent 文件夹，可用 `GMAIL_TOKEN_PATH` 修改），以及打码后的**授权账号**
-   （例如 `ch…ee@example.com`）。确认它是你自己的求职邮箱；选错账号时运行
+   （例如 `al…ex@example.com`）。确认它是你自己的求职邮箱；选错账号时运行
    `uv run landed setup gmail --force` 重新授权。
 
 <!-- screenshot-wanted: Google "this app isn't verified" warning page with the Advanced / Go to Landed Agent links, and the consent page listing only the read-only Gmail permission -->
@@ -816,7 +816,7 @@ uv run landed gmail status --check-account
 ```
 
 ```text
-  ✓  账号          ch…ee@example.com
+  ✓  账号          al…ex@example.com
 ```
 
 然后试运行一次（试运行不会修改任何笔记、不写晨报、不调用模型）：
