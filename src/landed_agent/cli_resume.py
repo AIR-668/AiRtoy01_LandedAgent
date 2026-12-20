@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shlex
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
@@ -47,7 +46,6 @@ logger = logging.getLogger(__name__)
 
 ATS_START = "<!-- landed:ats:start -->"
 ATS_END = "<!-- landed:ats:end -->"
-_NEXT = "下一步  "
 TEMPLATE_INFO = {
     "modern_clean": "现代简洁：单栏、品牌蓝小标题、留白充足，适合大多数岗位",
     "compact_pro": "紧凑专业：信息密度更高、页边距更小，适合经历较多的候选人",
@@ -83,17 +81,6 @@ def _rel(path: Path, vault: VaultPaths) -> str:
         return (Path(vault.root.name) / path.resolve().relative_to(vault.root.resolve())).as_posix()
     except ValueError:
         return str(path)
-
-
-def _cli_path(path: Path) -> str:
-    """``path`` as a next command types it: relative to the current folder when it is inside
-    it, else absolute (``LANDED_VAULT_PATH`` may point anywhere); quoted for the shell."""
-    resolved = path.resolve()
-    try:
-        shown = resolved.relative_to(Path.cwd().resolve()).as_posix()
-    except ValueError:
-        shown = str(resolved)
-    return shlex.quote(shown)
 
 
 _FACTS_FILES = "vault/.landed/facts*.json"
@@ -137,11 +124,24 @@ def _check_output(
     another job's draft or any other file. ``explicit`` is False for a default path (next to
     the input file): the fix then asks for an ``--out``.
     """
+    folders = _output_folders(vault, facts=facts)
+    allowed = [name for _, name in folders] + ([_FACTS_FILES] if facts else [])
+    shown = " 或 ".join(allowed)
+    # typed from the current folder (relative when the vault is below it, else absolute)
+    example = vault_io.code_span(
+        f"--out {vault_io.cli_path(vault.state_dir / ('facts.json' if facts else f'x{suffix}'))}"
+    )
+    # `facts` without --out writes no file; build / preview write next to their input
+    drop = "或去掉 --out，只在终端列出事实、不写文件" if facts else "或去掉 --out 用默认位置"
+    # every refusal names the only places this command writes (never "outside the vault")
+    fix = f"换成 {shown}，例如 {example}；{drop}。"
+    if not explicit:
+        fix = f"默认位置在输入文件旁边，不在 {shown} 里：用 {example} 指定输出位置。"
     if path.suffix.lower() != suffix:
         raise LandedError(
             f"输出文件必须以 {suffix} 结尾：{path.name}",
             why="这样生成的文件不会覆盖 vault 里的笔记或其他资料。",
-            fix=f"换一个以 {suffix} 结尾的文件名，或去掉 --out 用默认位置。",
+            fix=f"换一个以 {suffix} 结尾的文件名，{drop}。",
             code="invalid_output_path",
             title="输出路径不可用",
         )
@@ -149,21 +149,14 @@ def _check_output(
         raise VaultError(
             "不能把生成的文件写进 01_Profile_Base/",
             why="母版简历和个人资料只能由你本人编辑，生成的文件不能放在那里或覆盖它们。",
-            fix="去掉 --out 用默认位置，或换到 vault/.landed/ 下。",
+            fix=fix,
         )
-    checked = check_not_protected(path, vault)
-    folders = _output_folders(vault, facts=facts)
+    checked = check_not_protected(path, vault, fix=fix)
     root = vault.root.resolve()
     inside = vault.state_dir.resolve().is_relative_to(root)
     if not any(
         folder.resolve().is_relative_to(root) and is_inside(path, folder) for folder, _ in folders
     ) and not (facts and inside and _is_facts_file(path, vault)):
-        allowed = [name for _, name in folders] + ([_FACTS_FILES] if facts else [])
-        shown = " 或 ".join(allowed)
-        example = "vault/.landed/facts.json" if facts else f"vault/.landed/x{suffix}"
-        fix = f"换成 {shown}，例如 `--out {example}`；或去掉 --out 用默认位置。"
-        if not explicit:
-            fix = f"默认位置在输入文件旁边，不在这些目录里：用 `--out {example}` 指定输出位置。"
         state = "、.landed/ 里的工作流状态（例如 tailored/<job_id>.json）" if facts else ""
         raise OutputPathError(
             f"输出文件只能放在 {shown} 里：{path.name}",
@@ -199,11 +192,10 @@ def _print_note(message: str) -> None:
     ui.print_hanging(prefix, Text(ui.escape_controls(message), style=token.rich_style), indent=2)
 
 
-def _next_step(text: str) -> None:
-    """``下一步  <text>``, wrapped by the house rules: a `command` span (and the path in it)
-    is never split inside a name."""
-    lead = Text.assemble("  ", (_NEXT, "ld.muted"))
-    ui.print_hanging(lead, Text(text), indent=cell_len(lead.plain))
+def _next_step(command: str, after: str = "") -> None:
+    """``下一步：<command><after>`` (``ui.print_next_step``): the command is ``ld.cmd``, never
+    split (the path in it included) and printed without backticks."""
+    ui.print_next_step(Text.assemble((ui.escape_controls(command), "ld.cmd"), after))
 
 
 def _load_bank(vault: VaultPaths) -> FactBank:
@@ -581,8 +573,13 @@ def _build_target(
     return out
 
 
-_OVERFLOW_FIX = "在定制简历里把次要要点的 priority 设为 3，或删掉一段较早的经历"
-_COVERAGE_FIX = "把这些关键词所在要点的 priority 调成 1，或换回含有它们的要点，再重新生成。"
+_OVERFLOW_FIX = (
+    "在定制简历草稿里把次要要点的优先级 `priority` 设为 3（最先省略），或删掉一段较早的经历"
+)
+_COVERAGE_FIX = (
+    "在定制简历草稿里把这些关键词所在要点的优先级 `priority` 设为 1（始终保留），"
+    "或换回含有它们的要点，再重新生成。"
+)
 
 
 def _overflow_fix(*, fit: bool) -> str:
@@ -763,7 +760,7 @@ def _print_build(
         console.print(Padding(Text.assemble(("岗位  ", "ld.muted"), status), (0, 0, 0, 2)))
     for message, fix in notes:
         ui.print_warning(message, fix=fix)
-    _next_step(f"`landed resume preview {_cli_path(result.pdf_path)}` 生成预览图")
+    _next_step(f"landed resume preview {vault_io.cli_path(result.pdf_path)}", " 生成预览图")
 
 
 # ── ats ─────────────────────────────────────────────────────────────────────────────────────
@@ -841,7 +838,7 @@ def ats_command(
         raise ResumeRenderError(
             f"找不到简历 PDF：{target.name}",
             why="笔记里的 resume_pdf 指向的文件不存在。",
-            fix=f"重新运行 `landed resume build <json> --job {record.job.job_id}`。",
+            fix=f"重新运行 `landed resume build --job {record.job.job_id} {_DRAFT}`。",
             title="找不到要检查的简历 PDF",
         )
     stored = _stored_draft(record, vault)
