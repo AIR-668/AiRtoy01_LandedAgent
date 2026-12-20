@@ -37,6 +37,7 @@ from tests.apply_support import (
     FakeSite,
     can_inspect_processes,
     cdp_chrome_session,
+    enable_auto_mode,
     make_apply_vault,
     no_process_inspection,
     page_on,
@@ -345,12 +346,7 @@ def test_unconfirmed_submit_from_the_review_exits_5(backend: Backend) -> None:
 def test_auto_mode_submits_a_spotless_form(
     backend: Backend, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from landed_agent.config import reset_settings_cache
-
-    env = tmp_path / "own.env"
-    env.write_text("APPLY_MODE=auto\n", encoding="utf-8")
-    monkeypatch.setenv("LANDED_ENV_FILE", str(env))
-    reset_settings_cache()
+    enable_auto_mode(monkeypatch)
     backend.packets = [
         make_packet(mode="auto", auto_submit_ready=True, reasons=[ReviewReason.FINAL_SUBMIT])
     ]
@@ -486,6 +482,23 @@ def test_preflight_real_checks(vault: VaultPaths, monkeypatch: pytest.MonkeyPatc
     assert checks["chrome"] is False
     assert checks["resume"] is True
     assert checks["audit"] is True
+
+
+@pytest.mark.parametrize(
+    "args", [("apply", "abort", JOB_ID), ("apply", "resolve", JOB_ID, "--not-submitted")]
+)
+def test_a_busy_job_exits_1_with_what_to_do(vault: VaultPaths, args: tuple[str, ...]) -> None:
+    """Fix round: another apply command holds the job → exit 1 `apply_busy`, nothing done."""
+    with aa.job_lock(vault, JOB_ID):
+        result, body = run_json(*args)
+        human = run(*args)
+    assert result.exit_code == 1
+    assert body["error"]["code"] == "apply_busy"
+    assert "这个岗位正在处理" in body["error"]["what"]
+    assert f"apply preflight {JOB_ID}" in body["error"]["fix"]
+    assert human.exit_code == 1
+    assert "这个岗位正在处理" in human.output
+    assert not (aa.apply_dir(vault, JOB_ID) / aa.SESSION_FILE).exists()
 
 
 @pytest.mark.parametrize("running", [True, False])
