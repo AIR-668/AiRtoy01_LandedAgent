@@ -903,7 +903,9 @@ def preview_command(
         raise ResumeRenderError(
             f"找不到 PDF：{pdf}",
             why="preview 需要一个已生成的 PDF（相对路径从当前目录算起）。",
-            fix="先运行 `landed resume build …`，或照它「下一步」里的命令复制路径。",
+            # spelled out (not `{_DRAFT}`), so the placeholder scan of tests/test_cli.py reads it
+            fix="先运行 `landed resume build --job <job_id> <草稿.json>`，"
+            "或照它「下一步」里的命令复制路径。",
             title="找不到要预览的 PDF",
         )
     target = _check_output(

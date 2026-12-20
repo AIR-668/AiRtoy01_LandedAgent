@@ -1589,7 +1589,11 @@ class _Auditor:
         Returns ``(names, first_words)``: ``first_words`` are the unsupported names that only
         open a sentence (and so may also be an ordinary word the lists do not know). ``first``
         collects the doubtful first words (warnings).
+
+        "sub-" before a number is a bound ("sub-260 ms" is "< 260 ms", checked by
+        :meth:`check_numbers`), never a name: it is blanked first, as in :func:`_audit_scan`.
         """
+        text = _SUB_RE.sub(lambda m: " " * len(m.group()), text)  # same offsets
         terms = match_terms(text)
         bad = [t.surface for t in terms if not source.has_term(t)]
         first = first if first is not None else _FirstWords()

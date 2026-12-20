@@ -23,7 +23,7 @@ import pytest
 from openpyxl import load_workbook
 from typer.testing import CliRunner, Result
 
-from landed_agent import board
+from landed_agent import board, vault_io
 from landed_agent.cli import app
 from landed_agent.config import Settings
 from landed_agent.excel_exporter import COLUMNS
@@ -84,7 +84,30 @@ def make_e2e_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chrome: CdpC
         CHROME_PROFILE_DIR=str(chrome.profile_dir),
     )
     write_applicant_profile(settings.paths.root)
+    _clear_example_deadlines(settings.paths.root / "02_Jobs")
+    records, invalid = vault_io.scan_jobs(settings.paths)
+    # the example notes changed format if this fails: the rehearsal would depend on the calendar
+    assert not invalid and not [r.path.name for r in records if r.job.next_deadline is not None]
     return settings
+
+
+def _clear_example_deadlines(jobs: Path) -> None:
+    """Drop the example jobs' fixed deadlines (``2026-12-22``, …).
+
+    They are calendar dates, so as days pass they move into the briefing's 7-day window (and
+    later become overdue) and push the rehearsal's own OA deadline out of the two deadline lines
+    of the summary. Without them, only the posting that travels the pipeline has a deadline.
+    """
+    for note in jobs.glob("*.md"):
+        if note.name.startswith("_"):
+            continue
+        text = note.read_text(encoding="utf-8")
+        cleared = re.sub(r"(?m)^next_deadline: (?!null$).*$", "next_deadline: null", text)
+        cleared = re.sub(
+            r"(?m)^next_deadline_label: (?!null$).*$", "next_deadline_label: null", cleared
+        )
+        if cleared != text:
+            note.write_text(cleared, encoding="utf-8")
 
 
 def us_date(day: date) -> str:

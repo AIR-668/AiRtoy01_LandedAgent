@@ -385,3 +385,46 @@ def test_no_suggested_command_has_a_placeholder_before_another_word() -> None:
                     offenders.append(f"{module.relative_to(package)}:{line}: {problem}")
     assert checked > 100  # the scan really reads the suggestions
     assert offenders == []
+
+
+def test_the_pending_actions_built_at_run_time_follow_the_placeholder_rule() -> None:
+    """The scan above reads an f-string's fields as ``X``, so it cannot see the placeholders
+    ``email_sync._pending_action`` puts into its commands (``--date <面试那天>``, ``'<job_id>'``,
+    ``<状态>``). Every action it can build (each category, each status, one or two candidates
+    or none, a mail dated today or after it) is checked here, its commands and code spans alike;
+    none uses "…" as a placeholder either."""
+    from datetime import date
+
+    from landed_agent import email_sync
+    from landed_agent.email_classifier import EmailClassification
+    from landed_agent.schemas import JobNote, JobRecord, JobStatus
+
+    def record(job_id: str, status: JobStatus) -> JobRecord:
+        note = JobNote(
+            job_id=job_id,
+            company="[[Contoso]]",
+            role="Engineer",
+            status=status,
+            discovered_date=date(2026, 12, 1),
+        )
+        return JobRecord(path=Path(f"/Users/user/vault/02_Jobs/{job_id}.md"), job=note)
+
+    statuses = list(JobStatus)
+    groups = [[], *([record("a-1", s)] for s in statuses)]
+    groups += [[record("a-1", s), record("a-2", t)] for s in statuses for t in statuses]
+    categories = [*email_sync.CATEGORY_TO_STATUS, "onsite"]
+    checked = 0
+    for category in categories:
+        data = {"category": "interview_invite", "onsite": True} if category == "onsite" else {}
+        cls = EmailClassification.model_validate({"category": category, **data, "confidence": 0.9})
+        for records in groups:
+            for day in (date(2026, 12, 18), date(2026, 12, 20)):
+                action = email_sync._pending_action(cls, records, day=day, today=date(2026, 12, 19))
+                if action is None:
+                    continue
+                commands = [action] if action.startswith("landed ") else _SPAN.findall(action)
+                for command in commands:
+                    checked += 1
+                    assert placeholder_problem(command) is None, action
+                    assert "…" not in command, action
+    assert checked > 1000
