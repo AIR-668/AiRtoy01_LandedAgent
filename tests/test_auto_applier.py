@@ -12,6 +12,7 @@ import os
 import signal
 import stat
 import sys
+import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -50,9 +51,13 @@ from tests.apply_support import (
     SITE,
     CdpChrome,
     FakeSite,
+    can_inspect_processes,
     cdp_chrome_session,
+    free_port,
     make_apply_vault,
+    no_process_inspection,
     page_on,
+    real_listening_commands,
     require_chromium,
     site_context,
     write_receipt,
@@ -88,6 +93,17 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> VaultPaths:
 @pytest.fixture
 def settings(vault: VaultPaths) -> Settings:
     return get_settings()
+
+
+#: The real process inspection (lsof + ps); unit tests call it only with an injected ``run``.
+REAL_LISTENING_COMMANDS = real_listening_commands
+
+
+@pytest.fixture(autouse=True)
+def _no_process_inspection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unit tests never inspect real processes: who holds the port is "cannot tell" unless a
+    test injects owners."""
+    no_process_inspection(monkeypatch)
 
 
 # ── loopback only ───────────────────────────────────────────────────────────────────────────
@@ -1382,28 +1398,435 @@ def test_connector_refuses_an_announced_websocket_elsewhere(
         asyncio.run(enter())
 
 
-def test_verify_profile_reads_devtools_active_port(tmp_path: Path) -> None:
-    info = {"webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser/abc"}
-    assert aa.verify_profile(tmp_path, info, 9222) is None
-    (tmp_path / "DevToolsActivePort").write_text("9222\n/devtools/browser/abc\n", encoding="utf-8")
-    assert aa.verify_profile(tmp_path, info, 9222) is True
-    (tmp_path / "DevToolsActivePort").write_text("9222\n/devtools/browser/zzz\n", encoding="utf-8")
-    assert aa.verify_profile(tmp_path, info, 9222) is False
+# ── is the browser on the port the job-search Chrome? (Stage 9: by process) ───────────────
+
+PORT = 59999
+#: ``ps`` command lines of the listener → is it the job-search Chrome? ``{prof}`` is
+#: CHROME_PROFILE_DIR (with a space), ``{other}`` another profile, ``{link}`` a symlink to
+#: ``{prof}``, ``{longer}`` an existing folder whose name starts with ``{prof}`` + a space.
+OWNER_CASES: list[tuple[str, str, bool]] = [
+    (
+        "ours",
+        "/x/Chrome --remote-debugging-port=59999 --remote-debugging-address=127.0.0.1"
+        " --user-data-dir={prof} --host-resolver-rules=MAP * ~NOTFOUND about:blank",
+        True,
+    ),
+    ("ours, single dash", "/x/Chrome -remote-debugging-port=59999 -user-data-dir={prof}", True),
+    (
+        "ours through a symlink",
+        "/x/Chrome --remote-debugging-port=59999 --user-data-dir={link}",
+        True,
+    ),
+    (
+        "last user-data-dir wins (ours)",
+        "/x/Chrome --user-data-dir={other} --remote-debugging-port=59999 --user-data-dir={prof}",
+        True,
+    ),
+    ("another profile", "/x/Chrome --remote-debugging-port=59999 --user-data-dir={other}", False),
+    (
+        "last user-data-dir wins (other)",
+        "/x/Chrome --user-data-dir={prof} --remote-debugging-port=59999 --user-data-dir={other}",
+        False,
+    ),
+    (
+        "a longer folder",
+        "/x/Chrome --remote-debugging-port=59999 --user-data-dir={longer} x",
+        False,
+    ),
+    ("the everyday profile", "/x/Chrome --remote-debugging-port=59999", False),
+    ("another port", "/x/Chrome --remote-debugging-port=9222 --user-data-dir={prof}", False),
+    ("a port with junk", "/x/Chrome --remote-debugging-port=59999x --user-data-dir={prof}", False),
+    ("not a browser", "/usr/bin/python3 -m http.server 59999 --bind 127.0.0.1", False),
+    ("a fake flag inside a value", "/x/tool --name=x--remote-debugging-port=59999", False),
+    # we always launch with an absolute path (round 1 M1a: fail closed)
+    ("relative profile", "/x/Chrome --remote-debugging-port=59999 --user-data-dir=rel/p", False),
+    (
+        "a switch after the terminator",
+        "/x/Chrome --remote-debugging-port=59999 --user-data-dir={other} -- --user-data-dir={prof}",
+        False,
+    ),
+    (
+        "a long command line",  # candidates longer than NAME_MAX / PATH_MAX are not folders
+        "/x/Chrome --remote-debugging-port=59999 --user-data-dir={prof} --x="
+        + "a" * 300
+        + " --y="
+        + "b" * 5000,
+        True,
+    ),
+    (
+        "a non-ASCII profile",
+        "/x/Chrome --remote-debugging-port=59999 --user-data-dir={unicode}",
+        False,  # it exists, but it is not CHROME_PROFILE_DIR
+    ),
+]
+
+
+def _owner_dirs(tmp_path: Path) -> dict[str, str]:
+    prof = tmp_path / "prof dir"
+    other = tmp_path / "other"
+    longer = tmp_path / "prof dir x"
+    unicode = tmp_path / "求职 profile"
+    for folder in (prof, other, longer, unicode):
+        folder.mkdir()
+    (tmp_path / "link").symlink_to(prof, target_is_directory=True)
+    return {
+        "prof": str(prof),
+        "other": str(other),
+        "link": str(tmp_path / "link"),
+        "longer": str(longer),
+        "unicode": str(unicode),
+    }
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"), [c[1:] for c in OWNER_CASES], ids=[c[0] for c in OWNER_CASES]
+)
+def test_verify_profile_reads_the_listeners_command_line(
+    tmp_path: Path, command: str, expected: bool
+) -> None:
+    dirs = _owner_dirs(tmp_path)
+    line = command.format(**dirs)
+    assert aa.verify_profile(Path(dirs["prof"]), PORT, [line]) is expected
+
+
+def test_verify_profile_needs_every_listener_and_an_existing_profile(tmp_path: Path) -> None:
+    dirs = _owner_dirs(tmp_path)
+    ours = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={dirs['prof']}"
+    other = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={dirs['other']}"
+    relative = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir=rel"
+    unicode = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={dirs['unicode']}"
+    prof = Path(dirs["prof"])
+    assert aa.verify_profile(prof, PORT, None) is None
+    assert aa.verify_profile(prof, PORT, []) is None
+    assert aa.verify_profile(prof, PORT, [ours, ours]) is True
+    assert aa.verify_profile(prof, PORT, [ours, other]) is False
+    assert aa.verify_profile(prof, PORT, [ours, relative]) is False
+    assert aa.verify_profile(tmp_path / "missing", PORT, [ours]) is False
+    assert aa.verify_profile(Path(dirs["unicode"]), PORT, [unicode]) is True
+    upper = Path(dirs["prof"].upper())
+    same_folder = upper.exists() and upper.samefile(prof)  # case-insensitive file systems (APFS)
+    variant = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={upper}"
+    assert aa.verify_profile(prof, PORT, [variant]) is same_folder
+
+
+class _Ran:
+    """A fake ``subprocess.run``: canned results by program, every argv recorded."""
+
+    def __init__(self, lsof: str = "", ps: dict[int, str] | None = None, *, fail: str = "") -> None:
+        self.lsof = lsof
+        self.ps = ps or {}
+        self.fail = fail
+        self.calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> Any:
+        import subprocess
+
+        self.calls.append((argv, kwargs))
+        name = Path(argv[0]).name
+        if self.fail == name:
+            raise subprocess.TimeoutExpired(argv, 5)
+        if name == "lsof":
+            return subprocess.CompletedProcess(argv, 0 if self.lsof else 1, self.lsof, "")
+        pid = int(argv[-1])
+        out = self.ps.get(pid, "")
+        return subprocess.CompletedProcess(argv, 0 if out else 1, out + "\n" if out else "", "")
+
+
+def _tools(monkeypatch: pytest.MonkeyPatch, *, lsof: bool = True, ps: bool = True) -> None:
+    found = {"lsof": "/usr/sbin/lsof" if lsof else None, "ps": "/bin/ps" if ps else None}
+    monkeypatch.setattr(aa, "_system_tool", lambda name, _paths: found[name])
+
+
+def test_listening_commands_asks_lsof_then_ps_without_a_shell(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _tools(monkeypatch)
+    ran = _Ran(
+        "p4242\nf3\nn127.0.0.1:59999\np4343\nf7\nn[::1]:59999\np4444\nf9\nn*:59999\n",
+        {4242: "/x/Chrome --a", 4444: "/x/other --b"},
+    )
+    no_proc = tmp_path / "no-proc"
+    assert REAL_LISTENING_COMMANDS(PORT, run=ran, proc=no_proc) == ["/x/Chrome --a", "/x/other --b"]
+    argvs = [argv for argv, _ in ran.calls]
+    assert argvs == [
+        ["/usr/sbin/lsof", "-nP", "-iTCP:59999", "-sTCP:LISTEN", "-Fpn"],
+        ["/bin/ps", "-ww", "-o", "command=", "-p", "4242"],
+        ["/bin/ps", "-ww", "-o", "command=", "-p", "4444"],
+    ]
+    for _, kwargs in ran.calls:
+        assert "shell" not in kwargs and kwargs["timeout"] and kwargs["check"] is False
+    utf8 = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+    assert [kwargs["env"]["LC_ALL"] for argv, kwargs in ran.calls[1:]] == [utf8, utf8]
+
+
+def test_listening_commands_reads_proc_cmdline_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Round 1 M2: Linux gives the exact argv (any bytes, no locale) in /proc/<pid>/cmdline."""
+    _tools(monkeypatch)
+    argv = ["/x/Chrome", f"--remote-debugging-port={PORT}", "--user-data-dir=/t/求职 profile"]
+    (tmp_path / "4242").mkdir()
+    (tmp_path / "4242" / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+    (tmp_path / "4343").mkdir()
+    (tmp_path / "4343" / "cmdline").write_bytes(b"")  # a kernel thread: ps instead
+    ran = _Ran("p4242\nn127.0.0.1:59999\np4343\nn127.0.0.1:59999\n", {4343: "/x/ps-line"})
+    commands = REAL_LISTENING_COMMANDS(PORT, run=ran, proc=tmp_path)
+    assert commands == [" ".join(argv), "/x/ps-line"]
+    assert [Path(a[0]).name for a, _ in ran.calls] == ["lsof", "ps"]
+
+
+def test_tools_come_from_the_system_before_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Round 1 n1: `uv run` puts .venv/bin first on PATH; a fake lsof there is never used."""
+    fake = tmp_path / "lsof"
+    fake.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setattr(aa.shutil, "which", lambda _name: str(fake))
+    system = tmp_path / "usr-sbin-lsof"
+    system.write_text("#!/bin/sh\n", encoding="utf-8")
+    system.chmod(0o755)
+    assert aa._system_tool("lsof", (str(tmp_path / "missing"), str(system))) == str(system)
+    assert aa._system_tool("lsof", (str(tmp_path / "missing"),)) == str(fake)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("", {}, "", {}),  # nothing lsof can see (another user's process)
+        ("p4242\nf3\nn[::1]:59999\n", {4242: "x"}, "", {}),  # only IPv6 loopback
+        ("p4242\nf3\nn127.0.0.1:59999\n", {}, "", {}),  # the process is gone
+        ("p4242\nf3\nn127.0.0.1:59999\n", {4242: "x"}, "lsof", {}),  # lsof hangs
+        ("p4242\nf3\nn127.0.0.1:59999\n", {4242: "x"}, "ps", {}),  # ps hangs
+        ("p4242\nf3\nn127.0.0.1:59999\n", {4242: "x"}, "", {"lsof": False}),  # no lsof
+        ("p4242\nf3\nn127.0.0.1:59999\n", {4242: "x"}, "", {"ps": False}),  # no ps
+        ("pabc\nf3\nn127.0.0.1:59999\n", {}, "", {}),  # garbage
+    ],
+)
+def test_listening_commands_cannot_tell(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    case: tuple[str, dict[int, str], str, dict[str, bool]],
+) -> None:
+    lsof, ps, fail, tools = case
+    _tools(monkeypatch, **tools)
+    ran = _Ran(lsof, ps, fail=fail)
+    assert REAL_LISTENING_COMMANDS(PORT, run=ran, proc=tmp_path) is None
+
+
+def test_listening_commands_without_tools_never_runs_anything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(aa.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(aa, "_LSOF_PATHS", ())
+    ran = _Ran("p1\nn127.0.0.1:59999\n", {1: "x"})
+    assert REAL_LISTENING_COMMANDS(PORT, run=ran) is None and ran.calls == []
+
+
+def _owned_by(command: str) -> aa.Owners:
+    return lambda port: [command.format(port=port)]
+
+
+UNCONFIRMED = "占用端口 9222 的程序无法确认是求职 Chrome"
+UNCONFIRMED_FIX = (
+    "关闭它（`lsof -nP -iTCP:9222` 查看；看不到时可能是别的用户的程序）"
+    "或在 `.env` 换 CHROME_CDP_PORT；Linux 上先安装 lsof"
+)
+
+
+def test_chrome_status_by_process(settings: Settings) -> None:
+    """Stage 9: the fixed port never gets a DevToolsActivePort; the listener's flags decide."""
+    profile = settings.chrome_profile_dir
+    ours = _owned_by(f"/x/Chrome --remote-debugging-port={{port}} --user-data-dir={profile}")
+    status = aa.chrome_status(settings, probe=fake_probe, owners=ours)
+    assert status.running and status.ours is True and status.problem == ""
+    unknown = aa.chrome_status(settings, probe=fake_probe, owners=lambda _port: None)
+    assert unknown.running and unknown.ours is None and unknown.problem == UNCONFIRMED
+    impostor = _owned_by("/opt/homebrew/bin/node devtools-proxy.js --port={port}")
+    other = aa.chrome_status(settings, probe=fake_probe, owners=impostor)
+    assert other.running and other.ours is False
+    assert (
+        other.problem == "占用这个端口的程序不是用 CHROME_PROFILE_DIR 里的求职用户目录启动的 Chrome"
+    )
+    asked: list[int] = []
+    aa.chrome_status(settings, probe=no_chrome, owners=lambda port: asked.append(port) or None)
+    assert asked == []  # nothing answers: no process is inspected
+
+
+def test_a_websocket_elsewhere_is_refused_before_any_process_check(settings: Settings) -> None:
+    info = {"Browser": "Chrome/1", "webSocketDebuggerUrl": "ws://10.0.0.5:9222/devtools/browser/x"}
+    asked: list[int] = []
+    status = aa.chrome_status(
+        settings, probe=lambda _url: info, owners=lambda port: asked.append(port) or None
+    )
+    assert status.ours is False and "非本机" in status.problem and asked == []
 
 
 def test_an_impostor_on_the_port_is_not_our_chrome(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """``ours: false`` now really fires: preflight fails, launch refuses, start never runs."""
     profile = settings.chrome_profile_dir
-    profile.mkdir(parents=True, exist_ok=True)
-    (profile / "DevToolsActivePort").write_text("9222\n/devtools/browser/ours\n", encoding="utf-8")
+    other = settings.chrome_profile_dir.parent / "someone-elses-profile"
+    other.mkdir()
+    port = settings.chrome_cdp_port
+    monkeypatch.setattr(
+        aa,
+        "listening_commands",
+        lambda _p: [f"/x/Chrome --remote-debugging-port={port} --user-data-dir={other}"],
+    )
     status = aa.chrome_status(settings, probe=fake_probe)
     assert status.running and status.ours is False and status.problem
-    assert "chrome" in _failed(aa.preflight(settings, JOB_ID, probe=fake_probe))
-    with pytest.raises(ConfigError):
-        aa.launch_chrome(settings, probe=fake_probe)
-    (profile / "DevToolsActivePort").write_text("9222\n/devtools/browser/fake\n", encoding="utf-8")
+    plan = aa.preflight(settings, JOB_ID, probe=fake_probe)
+    assert "chrome" in _failed(plan) and not plan.ok
+    with pytest.raises(ConfigError) as info:
+        aa.launch_chrome(settings, probe=fake_probe, popen=lambda *a, **k: pytest.fail("started"))
+    assert info.value.title == "拒绝使用这个浏览器"
+    monkeypatch.setattr(
+        aa,
+        "listening_commands",
+        lambda _p: [f"/x/Chrome --remote-debugging-port={port} --user-data-dir={profile}"],
+    )
     assert aa.chrome_status(settings, probe=fake_probe).ours is True
+    plan = aa.preflight(settings, JOB_ID, probe=fake_probe)
+    assert "chrome" not in _failed(plan)
+    assert all(c.key != "chrome_profile" for c in plan.checks)
+
+
+@pytest.mark.parametrize(
+    "owners",
+    [
+        lambda _port: None,  # lsof sees nothing: another user's or root's process (a proxy)
+        lambda port: [f"/x/Chrome --remote-debugging-port={port} --user-data-dir=rel/prof"],
+    ],
+    ids=["process not visible", "relative user-data-dir"],
+)
+def test_an_unconfirmed_chrome_blocks_preflight_and_start(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, owners: aa.Owners
+) -> None:
+    """Round 1 M1: fail closed. Neither case can be our Chrome, so nothing is filled."""
+    monkeypatch.setattr(aa, "listening_commands", owners)
+    plan = aa.preflight(settings, JOB_ID, probe=fake_probe)
+    assert not plan.ok
+    if aa.chrome_status(settings, probe=fake_probe).ours is None:
+        (check,) = [c for c in plan.checks if c.key == "chrome_profile"]
+        assert check.level == "error" and not check.ok
+        assert check.detail == UNCONFIRMED and check.fix == UNCONFIRMED_FIX + "。"
+    else:
+        assert "chrome" in _failed(plan)  # a relative profile is another browser
+
+    def never(_url: str) -> Any:
+        pytest.fail("connected to an unconfirmed browser")
+
+    with pytest.raises(aa.PreflightError):
+        aa.start_application(settings, JOB_ID, connector=never, use_llm=False, probe=fake_probe)
+
+
+def test_launch_never_reuses_an_unconfirmed_endpoint(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 1 M1(c): an endpoint whose process cannot be seen is refused, nothing started."""
+    monkeypatch.setattr(aa, "listening_commands", lambda _port: None)
+    with pytest.raises(ConfigError) as info:
+        aa.launch_chrome(settings, probe=fake_probe, popen=lambda *a, **k: pytest.fail("started"))
+    err = info.value
+    assert err.what == UNCONFIRMED and err.fix == UNCONFIRMED_FIX + "。"
+    assert "别的用户或 root" in err.why and err.title == "拒绝使用这个浏览器"
+
+
+def test_a_launched_chrome_is_confirmed_by_its_process(settings: Settings) -> None:
+    started: list[list[str]] = []
+    answers = iter([None, BROWSER_INFO])
+
+    def owners(port: int) -> list[str]:
+        return [" ".join(started[-1])] if started else []
+
+    status = aa.launch_chrome(
+        settings,
+        probe=lambda _url: next(answers),
+        popen=lambda command, **_: started.append(command),
+        port_in_use=lambda _port: False,
+        finder=lambda: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        owners=owners,
+        sleep=lambda _s: None,
+    )
+    assert status.started and status.ours is True
+    assert f"--user-data-dir={settings.chrome_profile_dir}" in started[0]
+
+
+def test_something_else_answering_after_launch_is_refused(settings: Settings) -> None:
+    answers = iter([None, BROWSER_INFO])
+    with pytest.raises(ConfigError) as info:
+        aa.launch_chrome(
+            settings,
+            probe=lambda _url: next(answers),
+            popen=lambda command, **_: None,
+            port_in_use=lambda _port: False,
+            finder=lambda: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            owners=_owned_by("/usr/bin/python3 -m http.server {port}"),
+            sleep=lambda _s: None,
+        )
+    assert info.value.what == "端口 9222 上的浏览器不是求职 Chrome"
+
+
+def _review_session(vault: VaultPaths, nonce: str) -> None:
+    aa._save_session(
+        vault,
+        JOB_ID,
+        {
+            "job_id": JOB_ID,
+            "nonce_sha256": aa._nonce_hash(JOB_ID, nonce),
+            "nonce_expires_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+            "nonce_used": False,
+            "guard": _guard_in(ApplyState.REVIEW_REQUIRED),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (no_chrome, None, "没有响应", "用 `landed chrome launch` 打开求职 Chrome"),
+        (fake_probe, lambda _port: None, UNCONFIRMED, UNCONFIRMED_FIX),
+        (
+            fake_probe,
+            lambda _port: ["/usr/bin/python3 -m http.server 9222"],
+            "不是用",
+            "关闭那个浏览器（或那个程序）",
+        ),
+    ],
+    ids=["closed", "process not visible", "another program"],
+)
+def test_submit_rechecks_the_chrome_before_connecting(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, case: tuple[Any, Any, str, str]
+) -> None:
+    """Round 1 n4: between start and submit something else may hold the port: nothing is
+    submitted, nothing connected; the nonce is used as for every refusal after it.
+
+    Round 2: the fix fits the case: a closed Chrome only needs relaunching (no port or lsof
+    advice), another browser must be closed, an unseen process gets the unconfirmed hint."""
+    probe, owners, why, advice = case
+    if owners is not None:
+        monkeypatch.setattr(aa, "listening_commands", owners)
+    vault = settings.paths
+    nonce = "n" * 24
+    _review_session(vault, nonce)
+
+    def never(_url: str) -> Any:
+        pytest.fail("connected to an unconfirmed browser")
+
+    with pytest.raises(SubmitBlockedError) as info:
+        aa.submit_application(settings, JOB_ID, nonce=nonce, connector=never, probe=probe)
+    err = info.value
+    assert err.code == "chrome_not_confirmed" and why in err.why
+    assert advice in err.fix and f"landed apply start {JOB_ID}" in err.fix
+    assert ("lsof" in err.fix) is (advice == UNCONFIRMED_FIX)
+    assert ("CHROME_CDP_PORT" in err.fix) is (owners is not None)
+    assert vault_io.find_job(vault, JOB_ID).job.status is JobStatus.TAILORED
+    assert not (vault.receipts / JOB_ID).exists()
+    with pytest.raises(SubmitBlockedError) as again:
+        aa.submit_application(settings, JOB_ID, nonce=nonce, connector=never, probe=fake_probe)
+    assert again.value.code == "nonce_used"  # unchanged: the nonce is consumed first
 
 
 def test_everyday_profile_variants_are_refused(
@@ -1463,6 +1886,282 @@ def test_launch_script_refuses_everyday_profile_variants(tmp_path: Path) -> None
         )
         assert done.returncode == 1, (variant, done.stdout, done.stderr)
         assert "everyday Chrome profile" in done.stderr or "'..'" in done.stderr, variant
+
+
+_DUMMY_ENDPOINT = """
+import http.server, json, sys
+
+port = int(sys.argv[1].split("=", 1)[1])
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ws = f"ws://127.0.0.1:{port}/devtools/browser/dummy"
+        body = json.dumps({"Browser": "Chrome/1 (dummy)", "webSocketDebuggerUrl": ws}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"""
+
+
+@pytest.mark.skipif(not can_inspect_processes(), reason="lsof / ps not available")
+def test_a_non_ascii_profile_is_ours_without_a_utf8_locale(
+    vault: VaultPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 1 M2: the agent shell has no LANG, and under the C locale macOS ps vis-escapes
+    非 ASCII (`M-fM-1…`). A dummy listener (Python, a free port, never 9222) started with a
+    non-ASCII folder with a space is still recognised, by the CLI and by the script."""
+    import subprocess
+
+    for name in ("LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES"):
+        monkeypatch.delenv(name, raising=False)
+    profile = tmp_path / "求职 profile"
+    profile.mkdir()
+    server = tmp_path / "dummy_endpoint.py"
+    server.write_text(_DUMMY_ENDPOINT, encoding="utf-8")
+    port = free_port()
+    assert port != 9222
+    flags = [f"--remote-debugging-port={port}", f"--user-data-dir={profile}"]
+    proc = subprocess.Popen(
+        [sys.executable, str(server), *flags],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        url = f"http://127.0.0.1:{port}"
+        for _ in range(100):
+            if aa.probe_cdp(url, timeout=0.5) is not None:
+                break
+            time.sleep(0.1)
+        if sys.platform == "darwin":  # the bug: ps under the C locale
+            plain = subprocess.run(
+                ["/bin/ps", "-ww", "-o", "command=", "-p", str(proc.pid)],
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert "求职" not in plain.stdout and "M-" in plain.stdout
+        commands = REAL_LISTENING_COMMANDS(port)
+        assert commands is not None and any("求职 profile" in c for c in commands), commands
+        assert aa.verify_profile(profile, port, commands) is True
+
+        monkeypatch.setenv("CHROME_CDP_PORT", str(port))
+        monkeypatch.setenv("CHROME_PROFILE_DIR", str(profile))
+        reset_settings_cache()
+        monkeypatch.setattr(aa, "listening_commands", REAL_LISTENING_COMMANDS)
+        status = aa.chrome_status(get_settings())
+        assert status.running and status.ours is True, status
+
+        env = {
+            "HOME": str(tmp_path),
+            "PATH": "/usr/bin:/bin",
+            "CHROME_CDP_PORT": str(port),
+            "CHROME_PROFILE_DIR": str(profile),
+        }
+        done = subprocess.run(
+            ["bash", str(LAUNCH_SCRIPT), "--status"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert done.returncode == 0 and "Job-search Chrome is running" in done.stdout, done
+    finally:
+        proc.terminate()
+        proc.wait(10)
+
+
+def _fake_owner_tools(tmp_path: Path, lsof: str | None, ps: dict[int, str]) -> Path:
+    """A fake ``lsof`` printing ``lsof`` (``None``: fails) and a fake ``ps`` printing the line
+    of the PID it is asked about. No real process is inspected."""
+    tools = tmp_path / "fake-tools"
+    tools.mkdir(exist_ok=True)
+    for old in tools.glob("ps.*"):
+        old.unlink()
+    (tools / "lsof.out").write_text(lsof or "", encoding="utf-8")
+    for pid, line in ps.items():
+        (tools / f"ps.{pid}").write_text(line + "\n", encoding="utf-8")
+    bodies = {
+        "lsof": f'cat "{tools}/lsof.out"\n' if lsof is not None else "exit 1\n",
+        "ps": f'for a; do last="$a"; done\ncat "{tools}/ps.$last" 2>/dev/null || exit 1\n',
+    }
+    for name, body in bodies.items():
+        (tools / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        (tools / name).chmod(0o755)
+    return tools
+
+
+def _script_call(
+    tmp_path: Path,
+    profile: str,
+    call: str,
+    *,
+    lsof: str | None = "p4242\nf3\nn127.0.0.1:59999\n",
+    ps: dict[int, str] | None = None,
+    port: int = PORT,
+) -> Any:
+    """Source ``launch_chrome.sh`` and run ``call`` with fake tools and a fake endpoint."""
+    import subprocess
+
+    tools = _fake_owner_tools(tmp_path, lsof, ps or {})
+    snippet = (
+        'source "$SCRIPT"\n'
+        'PORT="$TEST_PORT"; PROFILE_DIR="$TEST_PROFILE"; PROC_DIR="$TEST_PROC"\n'
+        "version_json() { printf '%s' '{\"Browser\": \"Chrome/1\"}'; }\n"
+        'lsof_tool() { printf "%s" "$TEST_TOOLS/lsof"; }\n'
+        'ps_tool() { printf "%s" "$TEST_TOOLS/ps"; }\n' + call + "\n"
+    )
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": "/usr/bin:/bin",
+        "SCRIPT": str(LAUNCH_SCRIPT),
+        "TEST_PORT": str(port),
+        "TEST_PROFILE": profile,
+        "TEST_PROC": str(tmp_path / "no-proc"),
+        "TEST_TOOLS": str(tools),
+    }
+    return subprocess.run(
+        ["bash", "-c", snippet], env=env, capture_output=True, text=True, timeout=30, check=False
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash script")
+@pytest.mark.parametrize(
+    ("command", "expected"), [c[1:] for c in OWNER_CASES], ids=[c[0] for c in OWNER_CASES]
+)
+def test_launch_script_checks_the_listener_like_the_cli(
+    tmp_path: Path, command: str, expected: bool
+) -> None:
+    """Stage 9: ``launch_chrome.sh`` gives the same verdict as :func:`verify_profile`."""
+    dirs = _owner_dirs(tmp_path)
+    done = _script_call(tmp_path, dirs["prof"], "report_running", ps={4242: command.format(**dirs)})
+    out = done.stdout + done.stderr
+    if expected:
+        assert done.returncode == 0 and "Job-search Chrome is running" in out, out
+    else:
+        assert done.returncode == 1 and "is not the job-search Chrome" in out, out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash script")
+def test_launch_script_needs_every_listener_and_the_profile_folder(tmp_path: Path) -> None:
+    """Round 1 n3: two listeners, one foreign → refused; a missing profile folder → refused."""
+    dirs = _owner_dirs(tmp_path)
+    ours = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={dirs['prof']}"
+    other = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={dirs['other']}"
+    two = "p4242\nf3\nn127.0.0.1:59999\np4343\nf4\nn*:59999\n"
+    done = _script_call(tmp_path, dirs["prof"], "ours", lsof=two, ps={4242: ours, 4343: ours})
+    assert done.stdout == "yes", done
+    done = _script_call(tmp_path, dirs["prof"], "ours", lsof=two, ps={4242: ours, 4343: other})
+    assert done.stdout == "no", done
+    done = _script_call(tmp_path, dirs["prof"], "ours", lsof=two, ps={4242: ours})
+    assert done.stdout == "unknown", done  # one listener's command line cannot be read
+    missing = str(tmp_path / "missing")
+    line = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={missing}"
+    done = _script_call(tmp_path, missing, "ours", ps={4242: line})
+    assert done.stdout == "no", done
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash script")
+@pytest.mark.parametrize(
+    "lsof",
+    [None, "", "p4242\nf3\nn[::1]:59999\n", "pabc\nn127.0.0.1:59999\n"],
+    ids=["lsof fails", "nothing visible", "IPv6 only", "garbage"],
+)
+def test_launch_script_refuses_an_endpoint_it_cannot_confirm(
+    tmp_path: Path, lsof: str | None
+) -> None:
+    """Round 1 M1(c): the `unknown` branch no longer reuses the endpoint."""
+    dirs = _owner_dirs(tmp_path)
+    ours = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={dirs['prof']}"
+    done = _script_call(tmp_path, dirs["prof"], "report_running", lsof=lsof, ps={4242: ours})
+    assert done.returncode == 1, done
+    assert "could not be confirmed as the job-search Chrome" in done.stderr
+    assert "another user" in done.stderr and "install lsof" in done.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash script")
+def test_launch_script_never_reads_devtools_active_port(tmp_path: Path) -> None:
+    """A DevToolsActivePort that names this port proves nothing (Chrome writes none for it)."""
+    dirs = _owner_dirs(tmp_path)
+    Path(dirs["prof"], "DevToolsActivePort").write_text(
+        f"{PORT}\n/devtools/browser/x\n", encoding="utf-8"
+    )
+    other = f"/x/Chrome --remote-debugging-port={PORT} --user-data-dir={dirs['other']}"
+    done = _script_call(tmp_path, dirs["prof"], "report_running", ps={4242: other})
+    assert done.returncode == 1 and "is not the job-search Chrome" in done.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash script")
+def test_launch_script_reads_proc_cmdline_first(tmp_path: Path) -> None:
+    dirs = _owner_dirs(tmp_path)
+    proc = tmp_path / "no-proc" / "4242"
+    proc.mkdir(parents=True)
+    argv = ["/x/Chrome", f"--remote-debugging-port={PORT}", f"--user-data-dir={dirs['unicode']}"]
+    (proc / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+    done = _script_call(tmp_path, dirs["unicode"], "ours")  # the fake ps knows no PID
+    assert done.stdout == "yes", done
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash script")
+def test_launch_script_counts_an_unseen_listener_as_port_in_use(tmp_path: Path) -> None:
+    """Round 1 n2: lsof cannot see another user's listener; a connect still finds it."""
+    import socket as socket_module
+
+    with socket_module.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        seen = _script_call(tmp_path, str(tmp_path), "port_in_use", lsof=None, port=port)
+        assert seen.returncode == 0, seen
+    free = free_port()
+    done = _script_call(tmp_path, str(tmp_path), "port_in_use", lsof=None, port=free)
+    assert done.returncode == 1, done
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash script")
+@pytest.mark.parametrize("shell", ["/bin/bash", "bash"])
+def test_launch_script_runs_when_piped_to_bash(tmp_path: Path, shell: str) -> None:
+    """Round 2: ``bash -s < launch_chrome.sh`` has an empty BASH_SOURCE; under the script's
+    ``set -u`` the guard must still run ``main`` (offline: --help, then an everyday profile)."""
+    import shutil
+    import subprocess
+
+    exe = shutil.which(shell)  # "bash": the one on PATH (may be newer than /bin/bash 3.2)
+    if exe is None:
+        pytest.skip(f"{shell} is missing")
+    everyday = tmp_path / ".config" / "chromium"
+    everyday.mkdir(parents=True)
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "CHROME_CDP_PORT": "59999"}
+
+    def piped(*args: str) -> Any:
+        with LAUNCH_SCRIPT.open("rb") as script:
+            return subprocess.run(
+                [exe, "-s", "--", *args],
+                stdin=script,
+                env=env,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+
+    shown = piped("--help")
+    assert shown.returncode == 0, shown
+    assert b"Launch the isolated job-search Chrome" in shown.stdout
+    assert b"unbound variable" not in shown.stderr
+    refused = piped("--profile", str(everyday))
+    assert refused.returncode == 1, refused
+    assert b"refusing to use your everyday Chrome profile" in refused.stderr
 
 
 def test_page_key_and_display_url() -> None:

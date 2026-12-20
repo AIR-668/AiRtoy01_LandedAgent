@@ -425,9 +425,10 @@ Landed Agent 环境自检                                   2026-12-19 08:02
   ✓ vault  ~/…/01LandedAgent/vault（6 个目录齐全）
   ! WeasyPrint 系统依赖  未找到 pango，简历 PDF 无法生成
       修复：brew install pango
-  ✗ Gmail 授权  未找到 credentials.json
-      修复：按 USER_GUIDE「配置凭证」创建后运行 `landed setup gmail`
-结果：8 项通过 · 1 项警告 · 1 项失败
+  i Gmail  未设置（可选）：还没有 credentials.json 和授权
+      启用：uv run landed setup gmail
+            需要同步 Gmail 时再设置（只读授权）
+结果：8 项正常 · 1 项可选未启用 · 1 项警告 · 0 项需要修复
 ```
 
 `/apply` 提交前的确认界面（SubmitGuard 处于 `REVIEW_REQUIRED` 状态）：

@@ -1,11 +1,14 @@
 """SQLite state database (dedup, status history, LLM usage) with forward-only migrations.
 
 ``MIGRATIONS[i]`` is the SQL script that upgrades the schema from version ``i`` to ``i + 1``.
-Later stages *append* scripts; never edit or reorder an existing one.
+Later stages *append* scripts; never edit or reorder an existing one. :func:`open_readonly` is
+the one way to *look* at the database (``doctor``, the briefing): it never creates or changes a
+file.
 """
 
 from __future__ import annotations
 
+import errno
 import logging
 import sqlite3
 import time
@@ -14,7 +17,14 @@ from pathlib import Path
 
 from landed_agent.errors import LandedError
 
-__all__ = ["MIGRATIONS", "connect", "migrate", "schema_version", "split_statements"]
+__all__ = [
+    "MIGRATIONS",
+    "connect",
+    "migrate",
+    "open_readonly",
+    "schema_version",
+    "split_statements",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +152,36 @@ def connect(path: Path) -> sqlite3.Connection:
             title="无法打开本地数据库",
         ) from exc
     return conn
+
+
+def open_readonly(path: Path) -> sqlite3.Connection:
+    """Open an existing SQLite database without creating, migrating or writing anything.
+
+    For commands that only look (``doctor``, the briefing's cost line). The database is opened
+    through a ``file:`` URI (``Path.as_uri``: spaces, ``#`` and ``?`` are percent-encoded):
+    ``?immutable=1`` when no ``-wal`` file exists (nobody has it open; SQLite then creates no
+    ``-wal`` / ``-shm`` either), otherwise ``?mode=ro``, which reads through the write-ahead
+    log. A missing path or one that is not a regular file is refused before SQLite sees it
+    (``mode=ro`` never creates a file; a directory would only fail later with "disk I/O
+    error"). A 0-byte file opens; queries on it report ``no such table``. The caller owns the
+    connection and must close it.
+
+    Raises:
+        FileNotFoundError: ``path`` does not exist.
+        IsADirectoryError: ``path`` is a directory.
+        OSError: ``path`` is another kind of non-regular file (FIFO, socket, device).
+        sqlite3.Error: SQLite cannot open it.
+    """
+    path = Path(path).expanduser()
+    if not path.exists():
+        raise FileNotFoundError(errno.ENOENT, "database file not found", str(path))
+    if path.is_dir():
+        raise IsADirectoryError(errno.EISDIR, "database path is a directory", str(path))
+    if not path.is_file():
+        raise OSError(errno.EINVAL, "database path is not a regular file", str(path))
+    wal = path.with_name(path.name + "-wal")
+    uri = path.resolve().as_uri() + ("?mode=ro" if wal.exists() else "?immutable=1")
+    return sqlite3.connect(uri, uri=True)
 
 
 def schema_version(conn: sqlite3.Connection) -> int:

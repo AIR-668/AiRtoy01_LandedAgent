@@ -771,8 +771,8 @@ def _all_failed(result: ScrapeResult) -> ExternalServiceError:
         why="；".join(parts) + "（失败的搜索都已自动重试过）。",
         fix="· 稍后再试（招聘网站可能限流或要求验证）；\n"
         "· 减少 `search.sites` 或 `results_per_search`，必要时配置 `search.proxies`；\n"
-        "· 只想试一遍流程：`landed scout run --dry-run --fixture "
-        "tests/fixtures/scout/jobspy_rows.json`。",
+        "· 检查 `Job_Preferences.md` 的关键词和城市，再用 "
+        "`landed scout run --dry-run --limit 5` 小范围试一次。",
         title="抓取失败",
         details={"errors": _site_errors(result)},
     )

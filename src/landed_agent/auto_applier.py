@@ -4,8 +4,10 @@ Safety model (iron rule 4, ROADMAP Stage 7):
 
 * Chrome is the isolated job-search profile, reached over CDP on **127.0.0.1 only**
   (:func:`check_loopback` refuses any other host, also for the WebSocket URL the endpoint
-  announces); ``DevToolsActivePort`` in ``CHROME_PROFILE_DIR`` shows whether the browser on
-  the port really is the job-search Chrome (:func:`verify_profile`).
+  announces). Whether the browser on the port really is the job-search Chrome is asked of
+  the operating system: the process listening on 127.0.0.1:<port> must have been started with
+  ``--user-data-dir=<CHROME_PROFILE_DIR>`` and that ``--remote-debugging-port``
+  (:func:`listening_commands`, :func:`verify_profile`).
 * :func:`start_application` installs both submit guards, fills the form, stops in
   ``REVIEW_REQUIRED`` and writes a review packet (no full phone / e-mail) + masked screenshot
   under ``vault/.landed/apply/<job_id>/`` (0700 folder, 0600 files). It remembers the tab
@@ -45,6 +47,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -147,6 +150,7 @@ __all__ = [
     "find_chrome",
     "fit_text",
     "launch_chrome",
+    "listening_commands",
     "load_packet",
     "page_key",
     "pending_unconfirmed",
@@ -158,6 +162,7 @@ __all__ = [
     "start_application",
     "submit_application",
     "submitted_result",
+    "unconfirmed_chrome_hint",
     "unconfirmed_error",
     "unknown_engine_error",
     "vault_display",
@@ -244,6 +249,8 @@ _STOPWORDS = frozenset(
 
 Connector = Callable[[str], AbstractAsyncContextManager[Any]]
 Probe = Callable[[str], Mapping[str, Any] | None]
+#: Command lines of the processes listening on 127.0.0.1:<port> (``None``: cannot tell).
+Owners = Callable[[int], list[str] | None]
 
 
 class ApplyStore(Protocol):
@@ -371,9 +378,12 @@ def chrome_command(chrome: str, port: int, profile_dir: Path) -> list[str]:
 class ChromeStatus(BaseModel):
     """Whether the job-search Chrome's debugging endpoint answers, and whether it is ours.
 
-    ``ours`` is True when the browser on the port is the one using ``CHROME_PROFILE_DIR``
-    (its ``DevToolsActivePort`` file names this port and this browser), False when something
-    else answers there, None when it cannot be verified.
+    ``ours`` is True when the process listening on the port was started with
+    ``--user-data-dir=<CHROME_PROFILE_DIR>`` and ``--remote-debugging-port=<port>``, False when
+    something else holds the port (or announces a WebSocket URL elsewhere), None when it cannot
+    be verified (no ``lsof`` / ``ps``, or a process ``lsof`` cannot see: another user's or
+    root's). Only True is used: preflight, ``chrome launch`` and ``apply submit`` refuse the
+    other two (fail closed).
     """
 
     running: bool
@@ -402,27 +412,176 @@ def _ws_problem(info: Mapping[str, Any], port: int) -> str:
     return ""
 
 
-def verify_profile(profile_dir: Path, info: Mapping[str, Any], port: int) -> bool | None:
-    """Whether the browser behind ``info`` uses ``profile_dir`` (None: cannot tell).
+_LSOF_PATHS = ("/usr/sbin/lsof", "/usr/bin/lsof", "/sbin/lsof", "/bin/lsof")
+_PS_PATHS = ("/bin/ps", "/usr/bin/ps")
+_INSPECT_TIMEOUT_S = 5.0
+#: Hosts of an ``lsof -Fn`` listening address that accept connections to 127.0.0.1.
+_IPV4_LOOPBACK_LISTEN = frozenset({"127.0.0.1", "*"})
 
-    Chrome writes ``<user-data-dir>/DevToolsActivePort`` (port, then the browser's
-    ``/devtools/browser/<id>`` path) when remote debugging starts; both must match.
-    """
-    marker = profile_dir.expanduser() / "DevToolsActivePort"
+
+def _system_tool(name: str, paths: Sequence[str]) -> str | None:
+    """The system ``lsof`` / ``ps``: well-known paths first (``uv run`` puts ``.venv/bin``
+    first on ``PATH``; cron's PATH lacks /usr/sbin), then ``PATH``."""
+    found = next((path for path in paths if os.access(path, os.X_OK)), None)
+    return found or shutil.which(name)
+
+
+def _utf8_env() -> dict[str, str]:
+    """The environment with a UTF-8 locale: under the C locale macOS ``ps`` vis-escapes
+    non-ASCII (``求职`` → ``M-fM-1M-^B…``), and the profile folder would not match."""
+    return {**os.environ, "LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"}
+
+
+def _command_line(
+    pid: int, ps: str, run: Callable[..., Any], options: Mapping[str, Any], proc: Path
+) -> str | None:
+    """The argv of ``pid`` joined by spaces: ``/proc/<pid>/cmdline`` on Linux (exact, any
+    bytes), else ``ps -ww -o command= -p <pid>`` with a UTF-8 locale."""
     try:
-        lines = marker.read_text(encoding="utf-8").split()
+        raw = (proc / str(pid) / "cmdline").read_bytes()
     except OSError:
-        return None
-    if len(lines) < 2:
-        return None
-    ws_path = urlsplit(str(info.get("webSocketDebuggerUrl") or "")).path
-    if not ws_path:
-        return None
-    return lines[0] == str(port) and lines[1] == ws_path
+        raw = b""
+    if raw.strip(b"\0"):
+        return raw.rstrip(b"\0").replace(b"\0", b" ").decode("utf-8", "replace")
+    shown = run([ps, "-ww", "-o", "command=", "-p", str(pid)], env=_utf8_env(), **options)
+    command = (shown.stdout or "").strip()
+    return command if shown.returncode == 0 and command else None
 
 
-def chrome_status(settings: Settings, *, probe: Probe | None = None) -> ChromeStatus:
-    """Probe ``127.0.0.1:<port>/json/version`` and check it is our Chrome (nothing started)."""
+def _listener_pids(lsof_fields: str) -> list[int]:
+    """PIDs in ``lsof -Fpn`` output whose listening address accepts 127.0.0.1 (``127.0.0.1`` or
+    ``*``; ``[::1]`` is another socket the CDP URL never reaches)."""
+    pids: list[int] = []
+    pid: int | None = None
+    for line in lsof_fields.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:]) if line[1:].isascii() and line[1:].isdigit() else None
+        elif line.startswith("n") and pid is not None:
+            host = line[1:].rpartition(":")[0]
+            if host in _IPV4_LOOPBACK_LISTEN and pid not in pids:
+                pids.append(pid)
+    return pids
+
+
+def listening_commands(
+    port: int, *, run: Callable[..., Any] = subprocess.run, proc: Path = Path("/proc")
+) -> list[str] | None:
+    """Command lines of the processes listening on TCP ``port`` for 127.0.0.1 (read-only).
+
+    ``lsof -nP -iTCP:<port> -sTCP:LISTEN -Fpn`` finds the PIDs; each command line (argv
+    joined by spaces) comes from ``/proc/<pid>/cmdline`` on Linux, else from
+    ``ps -ww -o command= -p <pid>`` run with a UTF-8 locale. No shell; the port is passed as an
+    int. ``None`` when it cannot be told: no ``lsof`` / ``ps``, a failure or timeout, or no
+    listener ``lsof`` can see (another user's or root's process is invisible to it).
+    """
+    number = int(port)
+    lsof, ps = _system_tool("lsof", _LSOF_PATHS), _system_tool("ps", _PS_PATHS)
+    if lsof is None or ps is None or not 1 <= number <= 65535:
+        return None
+    options: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": _INSPECT_TIMEOUT_S,
+        "check": False,
+    }
+    try:
+        found = run([lsof, "-nP", f"-iTCP:{number}", "-sTCP:LISTEN", "-Fpn"], **options)
+        pids = _listener_pids(found.stdout or "")
+        commands: list[str] = []
+        for pid in pids:
+            command = _command_line(pid, ps, run, options, proc)
+            if command is None:
+                return None  # gone or hidden: cannot tell
+            commands.append(command)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Cannot inspect the process on port %s: %s", number, type(exc).__name__)
+        return None
+    return commands or None
+
+
+def _flag_tail(command: str, flag: str) -> str | None:
+    """Text after the last ``--flag=`` (or ``-flag=``, which Chrome accepts too) that starts the
+    command line or follows a space; Chrome uses the last value of a repeated switch."""
+    matches = list(re.finditer(rf"(?:^| )--?{re.escape(flag)}=", command))
+    return command[matches[-1].end() :] if matches else None
+
+
+_MAX_PATH = 4096  # PATH_MAX on Linux (1024 on macOS): no longer value can be a folder
+
+
+def _is_dir(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except (OSError, ValueError):  # ENAMETOOLONG, EACCES, …: not a folder we can use
+        return False
+
+
+def _existing_dir(value: str) -> Path | None:
+    """The longest prefix of ``value`` cut at a space (or the whole) that is an existing
+    absolute directory: ``ps`` joins argv with spaces, so a path with spaces is ambiguous."""
+    value = value[: _MAX_PATH + 1]
+    cuts = sorted({m.start() for m in re.finditer(" ", value)} | {len(value)}, reverse=True)
+    for end in cuts:
+        candidate = Path(value[:end])
+        if end <= _MAX_PATH and candidate.is_absolute() and _is_dir(candidate):
+            return candidate
+    return None
+
+
+def _launched_as_ours(command: str, profile_dir: Path, port: int) -> bool:
+    command = command.split(" -- ", 1)[0]  # Chrome reads no switch after the terminator
+    port_tail = _flag_tail(command, "remote-debugging-port")
+    if port_tail is None or port_tail.split(" ", 1)[0] != str(port):
+        return False  # not a browser with this debugging port: something else holds it
+    data_tail = _flag_tail(command, "user-data-dir")
+    if not data_tail:
+        return False  # Chrome's default profile, never the job-search one
+    if not Path(data_tail).is_absolute():
+        return False  # we always launch with an absolute path: never the job-search Chrome
+    data_dir = _existing_dir(data_tail)
+    if data_dir is None:
+        return False
+    try:
+        return data_dir.samefile(profile_dir.expanduser())  # symlinks, case variants (APFS)
+    except OSError:
+        return False  # the job-search profile does not exist: not the browser using it
+
+
+def verify_profile(profile_dir: Path, port: int, commands: Sequence[str] | None) -> bool | None:
+    """Whether every process listening on 127.0.0.1:``port`` is the job-search Chrome.
+
+    ``commands`` come from :func:`listening_commands` (``None``: cannot tell). Each must carry
+    ``--remote-debugging-port=<port>`` and an absolute ``--user-data-dir`` that is
+    ``profile_dir`` (``samefile``: symlinks and case variants are the same folder). Chrome writes
+    ``<user-data-dir>/DevToolsActivePort`` only for ``--remote-debugging-port=0`` — which also
+    marks the browser as automation-controlled (``navigator.webdriver``) on every job site — so
+    on the fixed ``CHROME_CDP_PORT`` the process is the witness (docs/research/LIBRARY_APIS.md
+    §19).
+    """
+    if not commands:
+        return None
+    return all(_launched_as_ours(command, profile_dir, port) for command in commands)
+
+
+def unconfirmed_chrome_hint(port: int) -> tuple[str, str]:
+    """``(what, fix)`` for an endpoint whose process cannot be confirmed (``ours`` None)."""
+    return (
+        f"占用端口 {port} 的程序无法确认是求职 Chrome",
+        f"关闭它（`lsof -nP -iTCP:{port}` 查看；看不到时可能是别的用户的程序）"
+        "或在 `.env` 换 CHROME_CDP_PORT；Linux 上先安装 lsof",
+    )
+
+
+def chrome_status(
+    settings: Settings, *, probe: Probe | None = None, owners: Owners | None = None
+) -> ChromeStatus:
+    """Probe ``127.0.0.1:<port>/json/version`` and check it is our Chrome (nothing started).
+
+    ``owners`` (default :func:`listening_commands`) names the processes holding the port.
+    """
     url = cdp_url(settings)
     port = settings.chrome_cdp_port
     info = (probe or probe_cdp)(url)
@@ -430,9 +589,15 @@ def chrome_status(settings: Settings, *, probe: Probe | None = None) -> ChromeSt
     problem = ""
     if info is not None:
         problem = _ws_problem(info, port)
-        ours = False if problem else verify_profile(settings.chrome_profile_dir, info, port)
+        if not problem:
+            commands = (owners or listening_commands)(port)
+            ours = verify_profile(settings.chrome_profile_dir, port, commands)
+        else:
+            ours = False
         if ours is False and not problem:
-            problem = "这个端口上的浏览器没有使用 CHROME_PROFILE_DIR 里的求职用户目录"
+            problem = "占用这个端口的程序不是用 CHROME_PROFILE_DIR 里的求职用户目录启动的 Chrome"
+        elif ours is None:
+            problem = unconfirmed_chrome_hint(port)[0]
     return ChromeStatus(
         running=info is not None,
         port=port,
@@ -463,6 +628,35 @@ def _check_profile_dir(profile_dir: Path) -> None:
             )
 
 
+_NOT_OURS_FIX = (
+    "关闭那个浏览器（或那个程序），再运行 `landed chrome launch`；"
+    "也可以在 `.env` 中把 CHROME_CDP_PORT 换成别的端口"
+)
+
+
+def _refuse_unconfirmed(status: ChromeStatus) -> None:
+    """``ConfigError`` unless the endpoint is the confirmed job-search Chrome (fail closed)."""
+    if status.ours is True:
+        return
+    if status.ours is False:
+        raise ConfigError(
+            f"端口 {status.port} 上的浏览器不是求职 Chrome",
+            why=status.problem or "它没有使用求职用户目录。",
+            fix=_NOT_OURS_FIX + "。",
+            details={"port": status.port},
+            title="拒绝使用这个浏览器",
+        )
+    what, fix = unconfirmed_chrome_hint(status.port)
+    raise ConfigError(
+        what,
+        why="看不到占用这个端口的进程（可能是别的用户或 root 的程序，或系统没有 lsof），"
+        "只有确认是用求职用户目录启动的 Chrome 才会被使用。",
+        fix=fix + "。",
+        details={"port": status.port},
+        title="拒绝使用这个浏览器",
+    )
+
+
 def launch_chrome(
     settings: Settings,
     *,
@@ -470,28 +664,23 @@ def launch_chrome(
     popen: Callable[..., Any] | None = None,
     port_in_use: Callable[[int], bool] | None = None,
     finder: Callable[[], str | None] | None = None,
+    owners: Owners | None = None,
     wait_s: float = 15.0,
     sleep: Callable[[float], None] = time.sleep,
 ) -> ChromeStatus:
     """Start the isolated job-search Chrome (same behaviour as ``scripts/launch_chrome.sh``).
 
-    Already running → returned as is. A port held by another program, a missing Chrome or the
-    everyday Chrome profile are refused with a fix.
+    Already running → returned as is, but only when it is confirmed to be the job-search
+    Chrome: ``ours`` False (another browser) or None (its process cannot be seen) is refused.
+    A port held by another program, a missing Chrome or the everyday Chrome profile are
+    refused with a fix.
     """
     if is_headless():
         raise headless_error(command="landed chrome launch")
     probe = probe or probe_cdp
-    status = chrome_status(settings, probe=probe)
-    if status.running and status.ours is False:
-        raise ConfigError(
-            f"端口 {status.port} 上的浏览器不是求职 Chrome",
-            why=status.problem or "无法确认它使用的是求职用户目录。",
-            fix="关闭那个浏览器（或那个程序），再运行 `landed chrome launch`；"
-            "也可以在 `.env` 中把 CHROME_CDP_PORT 换成别的端口。",
-            details={"port": status.port},
-            title="拒绝使用这个浏览器",
-        )
+    status = chrome_status(settings, probe=probe, owners=owners)
     if status.running:
+        _refuse_unconfirmed(status)  # only the confirmed job-search Chrome is reused
         return status
     port = settings.chrome_cdp_port
     if (port_in_use or _port_in_use)(port):
@@ -525,8 +714,10 @@ def launch_chrome(
     )
     deadline = time.monotonic() + wait_s
     while True:
-        status = chrome_status(settings, probe=probe)
+        status = chrome_status(settings, probe=probe, owners=owners)
         if status.running:
+            if status.ours is False:
+                _refuse_unconfirmed(status)  # something else answered on the port
             return status.model_copy(update={"started": True, "command": command})
         if time.monotonic() >= deadline:
             break
@@ -1474,15 +1665,15 @@ def preflight(
     chrome = chrome_status(settings, probe=probe)
     endpoint = chrome.cdp_url
     checks.append(_chrome_check(chrome))
-    if chrome.running and chrome.ours is None:
+    if chrome.running and chrome.ours is None:  # fail closed: never fill an unconfirmed browser
+        what, fix = unconfirmed_chrome_hint(chrome.port)
         checks.append(
             PreflightCheck(
                 key="chrome_profile",
                 label="Chrome 用户目录",
                 ok=False,
-                level="warning",
-                detail="无法确认这个 Chrome 用的是求职用户目录（CHROME_PROFILE_DIR）",
-                fix="用 `landed chrome launch` 启动求职 Chrome，不要用别的方式打开调试端口。",
+                detail=what,
+                fix=fix + "。",
             )
         )
     engine_check = _engine_check(engine_name)
@@ -2760,6 +2951,33 @@ def _held_signals() -> list[int]:
     return [n for n in _DEFERRED_SIGNALS if n in waiting]
 
 
+def _require_confirmed_chrome(settings: Settings, job_id: str, probe: Probe | None) -> None:
+    """``chrome_not_confirmed`` unless the port is still held by the job-search Chrome."""
+    chrome = chrome_status(settings, probe=probe)
+    if chrome.ours is True:
+        return
+    again = f"重新运行 `landed apply start {job_id}`（这个确认码已经用过）。"
+    if not chrome.running:
+        why = f"{chrome.cdp_url} 没有响应：求职 Chrome 可能已经关闭。"
+        fix = f"用 `landed chrome launch` 打开求职 Chrome，然后{again}"
+    elif chrome.ours is False:
+        why = chrome.problem + "。"
+        fix = f"{_NOT_OURS_FIX}；然后{again}"
+    else:
+        why = chrome.problem + "。"
+        fix = (
+            f"{unconfirmed_chrome_hint(chrome.port)[1]}；然后用 `landed chrome launch` 打开"
+            f"求职 Chrome，{again}"
+        )
+    raise SubmitBlockedError(
+        "没有确认是求职 Chrome，没有提交",
+        why=why,
+        fix=fix,
+        code="chrome_not_confirmed",
+        details={"port": chrome.port, "running": chrome.running, "ours": chrome.ours},
+    )
+
+
 def submit_application(  # noqa: PLR0912, PLR0915
     settings: Settings,
     ref: str,
@@ -2771,6 +2989,7 @@ def submit_application(  # noqa: PLR0912, PLR0915
     now: datetime | None = None,
     confirm_timeout_s: float = CONFIRM_TIMEOUT_S,
     poll_s: float = 0.5,
+    probe: Probe | None = None,
 ) -> ApplyResult:
     """Submit the reviewed form (the one-time ``nonce`` proves a fresh review exists).
 
@@ -2790,10 +3009,15 @@ def submit_application(  # noqa: PLR0912, PLR0915
     :func:`effective_mode`) and a real profile; it works only when the page has no open
     reason at all and never had a CAPTCHA (:meth:`SubmitGuard.can_submit`).
 
+    Before connecting, the browser on the port must still be the confirmed job-search Chrome
+    (:func:`chrome_status` ``ours`` True); otherwise ``chrome_not_confirmed`` and nothing is
+    submitted (the nonce is already used, as for any refusal after it).
+
     Raises:
         HeadlessApplyError: ``LANDED_HEADLESS`` is set.
-        SubmitBlockedError: no packet, wrong / used / expired nonce, already applied, open hard
-            reasons, tab closed or changed, no clickable submit button (nothing was clicked).
+        SubmitBlockedError: no packet, wrong / used / expired nonce, already applied, the
+            job-search Chrome not confirmed, open hard reasons, tab closed or changed, no
+            clickable submit button (nothing was clicked).
     """
     if is_headless():
         raise headless_error(ref)
@@ -2837,6 +3061,7 @@ def submit_application(  # noqa: PLR0912, PLR0915
             fix=f"重新运行 `landed apply start {job_id}`。",
             details={"state": guard.state.value},
         )
+    _require_confirmed_chrome(settings, job_id, probe)
     own_store = store is None
     active: ApplyStore = store or DedupStore(settings.db_path)
     try:
