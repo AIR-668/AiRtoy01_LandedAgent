@@ -421,6 +421,17 @@ def test_packet_created_defaults_to_today(prefs: JobPreferences) -> None:
     assert date.fromisoformat(packet["created"]) and packet["jobs"] == []
 
 
+def test_packet_created_is_today_in_landed_timezone(
+    prefs: JobPreferences, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default ``created`` follows ``LANDED_TIMEZONE`` (``config.today``), not the machine."""
+    from landed_agent import config
+
+    monkeypatch.setattr(config, "today", lambda settings=None: date(2031, 1, 2))
+    packet = build_claude_packet([], prefs=prefs, profile_text="")
+    assert packet["created"] == "2031-01-02"
+
+
 def test_visa_one_is_a_hard_stop_for_sponsorship_seekers(prefs: JobPreferences) -> None:
     """Regression (M2): the model's visa 1 ("cannot sponsor") forces Skip even if no regex hit."""
     item = make_scored(job("Some vague text."), scores(5, 1, 5, visa_reason="JD 只招绿卡"), prefs)

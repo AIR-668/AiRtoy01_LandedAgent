@@ -50,6 +50,7 @@ from landed_agent.errors import (
     VaultError,
 )
 from landed_agent.schemas import (
+    NOTE_CSSCLASSES,
     CompanyNote,
     JobNote,
     JobRecord,
@@ -62,7 +63,7 @@ from landed_agent.schemas import (
     single_line,
     wikilink_target,
 )
-from landed_agent.state_machine import can_transition, check_transition
+from landed_agent.state_machine import MANUAL_OVERRIDE, can_transition, check_transition
 
 __all__ = [
     "COMPANY_JOBS_QUERY",
@@ -78,6 +79,7 @@ __all__ = [
     "ValidationReport",
     "append_timeline",
     "atomic_write_text",
+    "code_span",
     "create_job_note",
     "create_new_text",
     "dump_frontmatter",
@@ -87,6 +89,7 @@ __all__ = [
     "filter_jobs",
     "find_job",
     "get_section",
+    "has_control_characters",
     "iter_job_files",
     "job_filename",
     "job_heading",
@@ -106,6 +109,7 @@ __all__ = [
     "set_section",
     "set_section_block",
     "set_status",
+    "shell_quote",
     "slugify",
     "timeline_entries",
     "update_job",
@@ -327,9 +331,65 @@ def _split_frontmatter(text: str) -> tuple[str | None, str]:
     return match.group("yaml"), text[match.end() :]
 
 
+def _bad_value_key(raw: str) -> tuple[str, str, int] | None:
+    """``(key, value as written, file line)`` of the top-level key whose value YAML cannot build.
+
+    PyYAML raises a plain ``ValueError`` (no line mark) for a date that does not exist, such
+    as ``2026-02-30``. Each top-level block is loaded on its own to find the culprit; the base
+    loader (every scalar a string) then gives its key and the text as written.
+    """
+    grouped = _chunk_lines(raw)
+    if grouped is None:
+        return None
+    line = 2  # the first YAML line is line 2 of the file (after the opening `---`)
+    for leading, text in grouped[0]:
+        line += leading.count("\n")
+        try:
+            yaml.safe_load(text)
+        except (ValueError, TypeError):
+            try:
+                shown = yaml.load(text, Loader=yaml.BaseLoader)  # noqa: S506 - only str/list/dict
+            except yaml.YAMLError:
+                return None
+            if isinstance(shown, dict) and len(shown) == 1:
+                ((key, value),) = shown.items()
+                return str(key), _short(value), line
+            return None
+        except yaml.YAMLError:
+            return None
+        line += text.count("\n")
+    return None
+
+
+def _bad_value_error(raw: str, path: Path, exc: Exception) -> SchemaValidationError:
+    """The error for a frontmatter value YAML parses but cannot build (an impossible date)."""
+    found = _bad_value_key(raw)
+    field, value, line = found if found is not None else ("frontmatter", "", 0)
+    where = f"第 {line} 行 `{field}: {value}`" if found is not None else "frontmatter 中有一个值"
+    example = f"`{field}: 2026-12-19`" if found is not None else "`next_deadline: 2026-12-19`"
+    message = f"`{field}` 应为 YYYY-MM-DD 日期，而且这一天要真实存在（{exc}）"
+    fix = f"改成真实存在的日期（例如 {example}），没有就写 `null`"
+    return SchemaValidationError(
+        f"`{path.name}` 的 `{field}` 不是有效日期。",
+        why=f"{where}：应为 YYYY-MM-DD，而且这一天要真实存在（{exc}）。",
+        fix=fix + "，然后运行 `landed vault validate`。",
+        details={
+            "file": str(path),
+            "field": field,
+            "errors": [
+                ValidationIssue(path=path, field=field, message=message, fix=fix).model_dump(
+                    mode="json"
+                )
+            ],
+        },
+    )
+
+
 def _load_yaml(raw: str, path: Path) -> dict[str, Any]:
     try:
         data = yaml.safe_load(raw) if raw.strip() else {}
+    except (ValueError, TypeError) as exc:  # e.g. `next_deadline: 2026-02-30` (no such day)
+        raise _bad_value_error(raw, path, exc) from None
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f"第 {mark.line + 2} 行附近" if mark is not None else "frontmatter 中"
@@ -894,7 +954,7 @@ def _field_hint(field: str, kind: str) -> tuple[str, str]:  # noqa: PLR0911 - on
         )
     if field in {"company", "name"}:
         return "公司名不能为空", '写成 wikilink，例如 `company: "[[Tailspin Payments]]"`'
-    if field in {"tags", "domains"}:
+    if field in {"tags", "domains", "cssclasses"}:
         return "应为字符串列表", f"写成 `{field}: [a, b]`"
     return "格式不正确", f"参照 {_TEMPLATE_HINT} 或 `docs/dev/INTERFACES.md` §2 修改这个字段"
 
@@ -1061,12 +1121,29 @@ def list_jobs(
     return filter_jobs(records, status=status, tier=tier, company=company)
 
 
+def _raw_job_id(path: Path) -> Any:
+    """``job_id`` of a note whose frontmatter parses but whose values do not all build (an
+    impossible date): read with the base loader, every value a string. ``None`` otherwise."""
+    try:
+        raw, _ = _split_frontmatter(path.read_bytes().decode("utf-8").removeprefix("\ufeff"))
+        data = yaml.load(raw or "", Loader=yaml.BaseLoader)  # noqa: S506 - only str/list/dict
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    return data.get("job_id") if isinstance(data, dict) else None
+
+
 def _peek_job_id(path: Path) -> str | None:
+    """The note's ``job_id``; a note with an impossible date still counts, so ``find_job`` names
+    it (and its problem) instead of saying no such job exists."""
     try:
         value = read_note(path).metadata.get("job_id")
-    except (SchemaValidationError, VaultError):
+    except SchemaValidationError:
+        value = _raw_job_id(path)
+    except VaultError:
         return None
-    return str(value).strip() if value not in (None, "") else None
+    if not isinstance(value, str | int) or isinstance(value, bool):
+        return None
+    return str(value).strip() or None
 
 
 def _job_id_index(vault: VaultPaths) -> dict[str, list[Path]]:
@@ -1359,6 +1436,28 @@ def _cut(text: str, limit: int) -> str:
     return head.rstrip(_TRAILING_PUNCT) + "…"
 
 
+def shell_quote(value: str | Path) -> str:
+    """``value`` single-quoted for a POSIX shell (also when it has spaces or quotes)."""
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def has_control_characters(text: str) -> bool:
+    """A control or format character (Unicode ``Cc`` / ``Cf``): a newline or tab would break a
+    one-line command, a bidi control (U+202E) would reorder it. ``ui.escape_controls`` writes
+    these out in the terminal (C0, DEL, C1 and the bidi controls are all ``Cc`` / ``Cf``)."""
+    return any(unicodedata.category(char) in {"Cc", "Cf"} for char in text)
+
+
+def code_span(command: str) -> str:
+    """``command`` as an inline code span for a message, on a line of its own.
+
+    The message renderer keeps a backtick span on one line; a command that itself holds a
+    backtick (a file name, a note) is shown without the span instead, since its backtick would
+    end the span early.
+    """
+    return command if "`" in command else f"`{command}`"
+
+
 def safe_label(text: str, *, limit: int | None = None) -> str:
     """Untrusted text as one harmless line for a link alias, a card or a table cell.
 
@@ -1473,6 +1572,8 @@ def create_job_note(
         )
     if job.discovered_date is None:
         job = job.model_copy(update={"discovered_date": today or config_today()})
+    if job.cssclasses is None:  # Obsidian note styles, as the briefing and prep docs have
+        job = job.model_copy(update={"cssclasses": list(NOTE_CSSCLASSES)})
     day = job.discovered_date or (today or config_today())
     name = job_filename(day, job.company, job.role)
     content = _render_sections(
@@ -1549,17 +1650,40 @@ def _coerce_status(value: JobStatus | str) -> JobStatus:
 
 
 def _transition_error(
-    err: InvalidTransitionError, job: JobNote, path: Path
+    err: InvalidTransitionError,
+    job: JobNote,
+    path: Path,
+    *,
+    note: str = "",
+    day: date | None = None,
 ) -> InvalidTransitionError:
+    """The state machine's error for this note: two example commands, each on its own line.
+
+    The commands repeat the ``--date`` and ``--note`` that were given (quoted), so the forced one
+    can be run as it is.
+    """
     current, target = err.details.get("from", ""), err.details.get("to", "")
     allowed = list(err.details.get("allowed", []))
-    example = (
-        f'，例如：`landed vault set-status {job.job_id} {allowed[0]} --note "…"`' if allowed else ""
+    command = f"landed vault set-status {job.job_id}"
+    extra = f" --date {day.isoformat()}" if day is not None else ""
+    if note:
+        # a backtick would end the code span early, a control character break or reorder the line
+        hidden = "`" in note or has_control_characters(note)
+        extra += ' --note "…"' if hidden else f" --note {shell_quote(note)}"
+    forced = (
+        f"确实要改成 {target}（例如手动纠错）时加上 `--force`，"
+        f"时间线会注明「{MANUAL_OVERRIDE}」：\n"
+        f"{code_span(f'{command} {target} --force{extra}')}"
+    )
+    fix = (
+        f"改成上面列出的状态之一，例如：\n{code_span(f'{command} {allowed[0]}{extra}')}\n{forced}"
+        if allowed
+        else f"这是终态，一般不需要再改。{forced}"
     )
     return InvalidTransitionError(
         err.what.rstrip("。") + "，笔记没有做任何修改。",
         why=err.why,
-        fix=err.fix + example,
+        fix=fix,
         title=f"无法修改「{job.company_name} · {job.role}」的状态",
         details={
             **err.details,
@@ -1594,9 +1718,12 @@ def set_status(
     """Move a job to ``new_status`` (state machine checked) and record it in the timeline.
 
     Writes ``status`` (+ ``applied_date`` = ``day`` when entering Applied and it is empty) and the
-    timeline entry ``状态 Old → New（note）`` — plus `` (manual override)`` when ``force`` pushed
-    through an otherwise illegal transition — in one atomic write, then calls
+    timeline entry ``状态 Old → New（note）`` — ``状态 Old → New（note；手动改，跳过了状态检查）``
+    (:data:`~landed_agent.state_machine.MANUAL_OVERRIDE`) when ``force`` pushed through an
+    otherwise illegal transition — in one atomic write, then calls
     ``history.record_status``. The same status is a no-op: nothing is written or recorded.
+    ``note`` is passed through :func:`safe_label` for the timeline (one line, no HTML, Dataview,
+    Templater or wikilink syntax); the history row keeps the text as given.
 
     ``day`` (default: today in LANDED_TIMEZONE) dates the timeline entry. The history row gets
     ``at=None`` ("now") for today, and noon of ``day`` in LANDED_TIMEZONE for a back-dated change,
@@ -1615,7 +1742,7 @@ def set_status(
     try:
         check_transition(current, target, force=force)
     except InvalidTransitionError as err:
-        raise _transition_error(err, job, doc.path) from None
+        raise _transition_error(err, job, doc.path, note=note, day=day) from None
     overridden = not can_transition(current, target)
     today = config_today()
     when = day or today
@@ -1626,16 +1753,18 @@ def set_status(
     updated = _revalidate(job, fields, doc.path)
     _apply_fields(doc, updated, fields)
     text = f"状态 {current.value} → {target.value}"
-    if note.strip():
-        text += f"（{note.strip()}）"
-    if overridden:
-        text += " (manual override)"
+    shown_note = safe_label(note)  # typed or copied text: no HTML, Dataview or wikilink syntax
+    remarks = [part for part in (shown_note, MANUAL_OVERRIDE if overridden else "") if part]
+    if remarks:
+        text += f"（{'；'.join(remarks)}）"
     content = _insert_timeline(doc.content, TimelineEntry(day=when, text=text))
     if content is not None:
         doc.content = content
     write_note(doc)
     if history is not None:
-        history_note = (note.strip() + " (manual override)").strip() if overridden else note.strip()
+        history_note = "；".join(
+            part for part in (note.strip(), MANUAL_OVERRIDE if overridden else "") if part
+        )
         try:
             history.record_status(
                 updated.job_id,
@@ -1855,7 +1984,9 @@ def ensure_company_note(
     }
     if not path.exists():
         fields: dict[str, Any] = {"careers_url": None, "ats": "other", **updates}
-        model = CompanyNote(name=company, domains=new_domains, **fields)
+        model = CompanyNote(
+            name=company, domains=new_domains, cssclasses=list(NOTE_CSSCLASSES), **fields
+        )
         note = Note(
             path=path,
             metadata=plain_value(model.model_dump()),

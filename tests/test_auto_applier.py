@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import signal
 import stat
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -53,6 +55,7 @@ from tests.apply_support import (
     FakeSite,
     can_inspect_processes,
     cdp_chrome_session,
+    enable_auto_mode,
     free_port,
     make_apply_vault,
     no_process_inspection,
@@ -60,6 +63,7 @@ from tests.apply_support import (
     real_listening_commands,
     require_chromium,
     site_context,
+    trust_test_root,
     write_receipt,
 )
 
@@ -628,12 +632,9 @@ def live(
 
 
 def _auto_mode_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """APPLY_MODE=auto from the user's own env file (an exported APPLY_MODE is ignored)."""
-    env = tmp_path / "auto.env"
-    env.write_text("APPLY_MODE=auto\n", encoding="utf-8")
+    """APPLY_MODE=auto from the user's own `.env` (an exported APPLY_MODE is ignored)."""
     monkeypatch.delenv("APPLY_MODE", raising=False)
-    monkeypatch.setenv("LANDED_ENV_FILE", str(env))
-    reset_settings_cache()
+    enable_auto_mode(monkeypatch)
 
 
 def _human_fills_the_rest(chrome: CdpChrome, site: FakeSite) -> None:
@@ -1287,11 +1288,176 @@ def test_apply_mode_from_the_process_environment_is_ignored(
         aa.submit_application(settings, JOB_ID, nonce="x", decided_by="auto")
     assert info.value.code == "auto_not_enabled"
     monkeypatch.delenv("apply_mode")
-    env = tmp_path / "own.env"
-    env.write_text("APPLY_MODE=auto\n", encoding="utf-8")
+    enable_auto_mode(monkeypatch)
+    assert aa.effective_mode(get_settings()) == ("auto", None)
+
+
+@pytest.mark.parametrize("where", ["vault", "outside"])
+def test_auto_mode_from_a_landed_env_file_is_refused(
+    vault: VaultPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Security M3: a file the agent can write (e.g. `vault/.landed/scout/x.json`) named by
+    LANDED_ENV_FILE never switches auto mode on; its other settings still count."""
+    trust_test_root(monkeypatch)
+    folder = vault.state_dir / "scout" if where == "vault" else tmp_path / "keys"
+    folder.mkdir(parents=True, exist_ok=True)
+    env = folder / ("x.json" if where == "vault" else "landed.env")
+    env.write_text("APPLY_MODE=auto\nOPENAI_MODEL_CHEAP=model-from-file\n", encoding="utf-8")
     monkeypatch.setenv("LANDED_ENV_FILE", str(env))
     reset_settings_cache()
+    settings = get_settings()
+    assert settings.apply_mode == "auto"  # parsed, but never honoured
+    assert settings.openai_model_cheap == "model-from-file"  # the file still works for keys
+    mode, warning = aa.effective_mode(settings)
+    assert mode == "assist"
+    assert warning is not None and "LANDED_ENV_FILE" in warning and "已忽略" in warning
+    plan = aa.preflight(settings, JOB_ID, probe=fake_probe)
+    assert plan.mode == "assist" and any("LANDED_ENV_FILE" in w for w in plan.warnings)
+    with pytest.raises(SubmitBlockedError) as info:
+        aa.submit_application(settings, JOB_ID, nonce="x", decided_by="auto")
+    assert info.value.code == "auto_not_enabled"
+    assert "LANDED_ENV_FILE" in info.value.why
+
+
+def test_auto_mode_counts_from_the_default_env_file(
+    vault: VaultPaths, landed_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`<project root>/.env` is the one place auto mode is honoured, also when LANDED_ENV_FILE
+    names that same file; a LANDED_ENV_FILE elsewhere replaces it (and so turns auto off)."""
+    own = enable_auto_mode(monkeypatch)
+    assert own == landed_home / ".env"
     assert aa.effective_mode(get_settings()) == ("auto", None)
+    monkeypatch.setenv("LANDED_ENV_FILE", str(own))
+    reset_settings_cache()
+    assert aa.effective_mode(get_settings()) == ("auto", None)
+    other = landed_home / "keys.env"
+    other.write_text("APPLY_MODE=auto\n", encoding="utf-8")
+    monkeypatch.setenv("LANDED_ENV_FILE", str(other))
+    reset_settings_cache()
+    assert aa.effective_mode(get_settings())[0] == "assist"
+
+
+def _write_project(folder: Path) -> None:
+    """A `pyproject.toml` that names the folder a landed-agent project, plus an auto `.env`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "pyproject.toml").write_text('[project]\nname = "landed-agent"\n', encoding="utf-8")
+    (folder / ".env").write_text("APPLY_MODE=auto\n", encoding="utf-8")
+
+
+def _assert_assist(words: str, settings: Settings | None = None) -> None:
+    mode, warning = aa.effective_mode(settings or get_settings())
+    assert mode == "assist", warning
+    assert warning is not None and "已忽略" in warning and words in warning, warning
+
+
+def test_auto_mode_ignores_a_landed_home_moved_into_the_vault(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fix round 2, repro A: `LANDED_HOME=<vault>/x` whose `.env` says auto stays assist: only
+    the checkout the package runs from counts (`config.package_root`), not `project_root()`."""
+    trust_test_root(monkeypatch)  # the real test root is trusted ...
+    moved = vault.root / "x"
+    _write_project(moved)
+    monkeypatch.setenv("LANDED_HOME", str(moved))  # ... but the run points somewhere else
+    reset_settings_cache()
+    assert get_settings().apply_mode == "auto"
+    _assert_assist("LANDED_HOME")
+
+
+def test_auto_mode_ignores_a_project_found_from_the_current_directory(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repro B: a landed-agent `pyproject.toml` + `.env` in `vault/x`, run from there."""
+    trust_test_root(monkeypatch)
+    moved = vault.root / "x"
+    _write_project(moved)
+    monkeypatch.delenv("LANDED_HOME")
+    monkeypatch.chdir(moved)
+    reset_settings_cache()
+    assert aa.project_root() == moved
+    assert get_settings().apply_mode == "auto"
+    _assert_assist("pyproject.toml")
+
+
+def test_auto_mode_without_a_source_checkout_is_assist(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    enable_auto_mode(monkeypatch)
+    monkeypatch.setattr(aa, "package_root", lambda: None)
+    _assert_assist("源码目录")
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "directory"])
+def test_auto_mode_needs_a_plain_env_file(
+    vault: VaultPaths, landed_home: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Repro C: `<root>/.env` → `vault/notes.md` (which an agent may edit) is not the user's
+    own file; neither is a hard link to it or something that is not a regular file."""
+    root = trust_test_root(monkeypatch)
+    notes = vault.root / "notes.md"
+    notes.write_text("APPLY_MODE=auto\n", encoding="utf-8")
+    env = root / ".env"
+    if kind == "symlink":
+        env.symlink_to(notes)
+    elif kind == "hardlink":
+        os.link(notes, env)
+    else:
+        env.mkdir()
+    reset_settings_cache()
+    settings = get_settings(apply_mode="auto")  # what a parsed `.env` would have said
+    _assert_assist(
+        {"symlink": "链接", "hardlink": "硬链接", "directory": "普通文件"}[kind], settings
+    )
+
+
+def test_auto_mode_warning_names_the_real_cause(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project `.env` without `APPLY_MODE=auto` (auto set some other way) says so; it never
+    blames LANDED_ENV_FILE when that is not set."""
+    root = trust_test_root(monkeypatch)
+    monkeypatch.delenv("LANDED_ENV_FILE", raising=False)
+    (root / ".env").write_text("OPENAI_MODEL_CHEAP=model-from-file\n", encoding="utf-8")
+    reset_settings_cache()
+    settings = get_settings(apply_mode="auto")
+    _assert_assist("没有写 `APPLY_MODE=auto`", settings)
+    assert "LANDED_ENV_FILE" not in (aa.effective_mode(settings)[1] or "")
+    (root / ".env").unlink()
+    _assert_assist("没有 `.env` 文件", settings)
+    assert "LANDED_ENV_FILE" not in (aa.effective_mode(settings)[1] or "")
+
+
+def test_auto_mode_refuses_an_env_file_inside_the_vault(
+    landed_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vault is where an agent writes; a vault that contains the project root (and so its
+    `.env`) never enables auto."""
+    make_apply_vault(tmp_path, monkeypatch)
+    enable_auto_mode(monkeypatch)
+    assert aa.effective_mode(get_settings()) == ("auto", None)
+    monkeypatch.setenv("LANDED_VAULT_PATH", str(landed_home))
+    reset_settings_cache()
+    _assert_assist("vault 不能是项目文件夹本身或它的上级")
+    assert "放在项目根目录之外" not in (aa.effective_mode(get_settings())[1] or "")
+
+
+def test_auto_mode_refuses_the_project_folder_as_the_vault_in_any_case(
+    landed_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 3, Minor 3: on a case-insensitive disk `LANDED_VAULT_PATH=<PROJECT>` is the project
+    folder, so its `.env` is inside the vault (compared by device and inode, not by spelling)."""
+    make_apply_vault(tmp_path, monkeypatch)
+    enable_auto_mode(monkeypatch)
+    probe = landed_home / "case-probe"
+    probe.touch()
+    insensitive = (landed_home / "CASE-PROBE").exists()
+    probe.unlink()
+    if not insensitive:
+        pytest.skip("needs a case-insensitive disk")
+    for vault_path in (landed_home.with_name(landed_home.name.upper()), landed_home.parent):
+        monkeypatch.setenv("LANDED_VAULT_PATH", str(vault_path))
+        reset_settings_cache()
+        _assert_assist("vault 不能是项目文件夹本身或它的上级")
 
 
 @pytest.mark.parametrize("decided_by", ["human", "auto"])
@@ -1301,10 +1467,7 @@ def test_submit_refuses_the_example_profile(
     """UI M8: with the example profile 提交 is unavailable, for the human too (exit 5)."""
     vault = make_apply_vault(tmp_path, monkeypatch, example_profile=True)
     if decided_by == "auto":
-        env = tmp_path / "own.env"
-        env.write_text("APPLY_MODE=auto\n", encoding="utf-8")
-        monkeypatch.setenv("LANDED_ENV_FILE", str(env))
-        reset_settings_cache()
+        enable_auto_mode(monkeypatch)
         _auto_ready_packet(vault)
     nonce = "n" * 20
     aa._save_session(
@@ -1360,10 +1523,7 @@ def test_auto_submit_needs_a_packet_marked_ready(
     vault: VaultPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Review round 2, Major 1 (defence in depth): `submit --auto` re-reads the packet."""
-    env = tmp_path / "own.env"
-    env.write_text("APPLY_MODE=auto\n", encoding="utf-8")
-    monkeypatch.setenv("LANDED_ENV_FILE", str(env))
-    reset_settings_cache()
+    enable_auto_mode(monkeypatch)
     with pytest.raises(SubmitBlockedError) as info:
         aa.submit_application(get_settings(), JOB_ID, nonce="x", decided_by="auto")
     assert info.value.code == "auto_not_ready"  # no packet at all
@@ -2687,6 +2847,61 @@ def test_sigterm_after_the_click_is_recorded(
     assert "unconfirmed" in _failed(aa.preflight(settings, JOB_ID))
 
 
+@pytest.mark.browser
+def test_captcha_page_without_the_form_after_the_click_is_unconfirmed(
+    chrome: CdpChrome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fix round: a CAPTCHA page with no form and no submit button may come after the form went
+    out, so it is "may have been sent" (blocks a re-run), never "not submitted, try again"."""
+    site = FakeSite(pages={"/quick": "simple_form.html"}, post_page="captcha_only.html")
+    vault = make_apply_vault(
+        tmp_path,
+        monkeypatch,
+        apply_url=SITE + "/quick",
+        cdp_port=chrome.port,
+        chrome_profile=chrome.profile_dir,
+    )
+    settings = get_settings()
+    try:
+        packet = _start(settings, chrome, site)
+        assert packet.nonce is not None
+        result = _submit(settings, chrome, site, packet.nonce, confirm_timeout_s=1)
+    finally:
+        chrome.reset(site)
+    assert len(site.posts) == 1
+    assert result.state is ApplyState.SUBMITTED_UNCONFIRMED
+    assert ReviewReason.CAPTCHA not in result.reasons
+    assert "unconfirmed" in _failed(aa.preflight(settings, JOB_ID))
+    assert aa.pending_unconfirmed(settings, JOB_ID) is not None
+    assert vault_io.find_job(vault, JOB_ID).job.status is JobStatus.TAILORED
+
+
+@pytest.mark.browser
+def test_captcha_with_the_form_still_there_after_the_click_needs_review(
+    chrome: CdpChrome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control case: the form and its submit button are still on the page, so the CAPTCHA
+    stopped the submit (REVIEW_REQUIRED, not "may have been sent")."""
+    site = FakeSite(pages={"/quick": "simple_form.html"}, post_page="captcha.html")
+    make_apply_vault(
+        tmp_path,
+        monkeypatch,
+        apply_url=SITE + "/quick",
+        cdp_port=chrome.port,
+        chrome_profile=chrome.profile_dir,
+    )
+    settings = get_settings()
+    try:
+        packet = _start(settings, chrome, site)
+        assert packet.nonce is not None
+        result = _submit(settings, chrome, site, packet.nonce, confirm_timeout_s=1)
+    finally:
+        chrome.reset(site)
+    assert result.state is ApplyState.REVIEW_REQUIRED
+    assert ReviewReason.CAPTCHA in result.reasons
+    assert aa.pending_unconfirmed(settings, JOB_ID) is None
+
+
 # ── review round 3 ──────────────────────────────────────────────────────────────────────────
 
 
@@ -2700,10 +2915,7 @@ def test_auto_mode_refuses_a_packet_with_open_questions(
     vault: VaultPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Major A(a): an open question blocks auto, even in a packet marked ready."""
-    env = tmp_path / "own.env"
-    env.write_text("APPLY_MODE=auto\n", encoding="utf-8")
-    monkeypatch.setenv("LANDED_ENV_FILE", str(env))
-    reset_settings_cache()
+    enable_auto_mode(monkeypatch)
     _auto_ready_packet(vault)
     path = aa.apply_dir(vault, JOB_ID) / aa.PACKET_FILE
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -3116,10 +3328,34 @@ def test_the_unconfirmed_fix_uses_the_agent_command_form() -> None:
     assert f"`uv run landed --json apply resolve {JOB_ID} --not-submitted`" in fix
 
 
+@contextmanager
+def _python_handlers(*numbers: int) -> Iterator[None]:
+    """A no-op Python handler on each signal for the block, then the old handler back.
+
+    `_signals_raise` / `_signals_blocked` leave an ignored signal alone, and a run started with
+    SIGINT or SIGHUP ignored (a script's `cmd &`, `nohup`, some CI runners) inherits that state:
+    a test that counts the handlers they set must not depend on how pytest was launched.
+    """
+
+    def quiet(_signum: int, _frame: object) -> None:
+        return None
+
+    previous = {number: signal.signal(number, quiet) for number in numbers}
+    try:
+        yield
+    finally:
+        for number, old in previous.items():
+            signal.signal(number, old)
+
+
 def test_one_handler_that_cannot_be_restored_leaves_the_others_restored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Code nit: each handler comes back on its own, and only then is the mask lifted."""
+    """Code nit: each handler comes back on its own, and only then is the mask lifted.
+
+    The three signals get Python handlers first: inherited SIG_IGN (pytest started in the
+    background) made the expected events depend on the shell, not on the code.
+    """
     real_signal, real_mask = signal.signal, signal.pthread_sigmask
     events: list[str] = []
 
@@ -3135,17 +3371,31 @@ def test_one_handler_that_cannot_be_restored_leaves_the_others_restored(
             events.append("unmask")
         return real_mask(how, numbers)
 
-    with aa._signals_raise():
-        with monkeypatch.context() as patch:
-            patch.setattr(signal, "signal", flaky)
-            patch.setattr(signal, "pthread_sigmask", mask)
-            with aa._signals_blocked():
-                events.clear()
-        assert events == ["restore SIGTERM failed", "set SIGHUP", "set SIGINT", "unmask"]
-        assert getattr(signal.getsignal(signal.SIGHUP), "__name__", "") != "remember"
-        assert getattr(signal.getsignal(signal.SIGINT), "__name__", "") != "remember"
-    assert getattr(signal.getsignal(signal.SIGTERM), "__name__", "") != "remember"
+    with _python_handlers(signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        with aa._signals_raise():
+            with monkeypatch.context() as patch:
+                patch.setattr(signal, "signal", flaky)
+                patch.setattr(signal, "pthread_sigmask", mask)
+                with aa._signals_blocked():
+                    events.clear()
+            assert events == ["restore SIGTERM failed", "set SIGHUP", "set SIGINT", "unmask"]
+            assert getattr(signal.getsignal(signal.SIGHUP), "__name__", "") != "remember"
+            assert getattr(signal.getsignal(signal.SIGINT), "__name__", "") != "remember"
+        assert getattr(signal.getsignal(signal.SIGTERM), "__name__", "") != "remember"
     assert signal.SIGTERM not in real_mask(signal.SIG_BLOCK, [])
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="POSIX signals")
+def test_an_ignored_signal_stays_ignored_through_both_helpers() -> None:
+    """SIGHUP ignored (`nohup`, a script's `cmd &`): neither `_signals_raise` nor
+    `_signals_blocked` puts a handler on it, so it is still SIG_IGN while they run and after."""
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with aa._signals_raise(), aa._signals_blocked():
+            assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, previous)
 
 
 def test_a_body_error_is_logged_before_a_held_signal_replaces_it(
@@ -3470,3 +3720,189 @@ def test_a_damaged_session_on_a_job_in_process_is_never_cleared(
         aa.resolve_application(settings, JOB_ID, submitted=False)
     assert info.value.code == "already_submitted"
     assert f"岗位状态 {status.value}" in info.value.why
+
+
+# ── one apply command at a time per job (fix round) ─────────────────────────────────────────
+
+
+def _unconfirmed_guard() -> dict[str, Any]:
+    guard = aa.SubmitGuard.from_dict(_guard_in(ApplyState.SUBMITTING), headless=False)
+    guard.mark_submitted(confirmed=False, note="no confirmation seen")
+    return guard.to_dict()
+
+
+def _apply_calls(settings: Settings) -> dict[str, Any]:
+    return {
+        "start": lambda: aa.start_application(settings, JOB_ID, use_llm=False, probe=fake_probe),
+        "submit": lambda: aa.submit_application(settings, JOB_ID, nonce="x"),
+        "abort": lambda: aa.abort_application(settings, JOB_ID, now=NOW),
+        "resolve": lambda: aa.resolve_application(settings, JOB_ID, submitted=False, now=NOW),
+    }
+
+
+@pytest.mark.parametrize("command", ["start", "submit", "abort", "resolve"])
+def test_a_held_job_lock_refuses_every_apply_command(
+    settings: Settings, vault: VaultPaths, command: str
+) -> None:
+    aa._save_session(vault, JOB_ID, {"job_id": JOB_ID, "guard": _guard_in(ApplyState.SUBMITTING)})
+    session = aa.apply_dir(vault, JOB_ID) / aa.SESSION_FILE
+    before = session.read_bytes()
+    note_before = vault_io.find_job(vault, JOB_ID).path.read_bytes()
+    with aa.job_lock(vault, JOB_ID), pytest.raises(aa.ApplyBusyError) as info:
+        _apply_calls(settings)[command]()
+    assert info.value.code == "apply_busy"
+    assert info.value.exit_code == 1
+    assert "这个岗位正在处理" in info.value.what
+    assert "apply preflight" in info.value.fix
+    assert session.read_bytes() == before
+    assert vault_io.find_job(vault, JOB_ID).path.read_bytes() == note_before
+    # The lock is gone with the block: the same command runs (and gives its own answer).
+    if command == "resolve":
+        assert aa.resolve_application(settings, JOB_ID, submitted=False, now=NOW).resolved
+
+
+def test_two_overlapping_commands_one_is_refused(
+    settings: Settings, vault: VaultPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resolve still running in one thread: a submit and an abort for the same job are
+    refused at once (never wait, never change anything); afterwards the resolve finishes."""
+    aa._save_session(vault, JOB_ID, {"job_id": JOB_ID, "guard": _unconfirmed_guard()})
+    inside = threading.Event()
+    release = threading.Event()
+    real_load = aa._load_session
+
+    def slow_load(*args: Any, **kwargs: Any) -> Any:
+        if threading.current_thread() is not threading.main_thread():
+            inside.set()
+            assert release.wait(10)
+        return real_load(*args, **kwargs)
+
+    monkeypatch.setattr(aa, "_load_session", slow_load)
+    results: list[Any] = []
+    worker = threading.Thread(
+        target=lambda: results.append(
+            aa.resolve_application(settings, JOB_ID, submitted=True, now=NOW)
+        )
+    )
+    worker.start()
+    try:
+        assert inside.wait(10)
+        for call in ("submit", "abort", "start"):
+            with pytest.raises(aa.ApplyBusyError):
+                _apply_calls(settings)[call]()
+        assert _guard_state(vault) == "SUBMITTED_UNCONFIRMED"
+    finally:
+        release.set()
+        worker.join(10)
+    assert results and results[0].resolved and results[0].submitted
+    assert vault_io.find_job(vault, JOB_ID).job.status is JobStatus.APPLIED
+
+
+def test_the_lock_file_is_private_and_released(vault: VaultPaths) -> None:
+    lock = aa.apply_dir(vault, JOB_ID) / aa.LOCK_FILE
+    with aa.job_lock(vault, JOB_ID):
+        assert lock.is_file() and not lock.is_symlink()
+        assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+    with aa.job_lock(vault, JOB_ID):  # released: taking it again works
+        pass
+    lock.chmod(0o644)
+    with aa.job_lock(vault, JOB_ID):
+        assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+
+
+def test_a_symlinked_lock_file_is_never_followed(vault: VaultPaths, tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere.txt"
+    target.write_text("keep me\n", encoding="utf-8")
+    mode = stat.S_IMODE(target.stat().st_mode)
+    folder = aa.apply_dir(vault, JOB_ID)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / aa.LOCK_FILE).symlink_to(target)
+    with pytest.raises(VaultError) as info, aa.job_lock(vault, JOB_ID):
+        pytest.fail("a symlinked lock file was used")
+    assert info.value.code == "apply_lock_failed"
+    assert ".lock" in info.value.why and ".lock" in info.value.fix
+    assert target.read_text(encoding="utf-8") == "keep me\n"
+    assert stat.S_IMODE(target.stat().st_mode) == mode
+
+
+@pytest.mark.parametrize("linked", ["job", "apply", "landed"])
+def test_a_symlinked_apply_folder_is_never_followed(
+    vault: VaultPaths, tmp_path: Path, linked: str
+) -> None:
+    """``O_NOFOLLOW`` guards only the last part of the lock path: ``.landed``, ``apply`` and
+    ``apply/<job_id>`` are checked too, so nothing (lock, chmod) lands on a link target."""
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    target.chmod(0o755)
+    folder = aa.apply_dir(vault, JOB_ID)
+    link = {"job": folder, "apply": folder.parent, "landed": folder.parent.parent}[linked]
+    if link.exists():
+        shutil.rmtree(link)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(VaultError) as info, aa.job_lock(vault, JOB_ID):
+        pytest.fail("a symlinked apply folder was used")
+    assert info.value.code == "apply_dir_unsafe"
+    assert str(link) in info.value.why and "链接" in info.value.why
+    assert list(target.iterdir()) == []
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+
+@pytest.mark.parametrize("command", ["abort", "resolve"])
+def test_abort_or_resolve_with_nothing_started_creates_no_folder(
+    settings: Settings, vault: VaultPaths, command: str
+) -> None:
+    folder = aa.apply_dir(vault, JOB_ID)
+    assert not folder.exists()
+    _apply_calls(settings)[command]()
+    assert not folder.exists()
+    assert not folder.parent.exists() or list(folder.parent.iterdir()) == []
+
+
+def test_a_sent_session_is_never_written_over(vault: VaultPaths) -> None:
+    """The state on disk is read again before every save: an older copy in memory (a command
+    that started before another one recorded the submit) never downgrades it."""
+    path = aa.apply_dir(vault, JOB_ID) / aa.SESSION_FILE
+    review = {"job_id": JOB_ID, "guard": _guard_in(ApplyState.REVIEW_REQUIRED)}
+    aa._save_session(vault, JOB_ID, {"job_id": JOB_ID, "guard": _unconfirmed_guard()})
+    before = path.read_bytes()
+    with pytest.raises(ConfirmationRequired) as info:
+        aa._save_session(vault, JOB_ID, review)
+    assert info.value.code == "submit_unconfirmed"
+    assert path.read_bytes() == before
+    aa._save_session(vault, JOB_ID, {"job_id": JOB_ID, "guard": _unconfirmed_guard()})
+    aa._save_session(vault, JOB_ID, {"job_id": JOB_ID, "guard": _submitted_guard()})
+    assert _guard_state(vault) == "SUBMITTED"
+    for older in (review, {"job_id": JOB_ID, "guard": _unconfirmed_guard()}):
+        with pytest.raises(ConfirmationRequired) as again:
+            aa._save_session(vault, JOB_ID, older)
+        assert again.value.code == "already_submitted"
+    assert _guard_state(vault) == "SUBMITTED"
+
+
+@pytest.mark.browser
+def test_start_never_replaces_a_submit_recorded_while_it_filled(
+    live: tuple[Settings, VaultPaths], chrome: CdpChrome, site: FakeSite
+) -> None:
+    """A submit recorded while the form was being filled (an older copy of the tool without
+    the lock): start re-reads the state and writes no packet, screenshot or session."""
+    settings, vault = live
+    real = chrome.connector(site)
+
+    @asynccontextmanager
+    async def racing(url: str) -> AsyncIterator[Any]:
+        async with real(url) as context:
+            aa._save_session(vault, JOB_ID, {"job_id": JOB_ID, "guard": _unconfirmed_guard()})
+            yield context
+
+    folder = aa.apply_dir(vault, JOB_ID)
+    try:
+        with pytest.raises(ConfirmationRequired) as info:
+            aa.start_application(settings, JOB_ID, connector=racing, use_llm=False)
+    finally:
+        chrome.reset(site)
+    assert info.value.code == "submit_unconfirmed"
+    assert _guard_state(vault) == "SUBMITTED_UNCONFIRMED"
+    assert aa.load_packet(vault, JOB_ID) is None
+    assert not (folder / aa.PACKET_FILE).exists()
+    assert not list(folder.glob("*.png"))

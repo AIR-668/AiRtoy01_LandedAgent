@@ -18,7 +18,18 @@ from landed_agent.errors import InvalidTransitionError
 from landed_agent.schemas import JobStatus
 from landed_agent.ui import STATUS_TOKENS
 
-__all__ = ["ALLOWED_TRANSITIONS", "allowed_targets", "can_transition", "check_transition"]
+__all__ = [
+    "ALLOWED_TRANSITIONS",
+    "MANUAL_OVERRIDE",
+    "allowed_targets",
+    "can_transition",
+    "check_transition",
+    "status_label",
+]
+
+#: What the timeline and the status history add to a change ``--force`` pushed through
+#: (one wording everywhere). Notes written before Stage 9 keep the old ``(manual override)``.
+MANUAL_OVERRIDE = "手动改，跳过了状态检查"
 
 _S = JobStatus
 _EXITS = frozenset({_S.REJECTED, _S.GHOSTED})
@@ -52,11 +63,16 @@ def can_transition(current: JobStatus, target: JobStatus) -> bool:
     return current == target or target in ALLOWED_TRANSITIONS[current]
 
 
-def _full(status: JobStatus) -> str:
+def status_label(status: JobStatus) -> str:
     """``已发现 Discovered``: the full form without the emoji (§3.1), since this text is also
-    printed in the terminal, where emoji are not used (§6.2)."""
+    printed in the terminal, where emoji are not used (§6.2). The English is left out when the
+    Chinese already holds it (``已获 Offer``, never ``已获 Offer Offer``)."""
     token = STATUS_TOKENS.get(status.value)
-    return f"{token.label_zh} {token.label_en}" if token else status.value
+    if token is None:
+        return status.value
+    if token.label_en in token.label_zh:
+        return token.label_zh
+    return f"{token.label_zh} {token.label_en}"
 
 
 def check_transition(current: JobStatus, target: JobStatus, *, force: bool = False) -> None:
@@ -65,19 +81,19 @@ def check_transition(current: JobStatus, target: JobStatus, *, force: bool = Fal
     Args:
         current: Status the job is in now.
         target: Requested status.
-        force: Manual override; callers must record it (the timeline marks it "(manual override)").
+        force: Manual override; callers must record it (the timeline adds :data:`MANUAL_OVERRIDE`).
     """
     if force or can_transition(current, target):
         return
     current, target = JobStatus(current), JobStatus(target)
     options = allowed_targets(current)
-    readable = "、".join(_full(s) for s in options) if options else "（无：这是终态）"
+    readable = "、".join(status_label(s) for s in options) if options else "（无：这是终态）"
     raise InvalidTransitionError(
-        f"不能把状态从 {_full(current)} 改为 {_full(target)}",
-        why=f"{_full(current)} 只能流转到：{readable}",
+        f"不能把状态从 {status_label(current)} 改为 {status_label(target)}",
+        why=f"{status_label(current)} 只能流转到：{readable}",
         fix=(
             "改成上面列出的状态之一；如果确实需要（例如手动纠错），"
-            "加上 --force，时间线会记录为 (manual override)"
+            f"加上 --force，时间线会注明「{MANUAL_OVERRIDE}」"
         ),
         details={
             "from": current.value,

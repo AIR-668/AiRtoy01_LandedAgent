@@ -9,12 +9,15 @@ CLI: ``landed config show`` and ``landed config paths``.
 
 from __future__ import annotations
 
+import contextlib
+import math
 import os
+import re
 import tomllib
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
@@ -35,12 +38,17 @@ from landed_agent.errors import ConfigError
 
 __all__ = [
     "Settings",
+    "SystemZone",
     "VaultPaths",
     "config_app",
+    "detect_system_timezone",
     "get_settings",
     "masked_settings",
+    "package_root",
+    "parts_within",
     "project_root",
     "reset_settings_cache",
+    "system_timezone",
     "today",
 ]
 
@@ -63,6 +71,20 @@ def _is_project_dir(directory: Path) -> bool:
     return isinstance(project, dict) and project.get("name") == PROJECT_NAME
 
 
+def package_root() -> Path | None:
+    """The checkout this ``landed_agent`` package is loaded from (absolute), else ``None``.
+
+    The nearest parent of the package's own (resolved) location whose ``pyproject.toml``
+    declares ``[project].name == "landed-agent"``. Unlike :func:`project_root` it ignores
+    ``$LANDED_HOME`` and the current directory, so nothing outside the checkout can move it;
+    ``None`` for a wheel install (no ``pyproject.toml`` above the package).
+    """
+    here = Path(__file__).resolve().parent
+    return next(
+        (candidate for candidate in (here, *here.parents) if _is_project_dir(candidate)), None
+    )
+
+
 def project_root() -> Path:
     """Return the Landed Agent project root (absolute).
 
@@ -79,6 +101,32 @@ def project_root() -> Path:
             if _is_project_dir(candidate):
                 return candidate
     return cwd
+
+
+def parts_within(path: Path, folder: Path) -> tuple[str, ...] | None:
+    """The parts of ``path`` (resolved) below ``folder``; ``()`` for ``folder`` itself.
+
+    ``None`` when ``path`` is not inside ``folder`` (or ``folder`` does not exist). Each parent
+    of the resolved path is compared with ``folder`` by device and inode
+    (``os.path.samestat``), so another spelling of the same folder still counts as inside: a
+    different case on a case-insensitive disk (``VAULT`` for ``vault``), or a link to it.
+
+    Raises:
+        OSError: ``folder`` cannot be examined (other than not existing).
+        RuntimeError: ``path`` is a symlink loop (Python 3.11 / 3.12).
+    """
+    target = path.resolve()
+    try:
+        anchor = folder.stat()
+    except FileNotFoundError:
+        return None
+    for candidate in (target, *target.parents):
+        try:
+            if os.path.samestat(candidate.stat(), anchor):
+                return target.relative_to(candidate).parts
+        except OSError:
+            continue
+    return None
 
 
 def _resolve(path: Path) -> Path:
@@ -207,6 +255,128 @@ class _BlankChannelsSource(PydanticBaseSettingsSource):
         return {"notify_channels": []} if raw is not None and not raw.strip() else {}
 
 
+#: Where the operating system names the local zone (module constants so tests can point them
+#: at a temp file): the ``/etc/localtime`` link (macOS, most Linux) and Debian's ``/etc/timezone``.
+LOCALTIME_LINK = Path("/etc/localtime")
+TIMEZONE_FILE = Path("/etc/timezone")
+_MAX_OFFSET_HOURS = 14
+#: A POSIX ``TZ`` rule without a daylight-saving part: a name (``CST`` or ``<+0530>``) and a
+#: fixed offset (``-8``, ``-5:30``, ``0``), nothing after it (``UTC0``, ``CST-8``, ``IST-5:30``).
+_FIXED_POSIX_TZ = re.compile(
+    r"(?:[A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)(?P<sign>[+-]?)(?P<h>\d{1,2})"
+    r"(?::(?P<m>\d{1,2}))?(?::(?P<s>\d{1,2}))?"
+)
+
+
+class SystemZone(NamedTuple):
+    """This computer's time zone as :func:`detect_system_timezone` found it."""
+
+    name: str  # an IANA name ZoneInfo loads: the default of LANDED_TIMEZONE
+    source: str  # "TZ" | "/etc/localtime" | "/etc/timezone" | "offset"
+    exact: bool  # False: a fixed whole-hour zone stands in for the real one
+    note: str | None  # why it is not exact (Chinese, for `landed doctor`); None when exact
+
+
+def _zone_key(value: str) -> str | None:
+    """``value`` when it is a usable IANA zone name (``:Asia/Shanghai`` as ``TZ`` writes it)."""
+    key = value.strip().removeprefix(":")
+    if not key:
+        return None
+    try:
+        ZoneInfo(key)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+    return key
+
+
+def _after_zoneinfo(value: str) -> str | None:
+    """``…/zoneinfo/Asia/Tokyo`` → ``Asia/Tokyo`` when that is a zone name."""
+    return _zone_key(value.rsplit("zoneinfo/", 1)[1]) if "zoneinfo/" in value else None
+
+
+def _fixed_posix_offset(value: str) -> int | None:
+    """UTC offset in seconds of a POSIX ``TZ`` rule without daylight saving (``CST-8`` → +8 h)."""
+    match = _FIXED_POSIX_TZ.fullmatch(value)
+    if match is None:
+        return None
+    west = int(match["h"]) * 3600 + int(match["m"] or 0) * 60 + int(match["s"] or 0)
+    return west if match["sign"] == "-" else -west  # POSIX counts hours west of Greenwich
+
+
+def _offset_zone(source: str, fixed: int | None = None) -> SystemZone:
+    """A UTC offset as the nearest whole-hour ``Etc/GMT±N`` zone (or ``UTC``).
+
+    ``fixed``: the offset of a POSIX rule without daylight saving (exact when it is a whole hour).
+    Otherwise the current local offset, never exact: such a zone has no daylight saving time.
+    A half-hour offset (India, UTC+05:30) is rounded to the nearest hour, never exact either.
+    ``Etc/GMT+5`` is UTC−5 (POSIX signs), so the note names the stand-in as ``UTC-05:00``.
+    The note is ``<cause>；<what to set>``: ``landed doctor`` shows the cause and its own fix.
+    """
+    if fixed is None:
+        offset = datetime.now().astimezone().utcoffset()
+        seconds = int(offset.total_seconds()) if offset is not None else 0
+    else:
+        seconds = fixed
+    hours = math.floor(seconds / 3600 + 0.5)
+    if abs(hours) > _MAX_OFFSET_HOURS:
+        hours = 0
+    name = "UTC" if hours == 0 else (_zone_key(f"Etc/GMT{-hours:+d}") or "UTC")
+    sign, rest = ("+" if seconds >= 0 else "-"), abs(seconds)
+    shown = f"UTC{sign}{rest // 3600:02d}:{rest % 3600 // 60:02d}"
+    stand_in = 0 if name == "UTC" else hours
+    if fixed is not None and stand_in * 3600 == seconds:
+        return SystemZone(name, source, exact=True, note=None)  # e.g. CST-8 is Etc/GMT-8
+    if seconds % 3600:
+        used = f"UTC{'+' if stand_in >= 0 else '-'}{abs(stand_in):02d}:00"  # not Etc/GMT-6
+        note = (
+            f"本机时区（{shown}）不是整小时，暂按 {used} 计算，「今天」在午夜前后可能差半小时；"
+            "在 `.env` 里设置 LANDED_TIMEZONE（例如 `LANDED_TIMEZONE=Asia/Kolkata`）。"
+        )
+    else:
+        note = (
+            f"没有找到本机时区的名字，暂按当前偏移（{shown}）计算，夏令时切换后会差一小时；"
+            "在 `.env` 里设置 LANDED_TIMEZONE（例如 `LANDED_TIMEZONE=America/Los_Angeles`）。"
+        )
+    return SystemZone(name, source, exact=False, note=note)
+
+
+def detect_system_timezone() -> SystemZone:
+    """This computer's time zone, with where it came from and whether it is exact.
+
+    ``TZ`` first, since it also sets the C library's local time: an IANA name (``Asia/Shanghai``,
+    ``:Asia/Shanghai``) or a zone file path (``/usr/share/zoneinfo/Asia/Tokyo``); a POSIX rule
+    without daylight saving (``UTC0``, ``CST-8``) gives its fixed offset, exact when it is a whole
+    hour; any other value only tells the current offset (:func:`_offset_zone`). Without
+    ``TZ`` (or with ``TZ=:/etc/localtime``): the ``/etc/localtime`` link
+    (``…/zoneinfo/America/New_York``), then ``/etc/timezone``, then the current offset.
+    Standard library only; never raises.
+    """
+    raw = os.environ.get("TZ", "").strip()
+    value = raw.removeprefix(":")
+    if value and Path(value) != LOCALTIME_LINK:
+        key = _zone_key(value) or _after_zoneinfo(value)
+        if key:
+            return SystemZone(key, "TZ", exact=True, note=None)
+        return _offset_zone("TZ", _fixed_posix_offset(value))
+    with contextlib.suppress(OSError, ValueError):
+        key = _after_zoneinfo(str(LOCALTIME_LINK.readlink()))
+        if key is not None:
+            return SystemZone(key, str(LOCALTIME_LINK), exact=True, note=None)
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        key = _zone_key(TIMEZONE_FILE.read_text(encoding="utf-8").strip())
+        if key is not None:
+            return SystemZone(key, str(TIMEZONE_FILE), exact=True, note=None)
+    return _offset_zone("offset")
+
+
+def system_timezone() -> str:
+    """IANA name of this machine's local time zone: the default of ``LANDED_TIMEZONE``.
+
+    :func:`detect_system_timezone` ``.name`` (see there for the order and the inexact cases).
+    """
+    return detect_system_timezone().name
+
+
 def _env_files(source: DotEnvSettingsSource) -> list[Path]:
     files = source.env_file
     if files is None:
@@ -231,7 +401,7 @@ class Settings(BaseSettings):
     # Paths
     landed_vault_path: Path = Path("vault")
     landed_db_path: Path | None = None
-    landed_timezone: str = "America/Los_Angeles"
+    landed_timezone: str = Field(default_factory=system_timezone)
     # LLM
     openai_api_key: SecretStr | None = None
     openai_model_cheap: str = "gpt-6-luna"

@@ -16,8 +16,9 @@ from rich.padding import Padding
 from rich.table import Table
 from typer.testing import CliRunner, Result
 
-from landed_agent import cli_help
+from landed_agent import cli_help, config
 from landed_agent.cli import app
+from landed_agent.errors import ConfigError
 from tests.help_support import (
     PYTHON_METAVAR,
     check_help,
@@ -148,6 +149,37 @@ def test_a_chinese_placeholder_is_never_split(command: tuple[str, ...], width: i
     result, problems = check_help(app, command, width)
     assert result.exit_code == 0, result.output
     assert not [p for p in problems if "placeholder split" in p], result.output
+
+
+@pytest.mark.parametrize("env", [{"NO_COLOR": "1"}, {"LANDED_THEME": "none"}])
+def test_no_color_help_has_no_styles_even_on_a_terminal(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
+) -> None:
+    """DESIGN_SYSTEM §2.1: under NO_COLOR there are no styles at all, not even bold or dim."""
+    from typer import rich_utils
+
+    monkeypatch.setattr(rich_utils, "FORCE_TERMINAL", True)  # as on a real terminal
+    styled = CliRunner().invoke(app, ["--help"], env={"COLUMNS": "80", "TERM": "xterm"})
+    assert styled.exit_code == 0
+    assert "\x1b[" in styled.output  # the forced terminal does get styles without NO_COLOR
+    for args in (["--help"], ["scout", "score", "--help"]):
+        result = CliRunner().invoke(app, args, env={"COLUMNS": "80", "TERM": "xterm", **env})
+        assert result.exit_code == 0, result.output
+        assert "\x1b[" not in result.output, repr(result.output[:400])
+    assert rich_utils.COLOR_SYSTEM == "auto"  # Typer's own setting is restored after
+
+
+def test_typer_markers_are_chinese() -> None:
+    """Click's ``[required]`` / ``[default: …]`` read in Chinese, and Typer's are restored."""
+    from typer import rich_utils
+
+    text = render_help(app, ("scout", "score"), 80).output
+    assert "[必填]" in text and "[默认 auto]" in text, text
+    assert "[required]" not in text and "[default:" not in text, text
+    text = render_help(app, ("schedule", "install"), 60).output
+    assert "[默认 08:00]" in text, text
+    assert rich_utils.REQUIRED_LONG_STRING == "[required]"
+    assert rich_utils.DEFAULT_STRING == "[default: {}]"
 
 
 def test_the_typer_hook_still_exists() -> None:
@@ -306,7 +338,27 @@ def test_a_bad_date_shows_the_format() -> None:
     error = data["error"]
     assert error["what"] == "`--date` 的日期格式不对：`13/01`。"
     assert "YYYY-MM-DD" in error["why"]
-    assert f"`--date {date.today().isoformat()}`" in error["fix"]
+    assert f"`--date {config.today().isoformat()}`" in error["fix"]
+
+
+def test_the_date_example_is_today_in_landed_timezone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The example date follows ``LANDED_TIMEZONE`` (``config.today``), not the machine's date."""
+    monkeypatch.setattr(config, "today", lambda settings=None: date(2031, 1, 2))
+    result, data = run_json("vault", "new-job", "--company", "X", "--role", "Y", "--date", "13/01")
+    assert result.exit_code == 2
+    assert "`--date 2031-01-02`" in data["error"]["fix"]
+
+
+def test_the_date_example_survives_broken_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A usage error still explains itself when the settings cannot be read."""
+
+    def broken(settings: object = None) -> date:
+        raise ConfigError("LANDED_TIMEZONE 无效。")
+
+    monkeypatch.setattr(config, "today", broken)
+    result, data = run_json("vault", "new-job", "--company", "X", "--role", "Y", "--date", "13/01")
+    assert result.exit_code == 2
+    assert f"`--date {date.today().isoformat()}`" in data["error"]["fix"]
 
 
 def test_a_number_out_of_range_says_the_range() -> None:

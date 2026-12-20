@@ -23,6 +23,7 @@ from landed_agent.schemas import (
     clean_company_name,
     company_link,
     plain_value,
+    salary_display,
     single_line,
     to_wikilink,
     wikilink_target,
@@ -448,3 +449,38 @@ def test_company_note_and_prep_use_the_clean_name() -> None:
 def test_timeline_text_drops_control_characters() -> None:
     entry = TimelineEntry(day=date(2026, 12, 20), text="收到\x0b邮件\u202e")
     assert entry.render() == "- **2026-12-20**：收到 邮件"
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        ("$180k - $235k", "$180k–$235k"),
+        ("$185k–$240k", "$185k–$240k"),
+        ("$180,000 - $235,000", "$180k–$235k"),
+        ("$185,500 - $240,000", "$185.5k–$240k"),
+        ("$1,000,000 - $2,000,000", "$1M–$2M"),  # round 4: millions in M, one unit for both
+        ("$1,250,000 - $1,500,000", "$1.25M–$1.5M"),
+        ("$900,000 - $1,200,000", "$0.9M–$1.2M"),
+        ("$900k - $1.2M", "$900k–$1.2M"),  # units as written are kept
+        ("$12,345,600 - $13,000,000", "$12,345,600 - $13,000,000"),  # not clean: as written
+        ("$180,050 - $200,000", "$180,050 - $200,000"),
+        ("$45.50 - $60", "$45.50 - $60"),
+        ("$0 - $200,000", "$0–$200k"),  # round 5: zero is `$0`
+        ("$0 - $500", "$0–$500"),
+        ("$50,000 - $1,500,000", "$50,000 - $1,500,000"),  # M only from a 100k low end
+        ("$100,000 - $1,500,000", "$0.1M–$1.5M"),
+        ("$180K to $235K", "$180k–$235k"),
+        ("$120000-150000", "$120k–$150k"),
+        ("€80k — €95k", "€80k–€95k"),
+        ("CAD 120k - 150k", "CAD 120k–150k"),
+        ("$45 - $60 / hour", "$45–$60 / hour"),
+        ("$180k-$235k + equity", "$180k–$235k + equity"),
+        ("2020 - 2024", "2020 - 2024"),  # two bare numbers: not a salary range
+        ("$150k+", "$150k+"),
+        ("Competitive", "Competitive"),
+        (None, None),
+    ],
+)
+def test_salary_display_follows_the_design_format(stored: str | None, shown: str | None) -> None:
+    """DESIGN_SYSTEM §7.6: `$185k–$240k` (en dash, no spaces); display only."""
+    assert salary_display(stored) == shown

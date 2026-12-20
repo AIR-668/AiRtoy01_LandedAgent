@@ -33,7 +33,7 @@
 
 ### 2.1 名称
 
-- 产品名 **Landed Agent**（两个单词，首字母大写）；口语简称 Landed。CLI 命令 `landed`，Python 包 `landed_agent`，仓库 `AIR01_LandedAgent`。
+- 产品名 **Landed Agent**（两个单词，首字母大写）；口语简称 Landed。CLI 命令 `landed`，Python 包 `landed_agent`，GitHub 仓库 `AiRtoy01_LandedAgent`（本地文件夹名 `AIR01_LandedAgent`）。
 - 不要写成：`LandedAgent`（仓库名除外）、`landed agent`、`Landed AI`、`LANDED`。
 - 一句话：*An AI job-search agent that helps you go from searching to landed.* ／「从找工作到上岸，一路帮你。」
 - 字标（v1 只用文字，无 logo 图片）：**Landed** 用 700 字重 + 品牌色，Agent 用 400 字重 + `ink-600`。终端横幅：`Landed Agent` 用 `ld.brand`，版本号用 `ld.muted`。
@@ -298,13 +298,21 @@ KPI 卡片内边距 `12px 16px`、间距 `12px`；callout 之间 1 个空行；�
 | 匹配分 | 0–100 的整数，不带 `%` 和 `/100` | `92`（表头写「匹配分」） |
 | 简历日期（唯一例外） | 英文月份缩写 + en dash | `Jan 2023 – Present` |
 
+### 7.7 固定用语
+
+同一个东西在所有界面（终端、晨报、doctor、开始页、命令说明）用同一个说法，不换同义词。
+
+| 说法 | 指什么 |
+| :--- | :--- |
+| 关键词和城市 | `Job_Preferences.md` 里的 `search.keywords` 和 `search.locations`，也就是岗位雷达的搜索条件。不写「关键词、地点」「搜索词」「地区」；签证、黑名单和薪资下限是筛选条件，不算在内，需要时另外点名 |
+
 ---
 
 ## 8. 各界面规范
 
 ### 8.1 终端（`rich`）
 
-**主题选择**：`LANDED_THEME=auto|dark|light|ansi|none`（默认 `auto`）。`auto` 先读 `COLORFGBG` 的最后一段：0–6 或 8 → `dark`，其他数字 → `light`；读不到就用 `ansi`（交给用户的终端配色，这样最安全）。设置了 `NO_COLOR` 或 stdout 不是 TTY 时不输出任何样式。
+**主题选择**：`LANDED_THEME=auto|dark|light|ansi|none`（默认 `auto`）。`auto` 先读 `COLORFGBG` 的最后一段：0–6 或 8 → `dark`，其他数字 → `light`；读不到就用 `ansi`（交给用户的终端配色，这样最安全）。设置了 `NO_COLOR` 或 stdout 不是 TTY 时不输出任何样式（`--help` 也一样：在终端里也没有粗体和暗色，`ui.no_style()`）。
 
 ```python
 # src/landed_agent/ui/theme.py —— 与 DESIGN_SYSTEM §3 / §8.1 一一对应，改色只改这里
@@ -381,7 +389,9 @@ ANSI = Theme({  # 跟随终端自身配色；.badge 变体与基础样式相同
 2. 进度：预计超过 2 秒的任务都要有进度提示。总数已知用进度条（`SpinnerColumn`、描述、`BarColumn(bar_width=30)`、`MofNCompleteColumn`、`TimeElapsedColumn`），总数未知只用 spinner；`transient=True`；描述写成「正在抓取 LinkedIn（2/4）」。进度输出到 **stderr**。
 3. **结果行（必须有）**：`✓` / `!` / `✗` + 结论，用 `ld.level.*` 样式，输出到 stdout。
 4. 详情：缩进 2 格。路径用 `ld.path`，可复制的命令用 `ld.cmd`。
-5. `下一步：…`（有下一步就写）。
+5. `下一步：…`（有下一步就写）。固定写成「下一步：」（全角冒号，`ui.NEXT_LABEL`；每个命令都用 `ui.print_next_step` 输出，不自己拼标签；要说明这一步是为哪一项时写成「下一步（简历母版等 2 项）：」，即 `context=`），折行后和冒号后的第一个字对齐；正文或提示行里有命令在冒号后放不下（例如很长的 `landed vault show <id>`）、比「下一步：」再缩进 2 格能放下时，「下一步：」单独一行，正文和提示行换到下一行、比「下一步：」再缩进 2 格；那里也放不下时不换，命令单独占一行超出也不断开。命令（`ld.cmd`，提示行里的也是）从不从中间断开；只有错误的三行（§7.3）用对齐的「下一步」一栏，不加冒号。
+
+**终端里的中文换行**（结果行、详情、警告、错误、下一步和 `--help` 用同一套规则，`ui.break_offsets`）：两个汉字之间、汉字和英文之间可以断开；英文单词、`<占位符>`、反引号里的命令、路径、短的「…」引号（16 个字以内）和完整的状态（`未通过 Rejected`、`已获 Offer`）不拆开；句末标点不放在行首，开括号不放在行尾；数字和后面的量词在一起（`3 项`），比较符号和数字在一起（`≤ 2`）；不出现只有一两个汉字的行（`全）`、`3 项` 会从上一行拉下几个字，变成 `录齐全）`、`确认 3 项`；前面是英文单词或反引号命令时，放得下就连它一起移下来：`` `landed doctor` 确认。``，而不是 `确认。` 单独一行）。折行的内容从第一行正文的位置开始，不回到第 0 列。一行放不下的命令和路径不拆开，单独占一行（可以直接复制）。
 
 **表格**：`Table(box=box.SIMPLE_HEAD, header_style="ld.th", show_edge=False, pad_edge=False)`；数字右对齐；长文本 `overflow="ellipsis", no_wrap=True, max_width=40`；最多 7 列。状态单元格写成 `Text.assemble((glyph, style), " ", (label, style))`，比如 `# OA`。tier A 渲染成 `" A "` 并用 `ld.tier.a`。终端宽度不够时按这个顺序删列：来源 → 地点 → 评级 → 匹配分（公司、岗位、状态、截止日始终保留）。`job_id` 从不删、从不截断：留着 `job_id` 这一列会把公司、岗位挤得比内容还窄时，它移到所在行的下一行单独显示（`ld.muted`，缩进 2 格；比终端还宽时折行），其余列再按上面的顺序删。表格为空时输出一行 muted 文字和下一步。
 
@@ -402,7 +412,7 @@ ANSI = Theme({  # 跟随终端自身配色；.badge 变体与基础样式相同
 
 不出现 Python 的类型名和格式串：`<bool>`、`<str>`、`<list[…]>`、`<int range> [x>=1]`、`<%Y-%m-%d>`、`{ref}`、`CHANNEL`。用法行里的参数也写占位符：`landed vault set-status [OPTIONS] <job_id> <状态>`。
 
-帮助文字先写中文，再写一句很短的英文：`时间线日期，默认今天。Timeline date.`（中文句末和英文之间自动补一个空格，方便折行）。最要紧的提醒放在最前面：`只预览：仍会联网，但不写入、不推送。`。补充说明另起一段（`\n\n`）；命令列表里只显示第一段。帮助文字按中文的习惯换行：两个汉字之间、汉字和英文之间都可以断开，英文单词和 `<占位符>` 不拆开；句末标点（。，、；：）」）不放在行首，开括号（（「）不放在行尾；不用「…」截断。不出现只有一两个汉字的行（段落末行也一样：`知。` 会从上一行拉下一两个字，变成 `送通知。`）。每个命令的 `--help` 在 60 列和 80 列下都要完整（`tests/test_cli_help.py` 逐个检查）。`--help -h` 写「显示帮助。Show this help.」。
+帮助文字先写中文，再写一句很短的英文：`时间线日期，默认今天。Timeline date.`（中文句末和英文之间自动补一个空格，方便折行）。最要紧的提醒放在最前面：`只预览：仍会联网，但不写入、不推送。`。补充说明另起一段（`\n\n`）；命令列表里只显示第一段。帮助文字按中文的习惯换行：两个汉字之间、汉字和英文之间都可以断开，英文单词和 `<占位符>` 不拆开；句末标点（。，、；：）」）不放在行首，开括号（（「）不放在行尾；不用「…」截断。不出现只有一两个汉字的行（段落末行也一样：`知。` 会从上一行拉下一两个字，变成 `送通知。`）。每个命令的 `--help` 在 60 列和 80 列下都要完整（`tests/test_cli_help.py` 逐个检查）。`--help -h` 写「显示帮助。Show this help.」。Typer 自动加的标记也写中文：`[必填]`、`[默认 auto]`、`[环境变量 NAME]`、`（已弃用）`。
 
 **用法错误**（值写错、缺参数、选项后面缺值、开关后面跟了值、未知的选项或子命令、多了参数）：和其他错误一样用 §7.3 的三行，标题「命令参数有误」，退出码 2，不显示 Click 的英文提示框；「下一步」指向出错的那个命令的 `--help`。全局选项（`--json`、`-v`、`--verbose`）写在子命令后面时，提示把它移到 `landed` 后面；其他错误不提全局选项。多了参数时，只有多出来的词像是前一个选项的值，才举加引号的例子（用这个选项本身）。`--json` 时 `code` 是 `usage_error`（命令自己定义的更具体：`invalid_date`、`invalid_stage`、`invalid_time` 等），`details` 的键见 INTERFACES.md「Usage errors」：`param`、`option`、`placeholder`、`value`、`allowed`、`extra`、`command`、`suggestions`；`landed --json vault` 这类缺子命令的情况，stdout 也只有这个 JSON。错误里引用的用户输入先转义控制字符（ESC 显示成 `\x1b`，双向控制符显示成 `\u202e`），不让它清屏、改颜色或打乱这一行；`details` 里保留原样。所有错误面板、警告和提示都这样转义（不只用法错误：笔记、网页、邮件里的文字也会出现在错误里）。
 
@@ -631,7 +641,7 @@ a.tag[href="#tier-C"] { color: var(--ld-tier-c-fg); background: var(--ld-tier-c-
 | G | 投递日 | `applied_date` | 12 | `yyyy-mm-dd` |
 | H | 最近邮件 | `last_email_date` | 12 | `yyyy-mm-dd` |
 | I | 地点 | `location` | 16–30 | 左对齐 |
-| J | 薪资 | `salary_range` | 14–22 | 左对齐 |
+| J | 薪资 | `salary_range`（按 §7.6 显示：`$185k–$240k`，笔记原文不改） | 14–22 | 左对齐 |
 | K | 来源 | `source` | 10–14 | 左对齐 |
 | L | 投递链接 | `apply_url` | 10 | 显示「打开」+ 超链接 |
 | M | 笔记 | `obsidian://open?…` | 10 | 显示「笔记」+ 超链接 |

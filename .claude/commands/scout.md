@@ -30,15 +30,18 @@ The command prints one JSON object. Fields:
 | `ok` | `true`, or `false` with `error.{code,what,why,fix}` |
 | `dry_run`, `backend` | the mode actually used (`openai` / `claude`) |
 | `vault` | absolute vault root. **Every path below is relative to it** (POSIX, e.g. `02_Jobs/….md`, `.landed/scout/…`); a path outside the vault (`score --out`) is absolute |
-| `queries`, `fetched`, `filtered_out`, `duplicates`, `new` | the funnel (searches run → postings → filtered → already known → new). `null` when the command does not know it (`ingest`; `score` knows only `fetched` / `new`) |
-| `scored`, `unscored`, `by_tier` | `by_tier` = `{A, B, C, Skip}` counts of the jobs scored in this call |
+| `queries`, `fetched`, `filtered_out`, `duplicates`, `new` | the funnel (searches run → postings → filtered → duplicates (the same posting twice, or seen before) → new). `null` when the command does not know it (`ingest`; `score` knows only `fetched` / `duplicates` / `new`; its `duplicates` are within the file only) |
+| `scored`, `unscored`, `by_tier` | `by_tier` = `{A, B, C, Skip}` counts of the jobs this call filed: every A/B with its note, every C/Skip marked seen. Jobs seen before, `failed` notes and `tracked` postings are not counted, so `A + B` always equals `created` |
 | `created`, `notes` | job IDs of new notes, `{job_id: "02_Jobs/….md"}` |
 | `companies`, `companies_created` | company notes linked (`03_Companies/….md`); the ones this call created |
 | `top` | up to 5 cards (A → C, best first): `key, tier, match_score, scores{skill,visa,salary}, company, title, location, is_remote, salary, source, url, apply_url, reason, hard_stop, job_id, note` (`job_id` / `note` are `null` for C) |
 | `skipped` | Skip cards (same fields), with `reason` = why it was skipped (the `hard_stop`, or the score below C) |
 | `rejected` | filtered jobs: `key, company, title, location, is_remote, source, url, salary, rule, reason` (`rule` ∈ company / keyword / level / remote / salary) |
 | `candidates` | new jobs not scored yet (dry run, or waiting in the packet) |
-| `already_seen` | jobs skipped because they were filed before |
+| `already_seen` | jobs the seen store knew (filed or marked seen before) |
+| `in_vault` | jobs the seen store did not know (it was lost) whose `/scout` note is finished in the vault (its `/scout 发现岗位` timeline entry and its company note are there) and still Discovered A/B with a match score. Marked seen again, the note is not changed |
+| `tracked` | `{job_id: "02_Jobs/….md"}` of notes the user already keeps for a posting found again: the same company + title (any city, any URL or none), or a URL that names one job: a job page (below the first path segment, a segment with a run of three or more digits that no listing segment such as `jobs`, `search`, `requisitions` follows, or a job-ID query key such as `gh_jid`, `jk`, `currentJobId`, `jobId`, `id`, `req` whose value has a digit; never a site root, listing or search such as `https://jobs.lever.co/contoso`, a Workday `/en-US/<site>`, Oracle `/sites/CX_1001/requisitions`, Taleo `/careersection/2/jobsearch.ftl`, `/en-us/2/jobs`, `/careers/current-openings`, `?location=…`, `?id=engineering`, `/jobs/search?geoId=…` or `/apply?ref=JR-1`), not shared by different jobs in the batch, and every note behind it the same job: one company name inside the other (`Contoso` / `Contoso Payments`) and close titles (once `Sr.`, `Jr.`, `Eng.`, `Mgr.`, `SWE` are expanded, one title's words all in the other's and ≥ 60 % of the words shared: `…, Payments` and `…, Platform` are two jobs). The listing URL is tried before the apply URL. When in doubt the posting is filed: a duplicate note is better than a lost job. Made with `vault new-job`, moved past Discovered, or given another tier by hand. Marked seen with that job ID, the note is never changed, and it is not in `created`, `by_tier` or `top` |
+| `failed`, `incomplete` | A/B jobs that were not filed (each reason is in `warnings`); `incomplete` = those whose job note is written but not its timeline entry or company note (「…的岗位笔记已写入 `<path>`，公司笔记没写成：…」). Not marked seen: re-running the same command retries them and finishes a half-written note without a second one |
 | `errors` | `{site: message}` per failed site; `scoring` when OpenAI scoring stopped |
 | `scoring_error` | `{code, what, why, fix}` when OpenAI scoring stopped half-way (e.g. `budget_exceeded`) |
 | `warnings`, `cost_usd`, `model` | non-fatal problems; OpenAI spend of this run (also booked in `llm_usage`) |
@@ -107,7 +110,10 @@ uv run landed --json scout ingest --packet <packet_path>
 `02_Jobs/` (diagnosis callout, sub-scores, timeline entry) and a company note in `03_Companies/`
 (seeded with first-seen date, source, role link and the JD's visa signal). Every scored job
 (A/B/C/Skip) is marked seen, so it is never scored again. A job you left out stays unscored.
-Re-running ingest is safe: jobs already filed count under `already_seen`.
+Re-running ingest is safe: jobs already filed count under `already_seen`, and a job note left
+by an interrupted ingest is finished, never duplicated. A posting the user already has a note
+for (`tracked`) is never filed again and its note is left as it is; after a lost seen store,
+a finished `/scout` note counts under `in_vault` (never 「这个评分包已入库过」).
 
 To score a raw jobs file again: `uv run landed --json scout score <raw_path> [--backend …]
 [--out PATH]` (not in the headless allow-list; interactive sessions only). It writes a packet (plus
@@ -142,7 +148,8 @@ funnel from the `run` result and everything else from the `ingest` result.
 
 - Headline: `新增 N 个岗位（A x · B y），已写入 02_Jobs/`. If nothing is new:
   `没有新岗位：抓取 N 个，都被过滤或之前已处理过`. A packet ingested twice:
-  `这个评分包已入库过：N 个岗位都已处理，没有新建笔记`. For a dry run:
+  `这个评分包已入库过：N 个岗位都已处理，没有新建笔记`. Only postings the user already tracks:
+  `没有新岗位：N 个是你已经在跟进的岗位，笔记没有改动`. For a dry run:
   `试运行完成：N 个新岗位待评分（没有写入笔记，也没有标记为已处理）`, then list the candidates
   (company — role, location · salary · source; `Remote` when remote without a location).
 - Funnel: `抓取 F → 过滤后 F−filtered → 去重后 new（新岗位）`, plus ` → 待评分 N` while jobs wait in
@@ -152,9 +159,23 @@ funnel from the `run` result and everything else from the `ingest` result.
 - Top cards: `[A]` badge, score right-aligned in 3 columns, details indented under the company.
   Card notes are vault-relative paths. Add the `≈` / `—` footnote only when a salary shows them.
 - Spend: `花费  $0.01（<model>）` when `cost_usd > 0`; below one cent `<$0.01`.
+- `已有笔记  <job_id>、…（你已经在跟进，没有改动）` when `tracked` is not empty (at most three IDs,
+  then ` 等 N 个`), plus `（另有 ）N 个之前由 /scout 建好（没有改动）` for `in_vault`. When those (and `in_vault` notes) are all it found: headline
+  `没有新岗位：找到的 N 个岗位都已有你的笔记` (`N 个岗位已有你的笔记，S 个之前已处理过` with `already_seen`)
+  and `下一步：landed vault show <job_id> 查看你已有的笔记`.
 - Problems: result glyph `!` instead of `✓`, then one `! <site> 抓取失败：<errors[site]>` line per
   failing site (one failing site never stops the others) and one shared `修复：` line; likewise
-  `scoring_error` and `warnings`.
+  `scoring_error` and `warnings`. With `failed`, the headline is `!` too: `新增 N 个岗位（…），已写入
+  02_Jobs/；<F>`, or `<F>（另有 S 个 C / Skip 已处理）` when nothing was filed, where `<F>` is
+  `F 个 A/B 岗位的笔记没写完` (all `incomplete`), `F 个 A/B 岗位没能建笔记` (none) or `F 个 A/B 岗位的
+  笔记没建成或没写完`; then `下一步：按上面的提示处理后重新运行 <the same command>，没写完的笔记会接着
+  写完` (`没建成笔记的岗位会重试` when none is half written, `没建成或没写完的笔记会重试并写完` when
+  mixed). When some notes were filed too, `下一步` stays `/tailor <job_id>` and a hint line under it
+  keeps the retry: `没写完的笔记：按上面的提示处理后重新运行 <the same command>，会接着写完` (the
+  command styled like every command, never split).
+- A `下一步` command (body or hint) too wide for the space after the label: when it fits two
+  columns in, `下一步：` stands alone and the rest starts below it there; otherwise the command
+  still starts a line of its own, whole.
 - Next step: `/tailor <job_id>` for the best A job (else the best B job). If jobs are still
   unscored, give the ingest command instead (step 2).
 
@@ -162,7 +183,8 @@ funnel from the `run` result and everything else from the `ingest` result.
 
 | `error.code` | Exit | What to do |
 | :--- | :--- | :--- |
-| `vault_error` | 1 | `Job_Preferences.md` is missing: run `bash scripts/setup.sh`, then fill it in. |
+| `vault_error` | 1 | `Job_Preferences.md` is missing (`setup.sh` leaves it out on purpose). Copy the example to `Job_Preferences.md` and edit it: run `cp -n vault/01_Profile_Base/Job_Preferences.example.md vault/01_Profile_Base/Job_Preferences.md` (`error.fix` has the exact line for this vault), then replace the keywords and locations with the user's own. |
+| `example_preferences` | 1 | `Job_Preferences.md` still runs the example's searches (the same keywords and locations as the fictional candidate in `vault_template`, whatever else was edited), so nothing was scraped. Ask the user for their target roles and cities, edit `search.keywords` / `search.locations`, then re-run. A `--fixture` run is never refused. |
 | `schema_invalid` | 4 | Preferences, packet or scores file is invalid: fix the fields listed in `error.details`, then re-run the same command. |
 | `llm_unavailable` | 1 | `--backend openai` without a key: re-run with `--backend claude` (or `auto`). |
 | `external_service` | 1 | Every site failed (rate limit or blocking): try later, or use fewer `sites` / smaller `results_per_search`. |

@@ -8,6 +8,7 @@ from dataclasses import FrozenInstanceError
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 import pytest
 import typer
@@ -510,3 +511,217 @@ def test_print_success_hangs_its_continuation_lines(
     assert len(lines) == 2
     assert lines[1].startswith("  ") and not lines[1].startswith("   ")
     assert all(line == line.rstrip() and cell_len(line) <= 80 for line in lines)
+
+
+# ── the three narrow-terminal examples (60 columns) ─────────────────────────────────────────
+
+
+def _at_60(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COLUMNS", "60")
+
+
+def test_brief_headline_at_60_columns_keeps_the_count_with_chinese(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`brief run --dry-run`: 「3 项」 was alone on the second line."""
+    _at_60(monkeypatch)
+    ui.print_info("晨报预览（没有写入）：7 天内 2 项截止或面试，待人工确认 3 项")
+    assert capsys.readouterr().out.splitlines() == [
+        "i 晨报预览（没有写入）：7 天内 2 项截止或面试，待人工",
+        "  确认 3 项",
+    ]
+
+
+def test_set_status_error_at_60_columns(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`vault set-status`: the title wrapped back to column 0 and 「未 / 通过」 were split."""
+    _at_60(monkeypatch)
+    err = LandedError(
+        "不能把状态从 已发现 Discovered 改为 未通过 Rejected，笔记没有做任何修改。",
+        why="已发现 Discovered 只能流转到：已定制 Tailored、未通过 Rejected、无回音 Ghosted",
+        fix="改成上面列出的状态之一，例如：`landed vault set-status litware Tailored`",
+        title="无法修改「Litware Cloud · Software Engineer II, Storage Services」的状态",
+    )
+    ui.print_error(err)
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == "✗ 无法修改「Litware Cloud · Software Engineer II, Storage"
+    assert lines[1] == "  Services」的状态"  # under the title, not at column 0
+    assert all(cell_len(line) <= 60 for line in lines), lines
+    text = "\n".join(lines)
+    assert text.count("未通过 Rejected") == 2  # each one whole on its line
+    assert not any(line.rstrip().endswith(("未", "未通过")) for line in lines), lines
+    assert not any(line.strip()[:1] in "，。、）" for line in lines[1:]), lines
+
+
+def test_doctor_row_at_60_columns_has_no_widow(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`landed doctor`'s row layout (cli_ops): 「全）」 was alone under the vault path."""
+    _at_60(monkeypatch)
+    prefix = Text("  ✓ vault        ")
+    ui.print_hanging(prefix, Text("/Users/user/Documents/vault001（11 个目录齐全）"), indent=17)
+    gmail = Text("  i Gmail        ")
+    ui.print_hanging(gmail, Text("未设置（可选）：还没有 credentials.json 和授权"), indent=17)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:2] == [
+        "  ✓ vault        /Users/user/Documents/vault001（11 个目",
+        "                 录齐全）",
+    ]
+    assert all(len(line.strip()) > 2 for line in lines), lines  # no 「全）」, 「和」 or 「授权」
+
+
+def test_a_widow_after_code_takes_the_code_along() -> None:
+    """At 80 columns the error's 下一步 column is 66 cells: 「确认。」 never ends alone."""
+    fix = (
+        "在 Obsidian 里打开 `01_Profile_Base/Job_Preferences.md`，把示例内容换成你的目标岗位、"
+        "城市和签证情况；改完运行 `landed doctor` 确认。"
+    )
+    lines = [line.plain for line in ui.wrap_text(fix, 66)]
+    assert lines[-1] == "`landed doctor` 确认。"
+    assert lines[-2].endswith("改完运行")
+    assert [line.plain for line in ui.wrap_text("请把邮件转给 recruiter 确认。", 22)] == [
+        "请把邮件转给",
+        "recruiter 确认。",  # a Latin word comes along the same way
+    ]
+    # it never empties the line above, and the code stays put when the two do not fit
+    for text, width in (("`landed doctor` 确认。", 15), ("先运行 `landed doctor` 确认。", 21)):
+        assert [line.plain for line in ui.wrap_text(text, width)][-2:] == [
+            "`landed doctor`",
+            "确认。",
+        ]
+
+
+def test_break_offsets_is_the_help_rule_too() -> None:
+    """One rule set: `--help` (fold mode) and results break the same Chinese text the same way
+    (fold mode only differs for a unit wider than the line)."""
+    text = "运行 `landed doctor` 查看全部岗位，再挑一个。"
+    assert ui.break_offsets(text, 16) == ui.break_offsets(text, 16, fold=True)
+    assert [line.plain for line in ui.wrap_text(text, 16)] == [
+        "运行",
+        "`landed doctor`",
+        "查看全部岗位，再",
+        "挑一个。",  # not 「一个。」 alone
+    ]
+    wide = "运行 `landed vault list --status Applied` 查看"
+    kept = [line.plain for line in ui.wrap_text(wide, 16)]
+    assert kept[1] == "`landed vault list --status Applied`"  # a result never splits a command
+    folded = Text(wide).divide(ui.break_offsets(wide, 16, fold=True))
+    # help (fold mode): a code span wider than the column breaks between its words, never inside
+    assert [line.plain.rstrip() for line in folded] == [
+        "运行 `landed",
+        "vault list",
+        "--status",
+        "Applied` 查看",
+    ]
+
+
+def test_print_next_step_uses_the_design_system_label(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _at_60(monkeypatch)
+    ui.print_next_step(
+        Text.assemble(
+            "运行 ", ("landed doctor", "ld.cmd"), " 确认每一项都通过，然后再打开 Obsidian 看晨报"
+        ),
+        hints=["提示\x1b[31m 一行"],
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert ui.NEXT_LABEL == "下一步："
+    assert lines[0].startswith("  下一步：运行 landed doctor 确认")
+    assert all(line.startswith(" " * 10) for line in lines[1:]), lines
+    assert lines[-1] == "          提示\\x1b[31m 一行"  # a hint goes through escape_controls
+
+
+def test_a_next_step_with_context_names_it_in_the_label(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`landed doctor`: 「下一步（简历母版等 2 项）：」, wrapped lines and hints after its colon."""
+    monkeypatch.setenv("COLUMNS", "80")
+    ui.print_next_step(
+        Text.assemble(("bash scripts/setup.sh", "ld.cmd")),
+        hints=["一行提示"],
+        context="简历母版等 2 项",
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "  下一步（简历母版等 2 项）：bash scripts/setup.sh"
+    assert lines[1] == " " * cell_len("  下一步（简历母版等 2 项）：") + "一行提示"
+
+
+LONG_ID = "contoso-payments-senior-backend-engineer-payments-20261219"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(((f"landed vault show {LONG_ID}", "ld.cmd"), " 查看你已有的笔记"), id="first"),
+        pytest.param(("按提示处理后运行 ", (f"landed vault show {LONG_ID}", "ld.cmd")), id="later"),
+    ],
+)
+def test_a_next_step_command_too_wide_for_the_label_gets_its_own_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], body: tuple[Any, ...]
+) -> None:
+    """At 80 columns 「  下一步：landed vault show <long id>」 is 86 cells: the label stands
+    alone, the command starts its own line (whole, nothing past column 80), hints follow it."""
+    monkeypatch.setenv("COLUMNS", "80")
+    ui.print_next_step(Text.assemble(*body), hints=["一行提示"])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "  下一步："
+    assert any(line.strip().startswith(f"landed vault show {LONG_ID}") for line in lines[1:])
+    assert all(line.startswith("    ") and cell_len(line) <= 80 for line in lines[1:]), lines
+    assert lines[-1] == "    一行提示"
+
+
+def test_a_next_step_that_fits_keeps_the_label_on_its_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    ui.print_next_step(Text.assemble(("landed vault show contoso-20261219", "ld.cmd"), " 查看"))
+    assert capsys.readouterr().out == "  下一步：landed vault show contoso-20261219 查看\n"
+
+
+def test_the_label_stays_when_the_command_is_too_wide_two_columns_in_too(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """At 60 columns the 76-cell command fits nowhere: moving the label would not help, so it
+    stays; the command is still whole on a line of its own."""
+    monkeypatch.setenv("COLUMNS", "60")
+    command = f"landed vault show {LONG_ID}"
+    ui.print_next_step(Text.assemble("按提示处理后运行 ", (command, "ld.cmd")))
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "  下一步：按提示处理后运行"
+    assert lines[1] == " " * 10 + command
+
+
+PACKET = ".landed/scout/2026-12-19_packet.json"
+
+
+@pytest.mark.parametrize("columns", [60, 80])
+def test_a_command_in_a_hint_is_never_split(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], columns: int
+) -> None:
+    """The scout retry hint styles its rerun as `ld.cmd`: whole, at the start of its own line.
+    At 80 columns it fits after the label; at 60 (67 cells with its comma) it fits nowhere, so
+    the label stays where it is and the line runs past the edge rather than split the command."""
+    monkeypatch.setenv("COLUMNS", str(columns))
+    rerun = f"landed scout ingest --packet {PACKET}"
+    hint = Text.assemble(
+        "没写完的笔记：按上面的提示处理后重新运行 ", (rerun, "ld.cmd"), "，会接着写完"
+    )
+    ui.print_next_step(Text.assemble(("/tailor tailspin-toys-20261219", "ld.cmd")), hints=[hint])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "  下一步：/tailor tailspin-toys-20261219"
+    assert any(line.startswith(" " * 10 + rerun) for line in lines), lines
+    if columns == 80:
+        assert all(cell_len(line) <= columns for line in lines), lines
+
+
+def test_no_style_follows_no_color_and_theme_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("LANDED_THEME", raising=False)
+    assert not ui.no_style()
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert ui.no_style()
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setenv("LANDED_THEME", "none")
+    assert ui.no_style()

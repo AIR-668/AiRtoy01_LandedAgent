@@ -10,7 +10,7 @@ Blocks (exit code 2, reason on stderr):
   * mutating GitHub API calls (`gh api -X DELETE|PUT|PATCH`, `gh repo|release delete`)
   * skipping git hooks (`--no-verify`, `git commit -n`, also quoted) — the privacy gate lives
     in the hooks
-  * `git commit` while the current branch is `main` or `develop`
+  * `git commit` while the current branch is `main`, `develop` or `version/*`
   * `git reset --hard` and `git clean -x/-X` (would wipe the ignored vault/ and .env)
   * deleting or moving the private `vault/` directory or anything inside it (rm, find -delete,
     git rm, mv, git mv)
@@ -231,6 +231,8 @@ def _text_rule_message(text: str, cwd: str) -> str:
 
 
 PROTECTED_BRANCHES = {"main", "develop"}
+# Each major version's release line (version/v1, …): fixes come in through fix/* branches.
+PROTECTED_PREFIXES = ("version/",)
 # Iron rule 1: the Master Résumé is the user's own record of facts. If Claude could edit it, a
 # fabricated "fact" would pass the fact audit, so agents may read it but never change it.
 MASTER_RESUME = "master_resume.md"
@@ -362,11 +364,17 @@ def current_branch(cwd: str) -> str:
 
 def _protected_branch_message(cwd: str) -> str:
     branch = current_branch(cwd)
-    if branch not in PROTECTED_BRANCHES:
+    folded = branch.casefold()  # macOS refs ignore case: Version/v1 moves version/v1
+    if folded not in PROTECTED_BRANCHES and not folded.startswith(PROTECTED_PREFIXES):
         return ""
+    if folded == "main":
+        return (
+            "direct commits to '" + branch + "' are not allowed. main only takes a version/vN "
+            "line (git merge --no-ff) after the maintainer has tested it and said OK."
+        )
     return (
         "direct commits to '" + branch + "' are not allowed. "
-        "Create a feature/* (or release/*, hotfix/*) branch and merge with --no-ff."
+        "Create a feature/* or fix/* branch from it and merge it back with --no-ff."
     )
 
 
@@ -1805,8 +1813,8 @@ def _git_push_message(positional: "list[str]", flags: "set[str]", words: "set[st
 def _git_flag_message(args: "list[str]", cwd: str) -> str:
     """Why a git call may not run: a force push or a push that deletes or prunes remote refs
     (iron rule 7), skipped hooks (the privacy gate), ``reset --hard``, ``clean -x/-X``,
-    ``git rm`` / ``git mv`` of vault/, or a commit while the current branch is main / develop
-    (the branch of the ``-C`` folder when one is given).
+    ``git rm`` / ``git mv`` of vault/, or a commit while the current branch is main / develop /
+    version/* (the branch of the ``-C`` folder when one is given).
 
     ``args`` are the shell's words, quotes and backslashes already removed, so a flag counts
     however it is written (``"--delete"``, ``'--force'``, ``\\--delete``, ``--"force"``, ``-"n"``,
