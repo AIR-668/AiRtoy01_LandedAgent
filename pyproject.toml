@@ -1,6 +1,6 @@
 [project]
 name = "landed-agent"
-version = "1.0.0a0"
+version = "1.0.0rc1"
 description = "An AI job-search agent that helps you go from searching to landed."
 readme = "README.md"
 license = "Apache-2.0"

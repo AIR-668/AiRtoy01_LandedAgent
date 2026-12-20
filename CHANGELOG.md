@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-20
+
+First release candidate of v1.0.0, tagged on `version/v1` for the maintainer to test.
+
 ### Added
 - Repository scaffold: `.gitignore` (vault, secrets, databases), `.editorconfig`, `NOTICE`, README stub.
 - Engineering contract `docs/CONTRIBUTING.md` (Git Flow, Conventional Commits, SemVer, iron rules).
@@ -183,3 +187,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   status` ignores the shell's `TZ`; paste-safe `resume preview` and `scout run --dry-run` hints;
   test browsers run in their own process group with a watchdog, so a killed test run never leaves
   a headless Chromium behind; the end-to-end rehearsal no longer depends on today's date.
+- `landed` starts on a base install (`uv sync` without extras): no module imports the `click`
+  package at start-up; every missing-component fix says `uv sync --all-extras` (a single
+  `uv sync --extra …` uninstalls the other extras).
