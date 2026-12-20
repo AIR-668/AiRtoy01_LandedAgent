@@ -148,8 +148,10 @@ else
   2. Settings > Branches > add protection rules for 'main', 'develop' and the pattern 'version/*':
        require a pull request (0 approvals), require status checks: ${CHECKS[*]},
        block force pushes, block deletions, do not enforce for admins.
-  3. Releases > Draft a new release > tag v1.0.0, paste the [1.0.0] section of CHANGELOG.md.
 MANUAL
+  if [ "$MAIN" -eq 1 ]; then
+    echo "  3. Releases > Draft a new release > tag v1.0.0, paste the [1.0.0] section of CHANGELOG.md."
+  fi
 fi
 
 [ "$DRY" -eq 1 ] && echo "${BOLD}dry-run finished; nothing was changed.${RESET}"
