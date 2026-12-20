@@ -60,7 +60,7 @@ flowchart LR
 | 🧭 岗位雷达 | `/scout` | 按你的求职偏好抓取新岗位，过滤、去重、按技能 / 签证 / 薪资打分，A / B 级岗位写进 `02_Jobs/` | 访问招聘网站；打分用 OpenAI 低价模型，或用 Claude |
 | ✂️ 定制简历 | `/tailor <job_id>` | 只用你母版简历里的事实改写措辞，事实审计通过后生成一页 PDF | 只用 Claude，不访问其他网站 |
 | 📨 辅助投递 | `/apply <job_id>` | 在独立的求职 Chrome 里填好申请表，停在提交前，等你决定 | 打开招聘网站；开放题草稿可选用 OpenAI |
-| 📬 邮件同步 | `/sync-gmail` | 只读你的 Gmail，识别确认信、OA、面试、拒信、Offer，更新岗位状态 | Gmail 只读；拿不准的邮件可选用 OpenAI 分类 |
+| 📬 邮件同步 | `/sync-gmail` | 只读你的 Gmail，识别确认信、OA、面试、拒信、Offer；证据充分时更新岗位状态，Offer 只提醒、由你确认 | Gmail 只读；拿不准的邮件可选用 OpenAI 分类 |
 | 🧠 面试准备 | `/prep <job_id>` | 搜索面经、抓取网页，生成带来源和倒计时复习计划的备战手册 | Tavily / Exa 搜索和网页；Claude 汇总 |
 
 `/morning-brief`（☀️ 晨报）每天把邮件同步、岗位雷达、面试准备串起来跑一遍，写出当天的晨报，
@@ -119,29 +119,31 @@ bash scripts/setup.sh
 2. `uv sync --all-extras` 安装全部 Python 依赖；
 3. 安装 Playwright Chromium（备用的 PDF 渲染器，也是投递时填表要用的浏览器驱动）；
 4. 把 `vault_template/` 复制成 `vault/`（已有的文件不动），并把 `Master_Resume.example.md`、
-   `Applicant_Profile.example.json` 复制成你要编辑的 `Master_Resume.md`、`Applicant_Profile.json`；
-5. 用 `.env.example` 创建 `.env`（权限 600）；
+   `Applicant_Profile.example.json` 复制成你要编辑的 `Master_Resume.md`、`Applicant_Profile.json`
+   （`Job_Preferences.example.md` 不复制，见下文）；
+5. 用 `.env.example` 创建 `.env`（权限 600；已有 `.env` 时不动它）；
 6. 安装 pre-commit 隐私钩子（阻止私人数据进入 Git）；
 7. 检查 `pango`。
 
-<!-- verify-after-merge: setup.sh no longer creates Job_Preferences.md (only Master_Resume.md and Applicant_Profile.json), so the count below is 2 -->
 最后几行应该类似（这些是脚本里固定的提示文字）：
 
 ```text
 ✓ 已用 vault_template/ 补齐 vault/（已有的文件不动）
-✓ 个人资料文件已就绪（新复制了 2 份 *.example.*；请改成你的真实信息）
+✓ 个人资料文件已就绪（新复制了 2 份 *.example.*，求职偏好除外；请改成你的真实信息）
 ✓ 已用 .env.example 创建 .env（chmod 600）；请填写你的 Key
 ✓ pre-commit 钩子已安装
 ! 没有找到 pango。修复：brew install pango。没有它时，简历 PDF 改用 Playwright Chromium 生成（RESUME_RENDERER=auto）。
 
 下一步
   1. 用 Obsidian 打开 ~/…/landed-agent/vault，启用 Dataview、Kanban 和 Tasks 插件。
-  2. 填写 .env（OPENAI_API_KEY 等，每个 Key 都可以不填），并修改 vault/01_Profile_Base/。
-  3. 运行：uv run landed doctor
+  2. 写你自己的求职偏好（/scout 和晨报按它抓取岗位）：复制示例，再改关键词、城市和签证情况。
+     cp -n vault/01_Profile_Base/Job_Preferences.example.md vault/01_Profile_Base/Job_Preferences.md
+  3. 填写 .env（OPENAI_API_KEY 等，每个 Key 都可以不填），并修改 vault/01_Profile_Base/。
+  4. 运行：uv run landed doctor
 ```
 
-`Job_Preferences.md`（求职偏好）不会自动创建，因为它决定 `/scout` 去哪里搜什么，必须由你亲自填写，
-见 §4.3。
+`Job_Preferences.md`（求职偏好）不会自动创建，因为它决定 `/scout` 去哪里搜什么，必须由你亲自填写。
+上面第 2 步就是复制它的命令，填法见 §4.3。
 
 **常见错误**
 
@@ -172,7 +174,7 @@ uv run landed doctor
 
 ```text
 Landed Agent 环境自检  2026-12-19 21:17
-✗ 有 1 项需要修复，对应的功能暂时用不了
+! 可以使用，有 4 项警告
 核心 Core
   ✓ Python       Python 3.12.16
   ✓ uv           已安装（定时晨报也能找到）
@@ -184,39 +186,82 @@ Landed Agent 环境自检  2026-12-19 21:17
             在 Obsidian 中把示例内容换成你的真实信息
   ! 申请资料     Applicant_Profile.json 仍是示例内容（虚构候选人）
       …
-  ✗ 求职偏好     未找到 Job_Preferences.md
+  ! 求职偏好     未找到 Job_Preferences.md：/scout 和晨报的岗位雷达不会运行
       修复：cp -n ~/…/vault/01_Profile_Base/Job_Preferences.example.md ~/…/vault/01_Profile_Base/Job_Preferences.md
-            从示例复制（不覆盖已有文件），再填入你的真实信息
+            复制示例（不覆盖已有文件），再改成你的关键词和城市
 凭证 Credentials
+  ✓ .env         ~/…/landed-agent/.env 已找到（只检查是否设置，不读取值）
   i OpenAI       未设置：评分与邮件分类改用 Claude，不花 OpenAI 额度
+      启用：open -e ~/…/landed-agent/.env
+            需要时填 OPENAI_API_KEY（platform.openai.com/api-keys）
   ✓ LLM 预算     今天 $0.00 / 上限 $2.00
   ! 面经搜索     未设置搜索密钥：/prep 不会搜索网上的面经
+      …
   i Gmail        未设置（可选）：还没有 credentials.json 和授权
+      启用：uv run landed setup gmail
+            需要同步 Gmail 时再设置（只读授权）
   …
 浏览器 Browser
   ✓ Chromium     Playwright Chromium 已安装
   i WeasyPrint   未找到 pango，简历 PDF 改用 Chromium 渲染
+      启用：brew install pango
   i 求职 Chrome  求职 Chrome 没有打开（只有 /apply 需要）
+      启用：uv run landed chrome launch
 自动化 Automation
   i 定时晨报     未安装：不会每天自动生成晨报（可选，只读，不会投递）
+      启用：uv run landed schedule install --time 08:00
   ✓ Claude Code  已安装（定时晨报也能找到）
   …
-结果：11 项正常 · 6 项可选未启用 · 3 项警告 · 1 项需要修复
+结果：11 项正常 · 6 项可选未启用 · 4 项警告 · 0 项需要修复
 ✓ 正常  i 可选未启用  ! 警告（能用，但有限制）  ✗ 需要修复
-  下一步（求职偏好）：cp -n ~/…/vault/01_Profile_Base/Job_Preferences.example.md …
+  下一步（简历母版）：open 'obsidian://open?vault=vault&file=01_Profile_Base%2FMaster_Resume'
 ```
 
 怎么读：
 
 - `✓` 正常；`i` 可选功能还没启用，没有坏；`!` 能用，但有限制；`✗` 坏了，对应的功能用不了。
-- 每个 `!` 和 `✗` 下面都有一条「修复」命令，在仓库根目录直接复制运行。最后一行「下一步」是最该先做的那一条。
-- 有 `✗` 时退出码是 1。
+- 每个 `!` 和 `✗` 下面都有一条「修复」命令，`i` 下面是一条「启用」命令（想用这个功能时再运行），都在仓库根目录
+  直接复制运行。最后一行「下一步」是最该先做的那一条。
+- 有 `✗` 时退出码是 1；只有 `!` 和 `i` 时是 0。
 
-<!-- verify-after-merge: landed doctor warns when an explicit LANDED_TIMEZONE differs from the system time zone and prints the exact .env line to write -->
-`landed doctor` 还会检查时区：如果你在 `.env` 里明确写了 `LANDED_TIMEZONE`，而它和 Mac 的系统时区不同，
-这里会给出一条警告，并直接写出要放进 `.env` 的那一行（见 §5.2）。
+**时区一行**：「自动化」一组里有时会多一行「时区」。晨报的日期、「今天」和倒计时都按 `LANDED_TIMEZONE` 计算，
+它默认跟随 Mac 的系统时区（§5.2），所以一般不会出现这一行。会出现的情况：
+
+- 你明确设置了 `LANDED_TIMEZONE`，并且和系统时区一致：`✓ 时区  America/New_York（与系统一致）`。
+- 你明确设置了 `LANDED_TIMEZONE`，但和系统时区不同（例如 `.env` 里还留着旧版本的那一行，见 §5.2）：
+  给出警告，并写出要改成的那一行：
+
+  ```text
+    ! 时区         晨报日期按 LANDED_TIMEZONE（America/Los_Angeles），系统时区是 America/New_York
+        修复：open -e ~/…/landed-agent/.env
+              改成 LANDED_TIMEZONE=America/New_York
+  ```
+
+  这个值是在终端里 `export` 的时，修复会写成 `export LANDED_TIMEZONE=America/New_York`，并提醒你把 shell 配置里那一行也改掉。
+- 你没有设置 `LANDED_TIMEZONE`，而 Landed 找不到 Mac 的时区名、只知道当前的 UTC 偏移（例如终端里设置了
+  `TZ=IST-5:30` 这种写法）：只能暂按最近的整小时计算，所以给出警告：
+
+  ```text
+    ! 时区         本机时区（UTC+05:30）不是整小时，暂按 UTC+06:00 计算，「今天」在午夜前后可能差
+                   半小时
+        修复：open -e ~/…/landed-agent/.env
+              加一行 LANDED_TIMEZONE=America/Los_Angeles，换成你的时区
+  ```
+
+  偏移是整小时时，这一行写的是「没有找到本机时区的名字，暂按当前偏移（…）计算，夏令时切换后会差一小时」。
+  按提示在 `.env` 里写上你的 IANA 时区名（例如 `LANDED_TIMEZONE=Asia/Kolkata`）之后，这个警告就不再出现。
 
 在 Claude Code 里也可以输入 `/setup-check`：它运行同一个自检，先给结论，再逐条解释 `!` 和 `✗`，最后给出一条下一步命令。
+
+提反馈时要写版本号（§12），查看方法：
+
+```bash
+uv run landed --version
+```
+
+```text
+landed 1.0.0
+```
 
 ---
 
@@ -224,19 +269,26 @@ Landed Agent 环境自检  2026-12-19 21:17
 
 ### 3.1 把 `vault/` 作为仓库打开
 
-1. 打开 Obsidian，选择「打开本地文件夹作为仓库」（英文界面为 *Open folder as vault*）。
-2. 选中 Landed Agent 文件夹里的 **`vault`** 子文件夹（不是仓库根目录）。
+1. 打开 Obsidian。第一次打开时会看到一个欢迎窗口，右侧列着几种打开方式；找到「打开本地文件夹作为仓库」
+   （英文界面为 *Open folder as vault*）这一行，点它右边的「打开」（*Open*）按钮。
+   已经打开过别的仓库时，先点左侧边栏最下方的仓库名（*Vault profile*）→「管理仓库…」（*Manage vaults…*），
+   就能回到这个窗口。
+2. 在弹出的访达窗口里，选中 Landed Agent 文件夹里的 **`vault`** 子文件夹（不是仓库根目录），点「打开」。
 3. 如果 Obsidian 询问是否信任这个仓库的作者，选择信任，否则第三方插件无法启用。
 
 <!-- screenshot-wanted: Obsidian start screen with "Open folder as vault" highlighted and the vault/ folder selected -->
 
-打开后先看 `00_Dashboard/👋 从这里开始.md`：它介绍每个文件夹，并带你在示例数据里逛一圈。
+打开成功后，左侧文件列表里是 `00_Dashboard`、`01_Profile_Base` 这些文件夹。先看 `00_Dashboard/👋 从这里开始.md`：
+它介绍每个文件夹，并带你在示例数据里逛一圈。
 
 ### 3.2 安装并启用 Dataview、Kanban、Tasks
 
-1. 打开 **设置 → 第三方插件**，关闭 **受限模式**（Restricted mode）。
-2. 点 **浏览**，依次搜索、安装并启用：**Dataview**、**Kanban**、**Tasks**。
-3. 在 Dataview 的设置里打开 **Enable JavaScript Queries**（总控台的各个区块都需要它）。
+1. 打开 **设置**（左下角的齿轮）→ 左侧菜单 **第三方插件**（*Community plugins*）。页面上写着受限模式
+   （*Restricted mode*）开着时，点 **开启第三方插件**（*Turn on community plugins*），把受限模式关掉。
+2. 点 **浏览**（*Browse*），在搜索框里依次搜 **Dataview**、**Kanban**、**Tasks**：点进插件页面 →
+   **安装**（*Install*）→ 装好后同一个页面上的 **启用**（*Enable*）。三个都装好后，回到「第三方插件」页面，
+   「已安装插件」列表里这三项右边的开关都应该是打开的。
+3. 在「已安装插件」列表里点 Dataview 右边的齿轮，打开 **Enable JavaScript Queries** 开关（总控台的各个区块都需要它）。
 4. 回到 `🎯 求职总控台`，应该看到 KPI 卡片和表格，而不是代码块。
 
 <!-- screenshot-wanted: Obsidian Settings > Community plugins with Dataview, Kanban and Tasks installed and enabled, and the Dataview "Enable JavaScript Queries" toggle -->
@@ -248,9 +300,11 @@ Landed Agent 环境自检  2026-12-19 21:17
 
 可选：在 **设置 → 外观** 里关闭 **显示行内标题**（Show inline title），总控台和晨报顶部就不会再显示一遍文件名。
 
-<!-- verify-after-merge: notes may carry an optional cssclasses property and landed vault validate accepts it -->
-你自己写的笔记也可以加可选的 `cssclasses` 属性（例如 `cssclasses: [landed-note]`）来套用同样的版式，
-`landed vault validate` 不会因此报错。
+Landed Agent 新建的岗位笔记和公司笔记（`/scout`、`landed vault new-job`）会在属性里带一行
+`cssclasses: [landed-note]`，让这个片段给标题和表格套上统一的版式；晨报和备战手册也一样。这一项是可选的：
+删掉它，或换成你自己的类名（写成列表，和 `tags` 一样，例如 `cssclasses: [landed-note, my-style]`），
+`landed vault validate` 都不会报错；以前建的、没有这一行的笔记也照样有效，Landed 不会替它们补上。
+只有写成列表以外的东西（例如 `cssclasses: {a: 1}`）时，`vault validate` 才会提示「`cssclasses` 应为字符串列表」。
 
 ### 3.4 你会看到什么
 
@@ -359,7 +413,7 @@ uv run landed resume facts
 改好格式之后，没有 ID 的那一行只会给出警告并被忽略：
 
 ```text
-✓ 母版简历解析完成：1 段经历，4 条事实
+✓ 母版简历解析完成：1 段经历，3 条事实
   …
 ! 第 16 行：这一行没有 [id]，已忽略：「- Improved performance signif…」
 ```
@@ -403,8 +457,7 @@ EEO 自愿披露项和常见筛选问题的回答。打开它，把每个值换�
 
 ### 4.3 `Job_Preferences.md`：求职偏好
 
-<!-- verify-after-merge: setup.sh does not create Job_Preferences.md; the user copies it with cp -n -->
-从示例复制一份（`-n` 表示已有文件时不覆盖），然后在 Obsidian 里编辑：
+`setup.sh` 不会替你创建这个文件。从示例复制一份（`-n` 表示已有文件时不覆盖），然后在 Obsidian 里编辑：
 
 ```bash
 cp -n vault/01_Profile_Base/Job_Preferences.example.md vault/01_Profile_Base/Job_Preferences.md
@@ -428,9 +481,20 @@ cp -n vault/01_Profile_Base/Job_Preferences.example.md vault/01_Profile_Base/Job
 | `scoring.weights` | 技能 / 签证 / 薪资三项权重，加起来为 1 | 默认 0.5 / 0.3 / 0.2 |
 | `scoring.tier_thresholds` | 达到多少分算 A / B / C，低于 C 记为 Skip | 默认 85 / 70 / 55 |
 
-<!-- verify-after-merge: /scout and the brief's job radar refuse with code example_preferences until Job_Preferences.md is edited -->
-在你改动之前（内容还和示例一样），`/scout` 和晨报里的岗位雷达会拒绝运行，错误码是
-`example_preferences`：示例偏好是虚构候选人的，用它去搜只会浪费时间和额度。改好后再运行即可。
+只要 `search.keywords` 和 `search.locations`（关键词和城市）还和示例一样，哪怕别的字段已经改过，
+`/scout` 都会拒绝运行（错误码 `example_preferences`），在发出任何请求之前就停下：示例偏好是虚构候选人的，
+用它去搜只会浪费时间和额度。终端里看到的是：
+
+```text
+✗ 求职偏好还是示例内容
+  发生了什么  `Job_Preferences.md` 仍用示例的关键词和城市（虚构候选人），没有抓取新岗位。
+  为什么      搜索用的关键词和城市、评分标准都来自这个文件；用示例内容只会抓到虚构候选人要的岗位。
+  下一步      在 Obsidian 里打开 `01_Profile_Base/Job_Preferences.md`，把关键词和城市换成你自己的，
+              再运行 `landed doctor` 确认。
+```
+
+晨报不会因此中断：岗位雷达这一步显示「已跳过」，其他步骤照常运行（§6.1）。`landed doctor` 的「求职偏好」
+一项也会提示。把关键词和城市换成你自己的之后再运行即可。
 
 ### 4.4 STAR 故事
 
@@ -457,8 +521,10 @@ uv run landed prep star --company "Fabrikam AI"
   ───────────────────────────────────────────────────────
   Googleyness                 STAR_迁移事故复盘   强 0.69
                               STAR_幂等协议分歧
-  Leadership                  STAR_结算账本重构   强 0.87
+  General Cognitive Ability   STAR_结算账本重构   强 0.69
+                              STAR_幂等协议分歧
   …
+  下一步：生成备战手册：landed prep run fabrikam-ai-senior-software-engineer-ml-platform-20261208
 ```
 
 ### 4.5 常见错误
@@ -468,7 +534,7 @@ uv run landed prep star --company "Fabrikam AI"
 | `数据格式不符合要求`（`resume facts`） | 日期、ID 或条目标题格式不对 | 按错误里列出的行号逐条改，见 §4.1 |
 | `这一行没有 [id]，已忽略` | 要点没有写 ID | 加上 `[条目id.序号]`；只是备注的话可以放进 `%% … %%` |
 | `缺少求职偏好` / `未找到 Job_Preferences.md` | 还没从示例复制 | 运行 §4.3 的 `cp -n` 命令 |
-| `example_preferences` | 求职偏好还是示例内容 | 改成你的关键词、地点和薪资下限 |
+| `求职偏好还是示例内容`（`example_preferences`） | 关键词和城市还和示例一样 | 把关键词和城市换成你自己的（§4.3） |
 | STAR 故事没有出现在匹配结果里 | `type` 还是 `template` | 改成 `type: star` |
 
 ---
@@ -494,6 +560,8 @@ uv run landed prep star --company "Fabrikam AI"
   LANDED_ENV_FILE=~/secrets/landed.env uv run landed doctor
   ```
 
+  这样运行时，所有设置都从这个文件读，但写在它里面的 `APPLY_MODE=auto` 不会生效，投递一律按 assist 处理（§6.5）。
+
 - 检查当前设置（密钥只显示是否设置，不显示值）：
 
   ```bash
@@ -512,13 +580,13 @@ uv run landed prep star --company "Fabrikam AI"
   APPLY_MODE               assist
   …
   NOTIFY_CHANNELS          macos
+  …
+  配置来源  ~/…/landed-agent/.env
   ```
 
   文件路径用 `uv run landed config paths` 查看（§7.3）。
 
 ### 5.2 每个变量的用途、来源和费用
-
-<!-- verify-after-merge: LANDED_TIMEZONE defaults to the system time zone (was America/Los_Angeles) and is commented out in .env.example -->
 
 | 变量 | 用途 | 默认值 | 从哪里获取 | 费用 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -550,12 +618,19 @@ uv run landed prep star --company "Fabrikam AI"
 
 Webhook 地址和机器人 token 都是密钥：Landed Agent 从不打印它们。
 
+> [!NOTE]
+> **从旧版本升级：检查 `LANDED_TIMEZONE`**。旧版的 `.env.example` 里有一行没有注释掉的
+> `LANDED_TIMEZONE=America/Los_Angeles`，而 `setup.sh` 不会改动已有的 `.env`。只要你的 `.env` 里还有这样一行
+> （行首没有 `#`），它就继续生效：明确写出的值总是优先，不会改成跟随系统时区。你本来就在这个时区，就不用管它；
+> 想跟随 Mac 的系统时区，就在这一行行首加 `#` 或删掉它；想用别的时区，就把值改成你的 IANA 时区名。
+> 这个值和系统时区不同时，`landed doctor` 的「时区」一项会提示，并写出要改成的那一行（§2.4）。
+
 下面这几个变量只在终端里临时设置，不写进 `.env`：
 
 | 变量 | 用途 |
 | :--- | :--- |
 | `LANDED_ENV_FILE` | 改从另一个文件读取设置（见 §5.1） |
-| `LANDED_HOME` | 在别的目录运行 `landed` 时，指定 Landed Agent 文件夹的位置 |
+| `LANDED_HOME` | 在别的目录运行 `landed` 时，指定 Landed Agent 文件夹的位置（指向别的文件夹时 `APPLY_MODE=auto` 不生效，见 §6.5） |
 | `LANDED_THEME` | 终端配色：`auto` / `dark` / `light` / `ansi` / `none` |
 | `NO_COLOR` | 设置后终端输出不带颜色 |
 | `LANDED_ASCII` | `LANDED_ASCII=1` 时把 `✓ → …` 这类符号换成 ASCII |
@@ -571,8 +646,12 @@ Webhook 地址和机器人 token 都是密钥：Landed Agent 从不打印它们�
    OPENAI_API_KEY=sk-…
    ```
 
-3. **在 OpenAI 的控制台里设置用量上限**：在组织或项目的计费 / 用量限制设置里设一个每月预算，
-   并打开接近上限时的邮件提醒。如果你的账户是预付费的，充值的余额本身就是一道硬上限，只充少量（例如 $5）即可。
+3. **在 OpenAI 的控制台里设置用量上限**：打开组织设置，选中你为 Landed Agent 建的项目，进入它的 **Limits** 页。
+   页面上有两个要填的框：**Monthly spend limit**（每月花费上限，例如 $5）和 **Alert when spend reaches**
+   （花到多少时发邮件提醒）。想让它真的拦住请求，再打开 **Enforce a hard limit**；不打开时它只记账、发提醒，
+   不会停掉请求。即使打开了，拦截也不是即时的，记下的花费可能略超上限。整个组织的上限在组织设置的 **Limits** 页的
+   **Spend** 一栏。预付费账户的余额用完后请求会被拒绝（同样可能稍有延迟），但 **自动充值**（Auto recharge）
+   默认是打开的：想把余额当作上限，就关掉自动充值，或者给它设一个每月上限。
    <!-- screenshot-wanted: OpenAI platform billing / usage limits page with a monthly budget set (no account details visible) -->
 4. 再设本机的每日上限（第二道保险）：
 
@@ -620,7 +699,7 @@ Webhook 地址和机器人 token 都是密钥：Landed Agent 从不打印它们�
 **第 1 步：创建项目**
 
 1. 打开 Google Cloud 控制台（console.cloud.google.com），登录你要同步的 Google 账号。
-2. 点顶部的项目选择器 →「新建项目」。
+2. 点页面顶部、Google Cloud 标志右边显示项目名的那个下拉按钮（项目选择器），在弹出的窗口里点「新建项目」。
 3. 项目名称随意（例如 `landed-agent`），「位置」保持默认 →「创建」。
 4. 创建完成后，在项目选择器里**切换到这个新项目**（后面的步骤都在这个项目里做）。
 
@@ -638,12 +717,19 @@ Webhook 地址和机器人 token 都是密钥：Landed Agent 从不打印它们�
 **第 3 步：配置 OAuth 同意屏幕**
 
 新版控制台里这一页叫 **Google Auth Platform**（「品牌塑造 / 目标对象 / 客户端 / 数据访问」几个子页面）；
-旧版叫「API 和服务」→「OAuth 同意屏幕」。内容是一样的：
+旧版叫「API 和服务」→「OAuth 同意屏幕」。内容是一样的。
+
+从左侧菜单打开「Google Auth Platform」→「品牌塑造」（*Branding*）。这个项目第一次进来时，页面上写着
+「Google Auth Platform 尚未配置」（*Google Auth platform not configured yet*），点「开始」（*Get Started*）。
+向导会依次让你填：应用信息（应用名称、用户支持邮箱）→ 目标对象（用户类型）→ 联系信息（开发者联系邮箱）→
+完成（勾选同意《Google API 服务：用户数据政策》，*I agree to the Google API Services: User Data Policy*）→
+「继续」→「创建」。创建好之后，再到「目标对象」（*Audience*）页添加测试用户、到「数据访问」（*Data Access*）页
+添加范围。每一项这样填：
 
 1. 应用名称随意（例如 `Landed Agent`），用户支持邮箱和开发者联系邮箱都选你自己的 Gmail 账号。
 2. 用户类型（目标对象）选 **外部（External）**。
 3. 发布状态保持 **测试（Testing）**，不要点「发布应用」。
-4. 在「测试用户」里点「添加用户」，**添加你自己的 Gmail 账号**。不在测试用户列表里的账号无法完成授权
+4. 在「目标对象」页的「测试用户」里点「添加用户」，**添加你自己的 Gmail 账号** →「保存」。不在测试用户列表里的账号无法完成授权
    （浏览器会提示 access_denied）。
 5. 「数据访问」/「范围」→「添加或移除范围」→ 搜索 `gmail.readonly` →
    **只勾选** `https://www.googleapis.com/auth/gmail.readonly` →「更新」→「保存」。
@@ -658,6 +744,9 @@ Webhook 地址和机器人 token 都是密钥：Landed Agent 从不打印它们�
 2. 应用类型选 **桌面应用（Desktop app）**，名称随意 →「创建」。
    选成「Web 应用」时 Landed Agent 会提示类型不对，需要重新创建。
 3. 在弹出的窗口里点「下载 JSON」。下载的文件名类似 `client_secret_1234….apps.googleusercontent.com.json`。
+   **这个窗口只出现一次**：Google 只在创建客户端的那一刻让你看到和下载完整的客户端密钥，之后控制台只显示它的
+   最后 4 位。关掉窗口前没有下载的话，最简单的办法是在「客户端」页面删掉这个客户端，再按本步重新创建一个。
+   创建好的客户端会出现在「客户端」页面的「OAuth 2.0 客户端 ID」列表里。
 4. 把它放进 **Landed Agent 文件夹（有 README.md 的那一层）**，并改名为 `credentials.json`。
    macOS 的访达默认隐藏扩展名，改名时只输入 `credentials`，否则会变成 `credentials.json.json`。
    想放在别处时，在 `.env` 里设置 `GMAIL_CREDENTIALS_PATH=~/…/credentials.json`。
@@ -693,15 +782,16 @@ uv run landed setup gmail
 uv run landed gmail status
 ```
 
-还没授权时：
+还没开始设置时（两个文件都没有）：
 
 ```text
 Gmail 授权状态
-  ✗  OAuth 客户端  未找到 credentials.json
-  ✗  授权文件      未找到 token.json
+  i  OAuth 客户端  未找到 credentials.json
+  i  授权文件      未找到 token.json
      同步          回溯 14 天 · 已处理邮件 0 封
-✗ 尚未授权，暂时不能同步 Gmail
-  下一步：按 docs/USER_GUIDE.md「配置凭证」创建 Desktop OAuth 客户端，然后运行 `landed setup gmail`
+i 未设置（可选）：还没有 credentials.json 和授权
+  下一步：需要同步 Gmail 时，按 docs/USER_GUIDE.md「配置凭证」创建 Desktop OAuth 客户端，然后运行
+          `landed setup gmail`（只读授权）
 ```
 
 一切正常时输出类似：
@@ -711,8 +801,9 @@ Gmail 授权状态
   ✓  OAuth 客户端  credentials.json
   ✓  授权文件      token.json · 权限 600
   ✓  权限范围      gmail.readonly（只读）
-     同步          回溯 14 天
+     同步          回溯 14 天 · 已处理邮件 0 封
 ✓ 已授权（只读），可以同步 Gmail
+  下一步：想确认授权的是哪个邮箱：`landed gmail status --check-account`
 ```
 
 想再确认授权的是哪个邮箱时加 `--check-account`。它会联网读取一次邮箱地址（只读，Gmail 的
@@ -738,7 +829,11 @@ uv run landed gmail sync --dry-run
 **哪些邮件会改岗位状态**
 
 只有证据充分时才会自动改状态：邮件属于这个岗位的 Gmail 线程、来自公司自己的域名，或者来自招聘系统并且
-写明了公司全称和岗位。其他邮件一律放进当天晨报的「待人工确认」，由你决定。
+写明了公司全称和岗位。其他邮件和看不准的邮件都不会自动改状态，会列在当天晨报「待人工确认」下面的
+「邮件待确认」里，由你确认。
+
+Offer 是例外：同步**从不**自动把岗位改成 Offer。看起来像 Offer 的邮件一律列在「邮件待确认」里，状态不变；
+你核实后自己运行 `uv run landed vault set-status <job_id> Offer`（§6.7）。拒信、OA 和面试邀请在证据充分时照常自动更新。
 
 <!-- verify-after-merge: a mail that looks like both an interview/OA invite and a rejection/offer is never applied automatically and shows under 「邮件待确认」 in the briefing -->
 一封邮件同时像面试 / OA 邀请、又像拒信或 Offer 时，也不会自动改状态，而是出现在晨报的「邮件待确认」里。
@@ -761,8 +856,8 @@ uv run landed gmail sync --no-llm
 **授权 7 天后失效：如何重新授权**
 
 OAuth 应用处于 **测试（Testing）** 状态时，Google 签发的 refresh token **7 天后失效**。失效后同步会提示
-「Gmail 授权已过期或已被撤销」（错误码 `missing_credential`），`landed gmail status` 会显示
-「授权已过期，暂时不能同步 Gmail」。这时重新运行一次即可：
+「Gmail 授权已过期或已被撤销」（错误码 `missing_credential`）。`landed gmail status` 默认不联网，
+看不出授权已经失效；加 `--check-account` 时它会去 Gmail 问一次，失效时显示 ✗ 和重新授权的命令。这时重新运行一次即可：
 
 ```bash
 uv run landed setup gmail
@@ -865,8 +960,14 @@ uv run landed notify test --channel slack
 
 可选参数：`--skip-gmail`（不同步邮件）、`--skip-scout`（不抓新岗位）、`--no-notify`（不推送）。
 
-<!-- verify-after-merge: until Job_Preferences.md is edited, the brief's job radar step refuses with example_preferences -->
-还没改好 `Job_Preferences.md` 时，岗位雷达这一步会因为 `example_preferences` 停下，其他步骤照常运行。
+还没有 `Job_Preferences.md`，或者它的关键词和城市还和示例一样（`example_preferences`）时，岗位雷达这一步
+不会抓取，在运行记录里显示为 `!` 已跳过，并附上修复方法；其他步骤照常运行。例如：
+
+```text
+    ! 岗位雷达    已跳过：Job_Preferences.md 仍用示例的关键词和城市（虚构候选人），没有抓取新岗位
+                  修复：在 Obsidian 里打开 `01_Profile_Base/Job_Preferences.md`，把关键词和城市换成
+                        你自己的，再运行 `landed doctor` 确认。
+```
 
 Claude 最后用不超过 6 行告诉你：结论、最近的截止和面试、新的 A / B 岗位、待人工确认几项、失败的步骤和修法、晨报路径。
 想先离线看看效果：
@@ -881,8 +982,8 @@ i 晨报预览（没有写入）：7 天内 2 项截止或面试，待人工确�
   - Fabrikam AI · 电话面试 2026-12-22（还剩 3 天）
   - Tailspin Payments · OA 截止 2026-12-24（还剩 5 天）
   - 待人工确认 3 项：需要你决定
-  - 新岗位 2 个：B 1 · C 1
-  …
+  - 状态变化：Fabrikam AI → 初面
+  - 新岗位 1 个：C 1
     i Gmail 同步  已跳过（--skip-gmail）
     i 岗位雷达    已跳过（--skip-scout）
     i 面试准备    没有新的 OA / 面试邀请
@@ -915,11 +1016,11 @@ uv run landed vault list --tier A
 
 ```text
 岗位（2）
-公司                岗位                              评级   匹配分   状态           截止/面试日
-──────────────────────────────────────────────────────────────────────────────────────────────
-Tailspin Payments   Senior Backend Engineer, Payme…   [A]        90   # OA           2026-12-24（还剩 5 天）
+公司                岗位                          评级   匹配分   状态       截止/面试日
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Tailspin Payments   Senior Backend Engineer, P…   [A]        90   # OA       2026-12-24（还剩 5 天）
   tailspin-payments-senior-backend-engineer-payments-core-20261210
-Fabrikam AI         Senior Software Engineer…         [A]        88   ☎ Screen       2026-12-22（还剩 3 天）
+Fabrikam AI         Senior Software Engineer, …   [A]        88   ☎ Screen   2026-12-22（还剩 3 天）
   fabrikam-ai-senior-software-engineer-ml-platform-20261208
 共 2 个岗位，按发现日期从新到旧排列。
 ```
@@ -943,22 +1044,27 @@ Fabrikam AI         Senior Software Engineer…         [A]        88   ☎ Scre
 ```text
 ✓ 简历已生成：1 页 · 模板 modern_clean · chromium · 事实审计通过（15 条）
   vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf
-  ATS 关键词覆盖  …
-  关键词                定制前   定制后
-  ─────────────────────────────────────
-  Replication             ✓        ✓
-  Rust                    ✗        ✗
+  ATS 关键词覆盖  38% → 38%
+  关键词                  定制前   定制后
+  ───────────────────────────────────────
+  Storage Services          ✗        ✗
+  Replication               ✓        ✓
+  On-Call                   ✓        ✓
+  C++                       ✗        ✗
+  Rust                      ✗        ✗
   …
   岗位  ✎ Tailored
-  下一步  `landed resume preview vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf`
-  生成预览图
+  下一步  `landed resume preview vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf` 生成预览图
 ```
+
+「定制前」「定制后」两列一样，说明这几个缺口在母版里本来就没有，简历也不会替你补上（零编造）。
 
 同时，岗位笔记的「匹配度诊断」写入 ATS 关键词覆盖的前后对比，状态从 🆕 已发现 Discovered 变成 📄 已定制 Tailored，Excel 也会刷新。
 
-<!-- verify-after-merge: the résumé PDF file name equals the job note's file name -->
-简历 PDF 和岗位笔记同名：笔记 `02_Jobs/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.md` 对应
-`99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf`。
+<!-- verify-after-merge: on develop today the default PDF name is <build date>_<Company>_<Role>.pdf (resume_engine.default_pdf_name); the unmerged fix/resume-gmail work names it after the job note (<note name>.pdf). After that merges, say here that the PDF has the job note's file name (02_Jobs/<name>.md ↔ 99_Attachments/Resumes/<name>.pdf). -->
+简历 PDF 保存在 `99_Attachments/Resumes/`，文件名是「日期_公司_岗位.pdf」，例如
+`99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf`；岗位笔记的
+`resume_pdf` 会指向它。
 
 示例岗位定制出来的简历（虚构候选人）：
 
@@ -976,8 +1082,12 @@ Fabrikam AI         Senior Software Engineer…         [A]        88   ☎ Scre
 **事实审计会拦下什么**
 
 ```text
+  无法追溯的内容
+  位置                                 问题                        说明
+  ──────────────────────────────────────────────────────────────────────────────────────────────────
+  …
 ✗ 简历事实核查未通过
-  发生了什么  事实审计未通过：7 处内容无法追溯到母版简历
+  发生了什么  事实审计未通过：5 处内容无法追溯到母版简历
   为什么      简历零编造：每条内容都必须能在 Master_Resume.md 的事实中找到依据。
   下一步      按表格逐条改写或删除，再运行 `landed resume audit`；不会生成 PDF。
 ```
@@ -993,7 +1103,15 @@ Fabrikam AI         Senior Software Engineer…         [A]        88   ☎ Scre
 **其他情况**
 
 - 岗位已经投递过（Applied 或之后）时，`build` 会以退出码 5 停下：那份简历可能已经发出去了。Claude 会把当前
-  的 `resume_pdf` 给你看并询问；你同意后才会用 `--replace` 重新生成（旧 PDF 保留，新文件名加 `_v2`）。
+  的 `resume_pdf` 给你看并询问；你同意后才会用 `--replace` 重新生成（旧 PDF 会保留，新文件另存一份，
+  同名时加 `_v2`）。终端里看到的是：
+
+  ```text
+  ✗ 需要你确认后才能继续
+    发生了什么  这个岗位已经是「OA」状态，简历可能已经投出
+    为什么      重新生成会把笔记里的 resume_pdf 换成新文件，之后就看不出当时投的是哪一版。
+    下一步      确认要换成新简历时加 --replace（旧 PDF 会保留，新文件另存一份）。
+  ```
 - 想自己看看 PDF 第一页的样子：`uv run landed resume preview <PDF 路径>`，PNG 会放在 PDF 旁边。
 
 ### 6.4 启动独立的求职 Chrome
@@ -1008,8 +1126,9 @@ uv run landed chrome launch
 成功时显示「求职 Chrome 窗口已启动：…」，下一步是「在求职 Chrome 窗口里登录招聘网站，然后运行
 landed apply preflight <job_id>」。
 
-1. 在**这个新窗口**里登录招聘网站（LinkedIn、Greenhouse、Workday 等）。这个窗口不会带上你日常浏览器的
-   登录状态和保存的密码，这是有意的。
+1. 屏幕上会多出一个新的 Chrome 窗口，里面是一个新标签页。它用的是单独的用户目录，所以没有你平时的
+   书签、扩展、登录状态和保存的密码，这是有意的；你平时用的 Chrome 窗口不受影响。在**这个新窗口**里登录招聘网站
+   （LinkedIn、Greenhouse、Workday 等），之后投递都在这个窗口里进行，投递过程中不要关掉它。
 2. 也可以让 Claude 帮你启动，但 `chrome launch` 每次都会弹出权限确认。
 3. 检查状态（只读）：
 
@@ -1033,8 +1152,12 @@ landed apply preflight <job_id>」。
 > - 用 `/apply` 时保持 Claude Code 默认的权限模式（需要确认的操作都会弹窗）。**不要**切换到 `acceptEdits`、
 >   `bypassPermissions` 这类自动批准的模式，也不要用跳过权限的参数启动 Claude Code：
 >   最终提交的确认就是那个权限弹窗。
-> - `APPLY_MODE=auto` 只有写在项目自己的 `.env` 里才生效；在命令前面加 `APPLY_MODE=auto` 这类环境变量会被忽略，
->   按 assist 处理。auto 模式下，页面上只要有验证码、登录、开放题或任何需要你处理的内容，照样会停下来等你。
+> - v1.0 以 assist 为主：不经过你，什么都不会提交。`APPLY_MODE=auto` 只在一种情况下生效：从你用 `setup.sh`
+>   装好的这个源码文件夹运行，并且这个值写在文件夹根目录你自己的 `.env` 里（一个普通文件）。下面这些情况一律按
+>   assist 处理，并提示「APPLY_MODE=auto 已忽略」：在命令前面加 `APPLY_MODE=auto` 这类环境变量；`LANDED_HOME`
+>   或当前目录里的另一个 `pyproject.toml` 把项目文件夹换成了别处；`LANDED_ENV_FILE` 指向别的文件；`.env` 是
+>   符号链接或硬链接，或者放在 vault 里面；用 `uv tool install` 这类方式安装的 `landed`（不是从源码文件夹运行）
+>   永远是 assist。auto 模式下，页面上只要有验证码、登录、开放题或任何需要你处理的内容，照样会停下来等你。
 > - 定时任务和其他无人值守运行**永远不会投递**：`landed apply` 在那里直接拒绝（`headless_not_allowed`）。
 
 ```text
@@ -1067,7 +1190,7 @@ landed apply preflight <job_id>」。
 | :--- | :--- |
 | 修改 | 你直接在 Chrome 窗口里改；或者告诉 Claude 某个问题的回答（它用 `--answer "<key>=<你的原话>"` 填入），或同意用刚才看到的草稿（`--use-drafts`）。每次都会重新生成核对清单，再问你一次 |
 | 放弃 | 运行 `apply abort`，什么都不会提交 |
-| 提交 | 只有在你看过这份清单、明确说「提交」之后才会进行。Claude 会先告诉你：接下来会弹出一个 Claude Code 权限确认，**批准它就是最终提交**。一次性确认码 30 分钟内有效、只能用一次 |
+| 提交 | 只有在你看过这份清单、明确说「提交」之后才会进行。Claude 会先告诉你：接下来会弹出一个 Claude Code 权限确认，**批准它就是最终提交**。弹窗里写着要运行的命令 `uv run landed --json apply submit <job_id> --nonce …`：允许就提交，拒绝就什么都不提交。一次性确认码 30 分钟内有效、只能用一次 |
 
 提交前页面会再检查一次；页面变了、找不到提交按钮或确认码过期时，什么都不会点，Claude 会告诉你怎么处理
 （通常是在 Chrome 里处理好，再重新开始第 2 步）。你在权限弹窗里拒绝，也什么都不会提交。
@@ -1093,9 +1216,10 @@ uv run landed apply resolve litware-cloud-software-engineer-ii-storage-services-
 
 确认没有投出去时用 `--not-submitted`，然后可以重新开始。不确定时什么都不做，**不要再提交一次**（可能会投两次）。
 
-<!-- verify-after-merge: a per-job lock makes a second /apply on the same job fail with apply_busy -->
-同一个岗位同时只能有一个 `/apply` 在进行：另一个会话再对它运行 `/apply` 会得到 `apply_busy`，等前一个结束
-（或 `apply abort`）再试。
+同一个岗位同一时间只能运行一条投递命令（`apply start` / `submit` / `abort` / `resolve`）：比如一个会话正在填表，
+另一个会话对同一个岗位运行 `/apply`，后者会立刻停下，提示「这个岗位正在处理」（错误码 `apply_busy`），
+什么都不会改。这是为了防止重复投递，或者覆盖刚记下的提交结果。等前一条命令结束后再试；想看当前进度，运行
+`uv run landed apply preflight <job_id>`。
 
 **不用 Claude，在终端里投递**：在你自己的终端里运行下面的命令，填好后会显示同样的核对界面，并让你选
 `1 提交   2 修改   3 放弃（默认）`，直接回车就是放弃：
@@ -1130,9 +1254,13 @@ uv run landed apply start litware-cloud-software-engineer-ii-storage-services-20
   STAR      4/4 个价值观有故事（Google 风格 · 按关键词匹配），缺口 0 个
   复习计划  7 项任务
   今天要做  通读本手册和来源，标出不熟的题；限时练 3 道与岗位相关的 Coding 题（每道 ≤ 45 分钟）
+  公司笔记  03_Companies/Fabrikam AI.md（已更新）
   …
   ! 已忽略 2 条没有来源链接的条目（…）：每条结论都必须带来源。
-  ! 1 个页面疑似提示注入（example.org）：不计入多源印证；只有这些页面提到的题目不会排进「优先准备」和练习任务。
+  …
+  ! 1 个页面疑似提示注入（example.org）：不计入多源印证；只有这些页面提到的题目不会排进「优先准备」
+    和练习任务。
+  …
   下一步：在 Obsidian 打开手册，按「倒计时计划」复习；
           岗位详情：landed vault show fabrikam-ai-senior-software-engineer-ml-platform-20261208
 ```
@@ -1144,32 +1272,63 @@ uv run landed apply start litware-cloud-software-engineer-ii-storage-services-20
 
 ### 6.7 面试之后：更新状态
 
-大多数状态变化由 `/sync-gmail` 根据邮件自动完成。你自己知道结果时（例如电话里得知进入终面），手动更新：
+大多数状态变化由 `/sync-gmail` 根据邮件自动完成，Offer 除外：Offer 邮件只会列在晨报的「邮件待确认」里，
+状态不变，你核实后自己改成 Offer（`uv run landed vault set-status <job_id> Offer`）。你自己知道结果时
+（例如电话里得知进入终面），也这样手动更新：
 
 ```bash
 uv run landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-20261208 Onsite --note "电话面试通过，约了终面"
 ```
 
 ```text
-✓ 已把「Fabrikam AI · Senior Software Engineer, ML Platform」从 Screen 改为 Onsite
+✓ 已把「Fabrikam AI · Senior Software Engineer, ML Platform」从 初面 Screen 改为 终面 Onsite
   vault/02_Jobs/2026-12-08_Fabrikam-AI_Senior-Software-Engineer-ML-Platform.md
   时间线  - **2026-12-19**：状态 Screen → Onsite（电话面试通过，约了终面）
-  下一步：`landed vault show fabrikam-ai-senior-software-engineer-ml-platform-20261208` 查看完整时间线
+  下一步：landed vault show fabrikam-ai-senior-software-engineer-ml-platform-20261208 查看完整时间线
 ```
 
-状态只能按顺序流转：`Discovered → Tailored → Applied → OA / Screen → Onsite → Offer`，任何状态都可以转到
-`Rejected` 或 `Ghosted`。跳步时会被拒绝，并告诉你可以改成哪些状态：
+状态只能按顺序流转：`Discovered → Tailored → Applied → OA / Screen → Onsite → Offer`（OA 和 Screen 之间可以互转）。
+还没结束的岗位随时可以改成 `Rejected` 或 `Ghosted`；`Ghosted` 之后对方又回音了，可以再改成 OA、Screen、Onsite
+或 Offer；`Offer` 之后只能改成 `Rejected`（Offer 被撤回或你拒绝了）；`Rejected` 是终点。跳步时会被拒绝，
+并告诉你可以改成哪些状态：
 
 ```text
 ✗ 无法修改「Contoso Robotics · Backend Engineer」的状态
   发生了什么  不能把状态从 已发现 Discovered 改为 终面 Onsite，笔记没有做任何修改。
   为什么      已发现 Discovered 只能流转到：已定制 Tailored、未通过 Rejected、无回音 Ghosted
-  下一步      改成上面列出的状态之一；…
+  下一步      改成上面列出的状态之一，例如：
+              `landed vault set-status contoso-robotics-backend-engineer-20261219 Tailored`
+              确实要改成 Onsite（例如手动纠错）时加上 `--force`，时间线会注明
+              「手动改，跳过了状态检查」：
+              `landed vault set-status contoso-robotics-backend-engineer-20261219 Onsite --force`
 ```
 
-<!-- verify-after-merge: vault set-status --date cannot be in the future (error code future_date) -->
-`--date` 可以补记过去的日期（例如 `--date 2026-12-17`），但不能是将来的日期（`future_date`）。
-`--force` 只用于你自己的手动纠错，时间线会注明 manual override。投递记录不要用 `set-status` 改，用 `/apply`。
+`--date` 可以补记过去的日期（例如 `--date 2026-12-17`），但不能晚于今天（按 `LANDED_TIMEZONE` 算）：
+时间线记的是这次变化发生的那一天。写了将来的日期时什么都不会改（错误码 `future_date`）：
+
+```text
+✗ 命令参数有误
+  发生了什么  `--date 2026-12-25` 还没到，状态没有修改
+  为什么      时间线日期是这次变化发生的那一天，不能晚于今天（2026-12-19，时区 America/Los_Angeles）。
+  下一步      写实际发生的那一天，或去掉 `--date` 用今天；将来的面试或截止日写进笔记的 `next_deadline`。
+```
+
+`--force` 只用于你自己的手动纠错（例如一个岗位被误标成了 Rejected）：它跳过状态检查，时间线那一行的括号里
+会注明「手动改，跳过了状态检查」，输出里也会多一行提醒：
+
+```bash
+uv run landed vault set-status adatum-health-senior-backend-engineer-claims-platform-20261205 Screen --force --note "误标为未通过，其实还在初面"
+```
+
+```text
+✓ 已把「Adatum Health · Senior Backend Engineer, Claims Platform」从 未通过 Rejected 改为 初面 Screen
+  vault/02_Jobs/2026-12-05_Adatum-Health_Senior-Backend-Engineer-Claims-Platform.md
+  时间线  - **2026-12-19**：状态 Rejected → Screen（误标为未通过，其实还在初面；手动改，跳过了状态检查）
+! 这次修改跳过了状态检查，时间线里已注明是手动改的。
+  下一步：landed vault show adatum-health-senior-backend-engineer-claims-platform-20261205 查看完整时间线
+```
+
+投递记录不要用 `set-status` 改，用 `/apply`（§6.5）。
 
 ---
 
@@ -1186,7 +1345,7 @@ uv run landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-
 | `/scout` | 🧭 抓取 → 过滤 → 去重 → 评分 → A / B 岗位写进 `02_Jobs/` | `--dry-run`、`--limit N`、`--backend auto\|openai\|claude` | 招聘网站；OpenAI 或 Claude |
 | `/tailor <job_id>` | ✂️ 零编造、一页、对 ATS 友好的简历 PDF | `--template modern_clean\|compact_pro` | Claude |
 | `/apply <job_id>` | 📨 填表，停在提交前，等你确认（§6.5） | 无 | 招聘网站；可选 OpenAI 草稿 |
-| `/sync-gmail` | 📬 只读同步邮件，更新状态和截止日，导出 Excel，提示要准备的面试 | `--days N`、`--dry-run` | Gmail（只读）；可选 OpenAI |
+| `/sync-gmail` | 📬 只读同步邮件，更新状态和截止日（Offer 由你确认），导出 Excel，提示要准备的面试 | `--days N`、`--dry-run` | Gmail（只读）；可选 OpenAI |
 | `/prep <job_id>` | 🧠 带来源的面经情报、STAR 映射、倒计时复习计划 | `--stage OA\|Screen\|Onsite`、`--date YYYY-MM-DD` | Tavily / Exa、网页；Claude |
 | `/morning-brief` | ☀️ 同步、雷达、面试准备、晨报、一条通知（从不投递） | `--skip-gmail`、`--skip-scout`、`--no-notify` | 同上，全部只读 |
 
@@ -1262,9 +1421,13 @@ Senior Backend Engineer, Payments Core @ Tailspin Payments
   状态         # OA
   评级         [A]
   匹配分       90（技能 5 · 签证 4 · 薪资 4）
+  地点         Seattle, WA (hybrid)
+  薪资         $180k–$235k
   …
   截止/面试日  2026-12-24 OA 截止（还剩 5 天）
-  面试准备     [[04_Interviews/2026-12-24_Tailspin-Payments_OA_Prep]]
+  简历         vault/99_Attachments/Resumes/2026-12-12_Tailspin-Payments_Senior-Backend-Engineer-Payments-Core.pdf
+  面试准备     vault/04_Interviews/2026-12-24_Tailspin-Payments_OA_Prep.md
+  笔记         vault/02_Jobs/2026-12-10_Tailspin-Payments_Senior-Backend-Engineer-Payments-Core.md
 时间线（4）
   2026-12-17  收到在线测评（OA）邀请，截止 2026-12-24，时长 90 分钟（2 道 Coding + 1
               道系统设计简答）。状态 Applied → OA
@@ -1273,8 +1436,8 @@ Senior Backend Engineer, Payments Core @ Tailspin Payments
 ✓ 原始 JD 已归档
 ```
 
-<!-- verify-after-merge: --jd-file only reads JD files from allowed places in the vault (vault/.landed/jd/) and refuses secrets -->
-手动添加一个岗位。JD 原文要先放进 `vault/.landed/jd/`：`--jd-file` 只读这个文件夹里的文件，并且拒绝读取密钥文件。
+手动添加一个岗位。JD 原文要先放进 vault 的 JD 文件夹 `vault/.landed/jd/`：`--jd-file` 只读这个文件夹
+（及其子文件夹）里的文件。
 
 ```bash
 mkdir -p vault/.landed/jd
@@ -1292,6 +1455,26 @@ uv run landed vault new-job --company "Contoso Robotics" --role "Backend Enginee
   下一步：/tailor contoso-robotics-backend-engineer-20261219
 ```
 
+`--jd-file` 指向这个文件夹以外的文件（例如「下载」文件夹里的）时，命令会拒绝，什么都不创建（错误码
+`jd_file_not_allowed`），并直接给出复制命令：
+
+```text
+✗ 命令参数有误
+  发生了什么  不能读取 JD 文件 `/Users/user/Downloads/contoso-backend.md`，什么都没有创建
+  为什么      `--jd-file` 只读 vault 的 JD 文件夹 `/Users/user/landed-agent/vault/.landed/jd/` 里的
+              文件（符号链接按它指向的位置算）；别处的文件可能是私密文件（例如 `~/.ssh` 里的密钥），
+              不会被存进笔记。
+  下一步      先复制到 vault 的 JD 文件夹：
+              `mkdir -p '/Users/user/landed-agent/vault/.landed/jd' && cp '/Users/user/Downloads/contoso-backend.md' '/Users/user/landed-agent/vault/.landed/jd/'`
+              再改用复制后的文件：
+              `--jd-file '/Users/user/landed-agent/vault/.landed/jd/contoso-backend.md'`
+              也可以不传 `--jd-file`，之后把 JD 粘贴进笔记。
+```
+
+照着运行那两条命令即可（去掉两边的反引号）。即使放进了 JD 文件夹，看起来像密钥或数据库的文件
+（例如 `.env`、`*.pem`、`*.db`、`token.json`、隐藏文件夹里的文件）、内容里有私钥或 OAuth 密钥的文件、
+符号链接和硬链接也会被拒绝；超过 1 MiB 的文件会提示太大（`jd_file_too_large`）。
+
 `set-status` 的输出见 §6.7。看板和 Excel：
 
 ```text
@@ -1300,7 +1483,7 @@ i 投递进度看板已是最新：7 张卡片，分布在 6 列
 ```
 
 ```text
-✓ 已导出 7 个岗位（已发现 1 · 已定制 1 · 已投递 1 · 在线测评 1 · 初面 1 · 未通过 2）
+✓ 已导出 7 个岗位（已发现 2 · 已定制 1 · 已投递 1 · 在线测评 1 · 初面 1 · 未通过 1）
   ~/…/vault/99_Attachments/Exports/tracker.xlsx
 ```
 
@@ -1317,9 +1500,15 @@ Excel 是只读派生：状态变化后会自动重新导出，在 Excel 里改�
 | `landed resume preview <PDF>` | 把 PDF 某一页渲染成 PNG | `--out`、`--page N` |
 | `landed resume templates` | 列出简历模板和示例图 | 无 |
 
-<!-- verify-after-merge: resume build/preview --out only write under vault/99_Attachments/Resumes/ or vault/.landed/; resume facts --out only under vault/.landed/ -->
-`--out` 只能写进 vault 里的固定位置：`resume build` 和 `resume preview` 只能写到 `vault/99_Attachments/Resumes/`
-或 `vault/.landed/` 下面，`resume facts` 只能写到 `vault/.landed/` 下面。不写 `--out` 时用默认位置即可。
+<!-- verify-after-merge: on develop today resume --out may also write outside the vault; only the suffix rule, 01_Profile_Base/ and the three protected folders are refused (cli_resume._check_output, protected_paths). The unmerged fix/resume-gmail work limits build/preview --out to vault/99_Attachments/Resumes/ or vault/.landed/, facts --out to vault/.landed/resume/ or vault/.landed/facts*.json, and makes `resume preview` of a PDF outside the vault ask for --out. Re-check after that merges and add those rules here. -->
+`--out` 一般不用写，默认位置就是对的：带 `--job` 的 PDF 放进 `vault/99_Attachments/Resumes/`，预览图放在 PDF 旁边，
+`/tailor` 把事实库写到 `vault/.landed/facts.json`。要自己写 `--out` 时：
+
+- 文件名必须以这个命令的扩展名结尾（`build` 是 `.pdf`，`preview` 是 `.png`，`facts` 是 `.json`）；
+- 不能写进 `01_Profile_Base/`（母版简历和申请资料只由你本人编辑）；
+- 不能写进 `vault/.landed/apply/`、`vault/.landed/intel/` 和 `vault/99_Attachments/Receipts/`：那里是 `/apply` 的
+  投递进度、`/prep` 的搜索结果和投递回执，会被拒绝（错误码 `path_not_allowed`），什么都不写；
+- 带 `--job` 时，PDF 只能放在 `vault/99_Attachments/Resumes/` 里。
 
 `facts`、`audit`、`build` 的输出见 §4.1 和 §6.3。其他几个：
 
@@ -1371,9 +1560,26 @@ i 可用渲染器：chromium
 - 有新岗位：`新增 2 个岗位（B 2），已写入 02_Jobs/`，下一步是 `/tailor <job_id> 为最匹配的岗位定制简历`；
 - 没有 OpenAI Key：`已生成评分包：12 个新岗位等待 Claude 评分`，下一步是在 Claude Code 里运行 `/scout` 完成评分；
 - 试运行：`试运行完成：12 个新岗位待评分（没有写入笔记，也没有标记为已处理）`；
-- 什么都没有：`没有新岗位：抓取 40 个，都被过滤或之前已处理过`。
+- 什么都没有：`没有新岗位：抓取 40 个，都被过滤或之前已处理过`；
+- 找到的岗位你都已经有笔记了：`没有新岗位：找到的 3 个岗位都已有你的笔记`（这些笔记不会被改动，也不会重复建）。
+
+结论下面是漏斗和被过滤掉的原因，例如（测试用的虚构岗位）：
+
+```text
+✓ 试运行完成：5 个新岗位待评分（没有写入笔记，也没有标记为已处理）
+  漏斗    抓取 12 → 过滤后 7 → 去重后 5（新岗位）
+  过滤掉  职级 2 · 公司黑名单 1 · 薪资 1 · 关键词 1；重复 2
+  待评分的新岗位（5）
+  公司                岗位                                地点           薪资
+  ───────────────────────────────────────────────────────────────────────────────────
+  Contoso Payments    Senior Backend Engineer, Payments   Seattle, WA    $180k–$230k
+  Fabrikam Cloud      Software Engineer II, Platform      Remote         ≈$177k–$208k
+  …
+  ≈ 按时薪/月薪折算成年薪 · — 表示 JD 没写薪资
+```
 
 A / B 岗位会建笔记和公司笔记；C / Skip 只标记为已处理，不建笔记。需要签证担保而 JD 明确不担保的岗位一律记为 Skip。
+关键词和城市还和示例一样时，`scout run` 不会抓取，以 `example_preferences` 停下（§4.3）。
 
 还没有求职偏好时：
 
@@ -1392,22 +1598,25 @@ A / B 岗位会建笔记和公司笔记；C / Skip 只标记为已处理，不�
 | :--- | :--- | :--- |
 | `landed setup gmail` | 引导完成 Gmail 只读授权（只由你本人在终端运行） | `--force`（重新授权）、`--no-browser`（只打印链接） |
 | `landed gmail status` | 检查授权状态，默认不联网 | `--check-account`（联网读取授权的邮箱，打码显示） |
-| `landed gmail sync` | 只读同步最近 N 天的求职邮件，更新岗位状态 | `--days N`、`--dry-run`、`--no-llm` |
+| `landed gmail sync` | 只读同步最近 N 天的求职邮件，更新岗位状态（Offer 除外，见下） | `--days N`、`--dry-run`、`--no-llm` |
 | `landed gmail classify <邮件.json>` | 离线调试：用保存的邮件 JSON 试跑分类和岗位匹配 | 无 |
 
 `setup gmail` 和 `gmail status` 的输出见 §5.4。`gmail sync` 结束时的第一行类似
-「Gmail 同步完成：更新 2 个岗位 · 1 封新邮件待你确认」；试运行时是「试运行：将更新 2 个岗位 · 1 封邮件待你确认」；
+「Gmail 同步完成：更新 2 个岗位 · 1 封新邮件待你确认」；试运行时是「试运行：将更新 2 个岗位 · 1 封邮件待你确认（没有写入任何文件）」；
 没有新邮件时是「没有新的求职邮件（扫描 30 封，28 封已处理过）」。
 
-`gmail classify`（用测试用的虚构邮件）：
+`gmail sync` 从不自动把岗位改成 Offer：Offer 邮件只列在「邮件待确认」里，由你核实后运行
+`uv run landed vault set-status <job_id> Offer`（§6.7）。
+
+`gmail classify` 只显示每封邮件被分成哪一类，不改任何岗位（下面用的是测试用的虚构邮件）：
 
 ```text
 ✓ 已分类 13 封邮件（只用本地规则）：12 封通过预过滤
   日期         发件域名                主题         分类                   置信度   证据 · 岗位
   ─────────────────────────────────────────────────────────────────────────────────────────
   2026-12-18   hackerrankforwork.com   Woodgrove…   OA 邀请                   97%   ats · woodgrove…
-  2026-12-16   adatum.example          Update on…   拒信                      94%   thread · adatum…
-  2026-12-19   fabrikam-hr.example     Your offe…   Offer                     97%   name · fabrikam…
+  2026-12-17   myworkday.com           Thank you…   申请确认                  94%   ats · woodgrove…
+  2026-12-19   hire.lever.co           Your appl…   申请确认                  94%   ats · litware-c…
   …
 ```
 
@@ -1508,14 +1717,14 @@ uv run landed schedule install --time 08:00
   日志      ~/…/landed-agent/logs/daily
   …
   取消      uv run landed schedule uninstall
-  下一步：bash scripts/run_daily.sh --dry-run  预览定时任务会运行的命令（不会真的运行）
+  下一步：bash scripts/run_daily.sh --dry-run
+          预览定时任务会运行的命令（不会真的运行）
 ```
 
 想换时间，用新的 `--time` 再运行一次（显示「已更新每日晨报」）。时间是 Mac 的本地时间，24 小时制。
 
-<!-- verify-after-merge: LANDED_TIMEZONE now defaults to the system time zone, so the 08:00 schedule and the briefing's "today" agree unless LANDED_TIMEZONE is set explicitly -->
-晨报里的「今天」默认也按 Mac 的系统时区计算，所以 08:00 的任务写的就是当天的晨报；只有你在 `.env` 里明确写了不同的
-`LANDED_TIMEZONE` 时两者才会不一致（`landed doctor` 会提示，见 §2.4）。
+晨报里的「今天」默认也按 Mac 的系统时区计算，所以 08:00 的任务写的就是当天的晨报；只有你明确设置了和系统不同的
+`LANDED_TIMEZONE`（例如旧版本 `.env` 里留下的那一行，见 §5.2）时两者才会不一致，`landed doctor` 的「时区」一项会提示（§2.4）。
 
 ### 8.3 查看状态和日志
 
@@ -1544,7 +1753,8 @@ uv run landed schedule uninstall
 
 ```text
 ✓ 已卸载每日晨报，之后不会再自动运行。
-  下一步：uv run landed schedule install  想恢复每天自动运行时用这条命令
+  下一步：uv run landed schedule install
+          想恢复每天自动运行时用这条命令
 ```
 
 休假或暂停求职时卸载即可，数据不受影响。
@@ -1665,7 +1875,7 @@ gpt-6-luna      2      0       10,797        2,219   <$0.01
 合计 <$0.01 / 每日上限 $2.00 · 2 次调用
 ```
 
-查看某一天加 `--day 2026-12-18`；还没有调用时显示「2026-12-19 没有 LLM 调用记录。」。今天离上限还有多少：
+查看某一天加 `--day 2026-12-18`；还没有调用时显示「2026-12-19 没有 LLM 调用记录。需要 OpenAI 的步骤运行后，会在这里看到花费。」。今天离上限还有多少：
 
 ```bash
 uv run landed llm budget
@@ -1694,22 +1904,38 @@ uv run landed llm budget
 
 ## 11. 常见问题与排错
 
-完整的问题清单见 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)。最常见的 10 个：
+完整的问题清单见 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)。最常见的几个：
 
 | # | 现象 | 原因 | 处理 |
 | :-: | :--- | :--- | :--- |
-| 1 | `landed doctor`：✗ 求职偏好 未找到 Job_Preferences.md | 求职偏好需要你自己从示例复制 | `cp -n vault/01_Profile_Base/Job_Preferences.example.md vault/01_Profile_Base/Job_Preferences.md`，再编辑（§4.3） |
-| 2 | `/scout` 拒绝运行：`example_preferences` | 求职偏好还是示例内容 | 改成你的关键词、地点和薪资下限（§4.3） |
+| 1 | `landed doctor`：! 求职偏好 未找到 Job_Preferences.md | 求职偏好需要你自己从示例复制 | `cp -n vault/01_Profile_Base/Job_Preferences.example.md vault/01_Profile_Base/Job_Preferences.md`，再编辑（§4.3） |
+| 2 | `/scout` 拒绝运行：`example_preferences` | 关键词和城市还和示例一样 | 把关键词和城市换成你自己的（§4.3） |
 | 3 | 总控台里是代码块，没有表格 | Dataview 没启用，或没开 JavaScript Queries | 按 §3.2 检查；受限模式要先关闭 |
 | 4 | 找不到 `credentials.json`，但文件明明在 | 文件其实叫 `credentials.json.json` | 在终端运行 `ls`，改名为 `credentials.json`（§5.4） |
 | 5 | Gmail 授权已过期或已被撤销（`missing_credential`） | 测试状态的授权 7 天失效 | 在你自己的终端运行 `uv run landed setup gmail` |
 | 6 | 简历事实核查未通过（退出码 4） | 草稿里有母版没有的数字、名称、技术或级别词 | 让 `/tailor` 按表格改写或删掉；真的缺的经历写进求职信或面试准备，不要为了过审计往母版里加 |
 | 7 | 今日 LLM 预算已用完（退出码 3，`budget_exceeded`） | 达到 `LLM_DAILY_BUDGET_USD` | 等到本地时间 00:00；或调高预算；或改用 `--backend claude` |
 | 8 | `/apply` 说求职 Chrome 没有运行，或端口上的浏览器不是求职 Chrome | 没启动，或别的程序占了 9222 | `uv run landed chrome launch`；被占用时 `lsof -nP -iTCP:9222` 找到并关掉那个程序，或在 `.env` 换 `CHROME_CDP_PORT`（§6.4） |
-| 9 | `/apply` 显示「提交（暂不可用：申请资料还是示例）」 | `Applicant_Profile.json` 还是示例 | 换成你的真实信息（§4.2） |
+| 9 | `/apply` 说「可以试填，但还不能提交：申请资料还是示例」，或终端里显示「1 提交（暂不可用：申请资料还是示例）」 | `Applicant_Profile.json` 还是示例 | 换成你的真实信息（§4.2） |
 | 10 | 提交未确认（`submit_unconfirmed`） | 点了提交但没看到确认页 | 去邮箱或招聘网站确认，再用 `apply resolve … --submitted` 或 `--not-submitted` 告诉 Landed；不要再提交一次（§6.5） |
+| 11 | 晨报的日期或「今天」比你的日历早一天或晚一天 | 明确设置的 `LANDED_TIMEZONE` 和 Mac 的系统时区不同（常见于旧版本 `.env` 里留下的那一行） | 看 `landed doctor` 的「时区」一行，按它的修复改 `.env`（§2.4、§5.2） |
 
-还有两个小提示：
+### 11.1 你可能遇到的错误码
+
+终端里出错时显示一个标题和「发生了什么 / 为什么 / 下一步」三行；错误码在 `--json` 输出的 `error.code` 里，
+Claude Code 告诉你出错时也会提到它。下面这几个是 v1.0 新增或最容易遇到的：
+
+| 错误码 | 你会看到 | 为什么 | 怎么修 |
+| :--- | :--- | :--- | :--- |
+| `example_preferences` | 求职偏好还是示例内容 | `Job_Preferences.md` 的关键词和城市还和示例（虚构候选人）一样，`/scout` 什么都没抓 | 把关键词和城市换成你自己的，再运行 `uv run landed doctor` 确认（§4.3） |
+| `jd_file_not_allowed` | 命令参数有误：不能读取 JD 文件 …，什么都没有创建 | `--jd-file` 只读 `vault/.landed/jd/` 里的普通文件；别处的文件、链接和像密钥的文件一律不读 | 按「下一步」里的两条命令把 JD 复制进 `vault/.landed/jd/`，再用复制后的路径；也可以不传 `--jd-file`（§7.4） |
+| `future_date` | 命令参数有误：`--date …` 还没到，状态没有修改 | 时间线记的是变化发生的那一天，不能晚于今天（按 `LANDED_TIMEZONE` 算） | 写实际发生的那一天，或去掉 `--date`；将来的面试或截止日写进笔记的 `next_deadline`（§6.7）。明明是今天却被拒，先看 `landed doctor` 的「时区」一行 |
+| `path_not_allowed` | 输出路径不可用：不能把生成的文件写进 … | `--out` 指向了 `/apply` 的投递进度、`/prep` 的搜索结果或投递回执所在的文件夹；`/prep` 的 `--summary` / `--from` / `--out` 也只能用 vault 里规定的文件夹 | 去掉 `--out` 用默认位置，或按「下一步」换一个位置（§7.5、§7.8） |
+| `apply_busy` | 这个岗位正在处理 | 另一个 `apply start` / `submit` / `abort` / `resolve` 正在处理同一个岗位；这次什么都没有做 | 等那条命令结束后再运行；用 `uv run landed apply preflight <job_id>` 查看当前状态（§6.5） |
+| `apply_dir_unsafe` | 无法使用这个岗位的投递工作目录，什么都没有做 | `vault/.landed/`、`vault/.landed/apply/` 或 `vault/.landed/apply/<job_id>/` 是符号链接，或不是普通文件夹 | 按「下一步」删除点名的那一项（或换成普通文件夹）后重试 |
+| `chrome_not_confirmed` | 现在还不能提交：没有确认是求职 Chrome，没有提交 | 提交前最后一次检查时，求职 Chrome 已经关了，或端口上的程序不是（或无法确认是）求职 Chrome | 用 `uv run landed chrome launch` 打开求职 Chrome（端口被别的程序占用时先关掉它，或在 `.env` 换 `CHROME_CDP_PORT`），然后重新运行 `landed apply start <job_id>`：刚才的确认码已经用过，要重新核对一遍（§6.4、§6.5） |
+
+### 11.2 两个小提示
 
 - 出现「命令参数有误」时，看「下一步」里的 `--help`。`--json`、`-v` 要写在 `landed` 后面：`uv run landed --json vault list`。
 - 遇到看不懂的错误，加 `-v` 重跑一次（`uv run landed -v …`）可以看到调试日志；把日志贴到 Issue 之前，先删掉里面的个人信息。
