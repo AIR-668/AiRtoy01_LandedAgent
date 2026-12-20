@@ -789,6 +789,44 @@ def test_error_notification_never_carries_local_paths(env: Settings) -> None:
     assert spaced.lines[0] == "发生了什么：无法写入 （路径已隐藏）：（路径已隐藏） 只读"
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Stage 9: an unquoted path with spaces no longer leaks its last word.
+        ("无法打开 /Users/someone/My Vault", "无法打开 （路径已隐藏）"),
+        ("无法打开 /Users/someone/My Vault 只读", "无法打开 （路径已隐藏） 只读"),
+        ("无法打开 /Users/someone/My Vault，请检查", "无法打开 （路径已隐藏），请检查"),
+        ("Cannot open /Users/someone/My Vault.", "Cannot open （路径已隐藏）."),
+        ("文件 /Users/someone/Job Search 2026/tracker.xlsx 被占用", "文件 （路径已隐藏） 被占用"),
+        ("/Users/someone/My Vault/x.md is read-only", "（路径已隐藏） is read-only"),
+        ("~/My Vault 不存在", "（路径已隐藏） 不存在"),
+        ("~/My Vault/05 Daily/x.md 不存在", "（路径已隐藏） 不存在"),
+        ("/My Vault/x.md 只读", "（路径已隐藏） 只读"),
+        ("C:\\Users\\someone\\My Docs\\x.md 只读", "（路径已隐藏） 只读"),
+        ("vault/02_Jobs/My Note.md 损坏", "（路径已隐藏） 损坏"),
+        (
+            "[Errno 2] No such file: '/Users/someone/My Vault'",
+            "[Errno 2] No such file: （路径已隐藏）",
+        ),
+        ('打不开 "/Users/someone/My  Vault/x.md"', "打不开 （路径已隐藏）"),
+        # Not paths: unchanged.
+        ("运行 /prep 或 A / B 时出错。", "运行 /prep 或 A / B 时出错。"),
+        ("运行 /prep x 时出错", "运行 /prep x 时出错"),
+        ("~ is the home folder", "~ is the home folder"),
+        # "A/B" is hidden as before, but the words after it are not taken in.
+        ("A/B testing failed", "（路径已隐藏） testing failed"),
+    ],
+)
+def test_scrub_paths_hides_unquoted_paths_with_spaces(text: str, expected: str) -> None:
+    assert briefing._scrub_paths(text) == expected
+    assert "someone" not in briefing._scrub_paths(text)
+
+
+def test_scrub_paths_limits() -> None:
+    """Known limits: a spaced word in CJK after a folder stays visible (CJK ends a path)."""
+    assert briefing._scrub_paths("/Users/someone/My 文档 只读") == "（路径已隐藏） 文档 只读"
+
+
 def test_error_notification_title_fits_the_macos_subtitle(env: Settings) -> None:
     """The cause is shortened before a channel would cut it; macOS joins lines with 「；」."""
     err = VaultError("无法写入 `2026-12-19_Briefing.md`，原文件没有被修改。")

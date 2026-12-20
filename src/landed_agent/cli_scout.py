@@ -52,6 +52,8 @@ from landed_agent.scraper_jobs import SOURCE_LABELS, ProgressFn, format_salary
 
 __all__ = ["BackendChoice", "app", "card", "report_payload"]
 
+_BACKEND = "<后端>"
+
 app = typer.Typer(
     help="岗位雷达：抓取、过滤、去重、评分，把 A/B 岗位写进 vault。Job radar.",
     no_args_is_help=True,
@@ -617,7 +619,7 @@ def run_command(
         bool,
         typer.Option(
             "--dry-run",
-            help="只抓取、过滤、去重：不评分、不写笔记、不标记已处理。Preview only.",
+            help="只预览：仍会联网，但不评分、不写笔记、不标记已处理。Preview only.",
         ),
     ] = False,
     limit: Annotated[
@@ -631,7 +633,7 @@ def run_command(
             exists=True,
             dir_okay=False,
             readable=True,
-            help="用录制的 jobspy 结果（JSON / CSV）代替联网抓取。Offline rows.",
+            help="用录制的 jobspy 结果（JSON / CSV）离线试跑。Offline rows.",
         ),
     ] = None,
     backend: Annotated[
@@ -639,7 +641,8 @@ def run_command(
         typer.Option(
             "--backend",
             case_sensitive=False,
-            help="评分后端：auto（有 OpenAI Key 用 openai，否则 claude）。Scoring backend.",
+            metavar=_BACKEND,
+            help="评分后端；auto：有 OpenAI Key 用 openai，否则 claude。Scoring backend.",
         ),
     ] = BackendChoice.AUTO,
 ) -> None:
@@ -670,19 +673,22 @@ def score_command(
         Path,
         typer.Argument(
             dir_okay=False,
-            help="`scout run` 写出的 <date>_raw.json，或 jobspy 结果。Raw jobs file.",
+            metavar="<岗位文件>",
+            help="`scout run` 写出的 raw.json，或 jobspy 结果。Raw jobs file.",
         ),
     ],
     backend: Annotated[
         BackendChoice,
-        typer.Option("--backend", case_sensitive=False, help="评分后端。Scoring backend."),
+        typer.Option(
+            "--backend", case_sensitive=False, metavar=_BACKEND, help="评分后端。Scoring backend."
+        ),
     ] = BackendChoice.AUTO,
     out: Annotated[
         Path | None,
         typer.Option(
             "--out",
             dir_okay=False,
-            help="评分包路径（.json，vault 外或 .landed/ 下的新文件）。Packet path.",
+            help="新的 .json 文件，放在 vault 外或 .landed/ 里。Packet path.",
         ),
     ] = None,
 ) -> None:
@@ -724,7 +730,7 @@ def ingest_command_cli(
         typer.Option(
             "--scores",
             dir_okay=False,
-            help="评分文件，默认用评分包里的 scores_path。Scores JSON.",
+            help="评分文件，默认用评分包的 scores_path。Scores JSON.",
         ),
     ] = None,
 ) -> None:

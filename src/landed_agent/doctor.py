@@ -37,11 +37,12 @@ from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import BaseModel, model_validator
 
-from landed_agent import __version__, notifier
+from landed_agent import __version__, db, notifier
 from landed_agent.config import Settings, env_file_path, project_root
 from landed_agent.config import today as config_today
 from landed_agent.scheduler import DAILY_PATH, ScheduleStatus
 from landed_agent.scheduler import status as schedule_status
+from landed_agent.vault_io import vault_missing_what
 
 __all__ = [
     "GROUPS",
@@ -493,15 +494,18 @@ def _profile_check(key: str, path: Path, settings: Settings, root: Path) -> Chec
 
 def _data(settings: Settings, root: Path) -> Iterable[Check]:
     paths = settings.paths
-    if not paths.root.is_dir():
+    if not paths.root.is_dir():  # vault_io's wording for what is wrong; the hint, what fix does
+        fix = _vault_fix(settings, root)
         yield _check(
             "vault",
             "Data",
             "vault",
             "error",
-            f"找不到 vault 目录 {_display_path(paths.root, root)}",
-            _vault_fix(settings, root),
-            "按模板建好 vault，不覆盖已有内容（LANDED_VAULT_PATH）",
+            vault_missing_what(_display_path(paths.root, root)),
+            fix,
+            "按模板建好 vault，不覆盖已有内容"
+            if fix == SETUP
+            else "按模板在 LANDED_VAULT_PATH 建好 vault，不覆盖已有内容",
         )
         return
     directories = [
@@ -544,14 +548,15 @@ def _is_set(value: Any) -> bool:
 
 
 def _gmail(settings: Settings) -> Check:
-    """Same levels as ``landed gmail status``: anything short of a usable token is ✗."""
+    """Gmail is optional: never set up (no ``credentials.json``, no ``token.json``) is i, so a
+    fresh install passes. Set up but unusable (a bad, expired or too-wide token, a broken
+    ``credentials.json``, or not authorised yet) is ✗, like ``landed gmail status``."""
     from landed_agent.gmail_client import SETUP_COMMAND, credential_status  # noqa: PLC0415
 
     status = credential_status(settings)
     name = "Gmail"
     setup = f"uv run {SETUP_COMMAND}"
     guide = "open docs/USER_GUIDE.md"
-    guide_hint = "按「配置凭证」一章下载 credentials.json，再运行自检"
     if status.authorized:
         if status.expired and not status.has_refresh_token:
             return _check(
@@ -598,10 +603,10 @@ def _gmail(settings: Settings) -> Check:
         "gmail",
         "Credentials",
         name,
-        "error",
-        "尚未授权：没有 credentials.json",
-        guide,
-        guide_hint,
+        "info",
+        "未设置（可选）：还没有 credentials.json 和授权",
+        setup,
+        "需要同步 Gmail 时再设置（只读授权）",
     )
 
 
@@ -678,17 +683,14 @@ def spent_today(db_path: Path, day: date) -> float:
     """USD recorded in ``llm_usage`` for ``day``, read without changing the database.
 
     No migration and no write: a database with no ``llm_usage`` table (or a 0-byte file) is
-    $0. When no ``-wal`` file exists nobody has the database open, so it is opened
-    ``immutable`` (SQLite creates no ``-wal`` / ``-shm`` files); otherwise ``mode=ro`` reads
-    through the existing write-ahead log.
+    $0. The file is opened with :func:`landed_agent.db.open_readonly` (``immutable`` when no
+    ``-wal`` file exists, ``mode=ro`` otherwise; nothing is created).
 
     Raises:
         sqlite3.Error: the file is not a readable SQLite database.
+        OSError: the file is missing or not a regular file.
     """
-    uri = db_path.resolve().as_uri()
-    wal = db_path.with_name(db_path.name + "-wal")
-    uri += "?mode=ro" if wal.exists() else "?immutable=1"
-    with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+    with contextlib.closing(db.open_readonly(db_path)) as conn:
         try:
             row = conn.execute(
                 "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_usage WHERE day = ?",

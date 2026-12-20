@@ -93,7 +93,16 @@ def print_error(err: LandedError, *, verbose: bool = False) -> None   # "✗ tit
 # also: AppContext / app_context(ctx) (json, verbose), emit_error, print_info, usd, make_table, glyph,
 #       use_ascii (LANDED_ASCII=1 or non-UTF-8 stream), detect_theme_mode (LANDED_THEME), build_theme
 def emit(data: Mapping[str, Any], *, json_mode: bool, human: Callable[[], None] | None = None) -> None
+def escape_controls(text: str, *, keep_newlines: bool = False) -> str   # ESC → "\x1b", U+202E → "\u202e"
 ```
+Untrusted text never reaches the terminal raw: `print_error` (title, what / why / fix, code,
+traceback), `print_warning`, `print_success`, `print_info` and the `emit` fallback table pass
+their text through `escape_controls` (C0, DEL, C1 and the bidi controls U+061C, U+200E, U+200F,
+U+202A–U+202E, U+2066–U+2069; an error part keeps its `\n` line breaks). Text is always a Rich
+`Text`, so `[red]` is printed as typed, never as markup. JSON output (`--json` and the `-v`
+`details:` line) stays `ensure_ascii=False`, so Chinese is readable; `json.dumps` escapes C0
+itself and DEL, C1 and the bidi controls are rewritten as `\uXXXX`, so `json.loads` returns the
+value exactly as it was.
 
 ### `schemas.py` (Stage 1 = enums only; Stage 2 adds models)
 ```python
@@ -157,6 +166,39 @@ CLI: `landed llm usage [--day YYYY-MM-DD]`, `landed llm budget`.
   `gmail`, `setup` (5); `intel`, `prep` (6); `apply`, `chrome` (7); `notify`, `brief`, `schedule`,
   `doctor` (8).
 - Entry point: `[project.scripts] landed = "landed_agent.cli:app"`.
+- Help pages and usage errors (`cli_help.py`, DESIGN_SYSTEM §8.1 「命令帮助」). Before parsing,
+  `LandedGroup.make_context` calls `cli_help.polish(command)` on the whole tree: every option and
+  argument gets one placeholder style (`placeholder(param) -> str`; constants `JOB_ID`, `DATE`,
+  `TIME`, `NUMBER`, `TEXT`, `FILE`, `DIR`, `PATH`, `URL`, `CHOICES_LEAD`, `CHOICES_INLINE_MAX`,
+  `HELP_OPTION_HELP`), `spaced(text)` puts a space between 「中文。」 and the English phrase, and
+  the commands become `cli_help.ReadableHelpCommand` subclasses: a bare bilingual `--help`, help
+  text that wraps like Chinese (between characters, never inside a Latin word or a
+  `<placeholder>`, no line of only one or two Chinese characters, never cut with 「…」), and
+  parse errors that carry their own command's context. Presentation only: option
+  names, parsing, validation and JSON output are unchanged. Typer is pinned `>=0.29.5,<0.30`
+  (`rich_utils.highlighter` is the hook; `tests/test_cli_help.py` checks it is there).
+- **Usage errors** (exit 2): `cli_help.describe_usage_error(exc, command_path) -> UsageParts(what,
+  why, fix, details)` translates Click's errors (bad value, missing argument or option, a value
+  missing after an option, a value given to a flag, unknown option or sub-command, extra
+  arguments — `cli_help.ExtraArgumentsError(extra, given, ctx)`) and `cli.usage_error` wraps them in
+  a `LandedError(code="usage_error", title="命令参数有误")`; commands keep their own codes
+  (`invalid_date`, `invalid_stage`, `invalid_time`, `unknown_framework`…). With `--json`, a group
+  run without a sub-command prints only the JSON error (`ctx.meta[cli_help.JSON_MODE_KEY]`).
+  What / why / fix pass through `escape_controls` (`ui.py`, re-exported by `cli_help`; a newline
+  typed in an argument is written out too): control characters appear as `\x1b` / `\u202e`,
+  never as raw bytes; `details` keeps the values exactly as typed.
+  `error.details` keys (`cli_help.DETAIL_KEYS`; each present only when known):
+
+  | key | type | meaning |
+  | :--- | :--- | :--- |
+  | `param` | str | the parameter's name in the code: `"status"`, `"max_results"` |
+  | `option` | str | the option as written: `"--status"` (absent for an argument) |
+  | `placeholder` | str | what the help shows for the value: `"<状态>"`, `"<YYYY-MM-DD>"` |
+  | `value` | str | the refused value, as typed |
+  | `allowed` | list[str] | the values it accepts, in their canonical spelling |
+  | `extra` | list[str] | arguments the command has no place for |
+  | `command` | str | an unknown sub-command, as typed |
+  | `suggestions` | list[str] | close matches for an unknown option or sub-command |
 
 ## 2. Vault file formats (contract between the template, the parsers and the docs)
 
@@ -701,8 +743,10 @@ still work) and behaviour choices the contract left open:
   Templater `<%` are escaped. `scout.clean_jd` only trims. Postings that look like prompt
   injection get a warning callout in 匹配度诊断.
 - **UI (shared).** `ui.tier_text` renders `[A]` (not the ` A ` badge) under `NO_COLOR`,
-  `LANDED_THEME=none`, ASCII or a non-TTY stdout. `cli_vault._LIST_DROP_ORDER` drops `job_id`
-  first, then 评级, 匹配分.
+  `LANDED_THEME=none`, ASCII or a non-TTY stdout. `vault list` never drops or cuts `job_id`:
+  when a `job_id` column would squeeze 公司 / 岗位 below their natural width, each id goes on its
+  own muted line under its row (indented 2, folded when wider than the terminal), and
+  `cli_vault._LIST_DROP_ORDER` drops 评级, then 匹配分, if the row still does not fit.
 - No new error classes, no DB migration (seen marks use the v2 `jobs_seen` table).
 
 ## 6. Stage 5 — `/sync-gmail` (read-only)
@@ -835,10 +879,23 @@ left open:
   services (`*.nip.io`, `localtest.me`…), IPv4 in any numeric form and IPv6 (incl. mapped, 6to4,
   Teredo, NAT64) that is not global; with a `resolver` (`Resolver = (host) -> addresses`; the live
   fetcher uses `system_resolver`, an injected fetcher none) every resolved address must be public,
-  and a redirect target is re-checked **after** the fact: the hops of a redirect chain and
-  crawl4ai's robots.txt GET (`check_robots_txt=True`, its own aiohttp client, which follows
-  redirects) never pass `request_guard`, so a blind GET to a local host can still leave; only its
-  content is dropped (see LIBRARY_APIS §3). Cache key = sha256(normalised URL)[:16]; failures are never
+  and a redirect target is re-checked **after** the fact: the later hops of an in-browser redirect
+  chain never pass `request_guard`, so a blind GET to a local host can still leave; only its
+  content is dropped (see LIBRARY_APIS §3). robots.txt is read by Landed, not crawl4ai
+  (`check_robots_txt=False`): `RobotsPolicy(client=None, resolver=system_resolver,
+  user_agent="*", deadline_s=ROBOTS_DEADLINE_S (5), clock=time.monotonic)` with
+  `check(url, *, user_agent=None) -> str | None` (None = allowed, else the reason the page is
+  skipped; cached per origin; never raises) and `close()`; it uses an httpx client with
+  `follow_redirects=False, trust_env=False` and `Accept-Encoding: identity`, runs
+  `check_url(…, resolver=…)` on every hop, follows at most 5 redirects and only to the same host
+  over https, reads at most 512 KiB of raw bytes (a compressed body is skipped, never decoded),
+  gives the whole site `deadline_s` seconds including redirects (each network step gets a third
+  of the time left, so a stalling server is cut off within about 4/3 × `deadline_s`), treats
+  401 / 403 / 5xx / timeouts / network errors / other or malformed redirect targets as "skip"
+  and other 4xx as "allow".
+  `Crawl4AIFetcher(…, robots=None)` builds one from its resolver (default `system_resolver`) and
+  the browser user agent; a refused page is `FetchedPage(ok=False, error=reason)` and never
+  reaches the browser. Cache key = sha256(normalised URL)[:16]; failures are never
   cached. **Two cache roots** (`intel_cache_dir(state_dir, *, offline=False)`, `OFFLINE_DIR`):
   live fetches use `vault/.landed/intel/`, recorded pages (`--fixture-dir`, `prep run --fixture`)
   `vault/.landed/intel/offline/`; a live fetch never reads the offline root, so a recorded page is
@@ -1102,10 +1159,11 @@ Deviations from / additions to the contract above (all backwards-compatible):
     URL); blocked navigations are fulfilled with HTTP 204 so the form stays on screen.
   - **Chrome / CDP.** `probe_cdp` ignores proxy env vars (`trust_env=False`); `cdp_connector`
     connects to the probed `webSocketDebuggerUrl` only after `check_loopback` and a same-port check.
-    `verify_profile(profile_dir, info, port)` compares `<CHROME_PROFILE_DIR>/DevToolsActivePort`
-    with the probe; `ChromeStatus.ours` (`True` / `False` = impostor, refused by `chrome launch`
-    and preflight / `None` = cannot verify, warning) and `problem`. Profile paths are compared
-    with `realpath` + case-folding (also in `scripts/launch_chrome.sh`).
+    Ownership is checked by process (Stage 9 below; the `DevToolsActivePort` check is gone):
+    `ChromeStatus.ours` (`True` = confirmed, the only value ever used / `False` = impostor /
+    `None` = cannot be confirmed; both refused by preflight, by `chrome launch` when reusing an
+    endpoint and by `apply submit`) and `problem`. Everyday-profile paths are compared with
+    `realpath` + case-folding (also in `scripts/launch_chrome.sh`).
   - **Files.** `vault/.landed/apply/` and `<job_id>/` are 0700; packet, session, screenshots,
     evidence and `receipt.png` / `receipt.txt` are 0600 (atomic write + directory fsync).
     Screenshots mask e-mail / tel / password inputs. `_write_bytes` stays private until it moves
@@ -1370,6 +1428,79 @@ Deviations from / additions to the contract above (all backwards-compatible):
     `archived` set, and `note` 「这份申请已经记为 <status>，投递记录没有改：只把损坏的投递进度
     另存为 `<path>`」 (the 另存为 warning is not repeated). The terminal prints that
     note and every warning for `resolved: false` too.
+- **Stage 9 fix (2026-12-19): the job-search Chrome is confirmed by its process.** Chrome writes
+  `<user-data-dir>/DevToolsActivePort` only for `--remote-debugging-port=0`
+  (docs/research/LIBRARY_APIS.md §19), so on the fixed `CHROME_CDP_PORT` the old check always
+  gave `ours: null`, and `ours: false` never fired. The fixed port stays: port 0 would also
+  turn on Chrome's automation flag (`navigator.webdriver === true` on every job site).
+  - **`listening_commands(port, *, run=subprocess.run, proc=Path("/proc")) -> list[str] | None`**
+    (read-only, no shell, the port as an int, 5 s timeout per call):
+    - `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fpn` gives the PIDs listening on `127.0.0.1` or `*`
+      (`[::1]` is ignored).
+    - Each command line comes from `/proc/<pid>/cmdline` when it has one (Linux: exact argv,
+      NULs → spaces). Otherwise it comes from `ps -ww -o command= -p <pid>`, run with
+      `LC_ALL=en_US.UTF-8` (macOS) / `C.UTF-8`, because under the C locale macOS `ps`
+      vis-escapes non-ASCII (`求职` → `M-fM-1…`).
+    - The tools are looked up at their system paths first (`/usr/sbin/lsof`, `/usr/bin/lsof`,
+      …, `/bin/ps`, `/usr/bin/ps`), then on `PATH`. `uv run` puts `.venv/bin` first.
+    - `None` (cannot tell) when a tool is missing, fails or times out, or when there is no
+      listener lsof can see (another user's or root's process).
+  - **`verify_profile(profile_dir, port, commands) -> bool | None`** (was `(profile_dir, info,
+    port)`):
+    - Every listener must carry `--remote-debugging-port=<port>` and an absolute
+      `--user-data-dir` that `samefile`s `profile_dir`.
+    - The command line is read the way Chrome reads its switches: `--` or `-` prefix, the last
+      value wins, nothing after ` -- `.
+    - A path with spaces is the longest space-cut prefix that is an existing folder
+      (≤ 4096 characters).
+    - Results: any listener not ours → `False`. A relative `--user-data-dir` → `False` (we
+      always launch with an absolute one). Only "no commands" → `None`.
+  - **Fail closed: only `ours: true` is used.**
+    - `ours: null` makes the preflight check `chrome_profile` an error, so `plan.ok` is false
+      and `apply start` fills nothing. Its detail is 「占用端口 N 的程序无法确认是求职 Chrome」
+      and its fix is 「关闭它（`lsof -nP -iTCP:N` 查看；看不到时可能是别的用户的程序）或在
+      `.env` 换 CHROME_CDP_PORT；Linux 上先安装 lsof。」. The texts come from
+      `unconfirmed_chrome_hint(port)`, and `ChromeStatus.problem` carries the same what.
+    - `chrome launch` (`_refuse_unconfirmed`) reuses a running endpoint only when `ours` is
+      true; false and null are a `ConfigError` titled 拒绝使用这个浏览器.
+    - After starting Chrome itself, `chrome launch` refuses `ours: false`. A started Chrome
+      whose process cannot be seen is returned with `ours: null`: the terminal shows 已启动 plus
+      the warning, and preflight blocks it.
+    - `chrome status` stays read-only (exit 0). For `ours: null` the terminal shows the
+      warning, never 正在运行.
+  - **`submit_application(..., probe=None)` re-checks before connecting.** After the nonce is
+    consumed and the state checked (unchanged), `chrome_status(...).ours is not True` →
+    `SubmitBlockedError` `chrome_not_confirmed` with `details` `{port, running, ours}`.
+    Nothing is connected or submitted, and the nonce stays used, as for every refusal after it.
+    The fix fits the case: nothing answers (Chrome closed) → only `landed chrome launch`, then
+    `apply start` again; `ours: false` → close that browser or program (or another
+    `CHROME_CDP_PORT`); `ours: null` → the `unconfirmed_chrome_hint` fix. Each ends with
+    re-running `apply start` (the nonce is used).
+  - **`chrome_status(settings, *, probe=None, owners=None)` and `launch_chrome(...,
+    owners=None)`.** `owners` defaults to `listening_commands`. It is not called when nothing
+    answers or when `_ws_problem` already refuses the endpoint.
+  - **`scripts/launch_chrome.sh`** implements the same rules (`lsof_tool` / `ps_tool` /
+    `command_line` / `launched_as_ours` / `ours`, `[[ -ef ]]`):
+    - A running endpoint is reused only when `ours` is `yes`: `no` and `unknown` are refused in
+      both `--status` and launch (exit 1, the same advice in English).
+    - After the script starts Chrome itself, `no` is refused (exit 1). `unknown` (e.g. Linux
+      without lsof) prints a warning that /apply will refuse this Chrome until its process can
+      be seen, and exits 0, like the CLI's 已启动 plus warning.
+    - "Port in use" means lsof sees a listener or a `/dev/tcp` connect succeeds.
+    - Chrome gets an absolute `--user-data-dir`.
+    - The main body runs only when the script is executed (`[[ "${BASH_SOURCE[0]:-$0}" ==
+      "$0" ]]`, so `bash -s < launch_chrome.sh` also works under `set -u`), so tests `source`
+      it to replace `version_json`, `lsof_tool`, `ps_tool` and `PROC_DIR`.
+  - **Tests:**
+    - `tests/apply_support.no_process_inspection` (autouse in the Stage 7 test modules) replaces
+      `listening_commands` with "the job-search Chrome of the current settings".
+      `make_apply_vault` creates `CHROME_PROFILE_DIR`.
+    - `OWNER_CASES` run against both `verify_profile` and the sourced script.
+    - Two tests use real `lsof` / `ps` (they skip without them):
+      - `test_a_non_ascii_profile_is_ours_without_a_utf8_locale`: a dummy Python listener on a
+        free port, with no `LANG`;
+      - `test_preflight_confirms_the_job_search_chrome_by_its_process`: the test Chromium, via
+        the CLI. It replaces the e2e strict xfail.
 
 ## 9. Stage 8 — experience layer
 

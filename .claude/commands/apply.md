@@ -64,7 +64,20 @@ the profile is missing, Chrome not running or not the job-search
 Chrome (`uv run landed --json chrome launch`, then the user logs in to the job site **in that
 window**). An engine other than `playwright` fails with `error.code == "config_error"` and
 `error.details.engine`. `uv run landed --json chrome status` tells whether the job-search Chrome
-is up (read-only). `chrome launch`, `bash scripts/launch_chrome.sh` (neither is pre-approved),
+is up (read-only). Only `ours == true` is ever used: the process on the port was started with
+the job-search profile (`CHROME_PROFILE_DIR`) and that debugging port. `ours == false`: another
+browser or program holds the port (`problem` says why; preflight fails `chrome`, `chrome launch`
+refuses). `ours == null`: the program on the port cannot be confirmed — its process is invisible
+to `lsof` (another user's or root's program, e.g. a proxy) or `lsof` is missing (Linux); preflight
+fails `chrome_profile` (an error, so nothing is filled) and `chrome launch` refuses to reuse it.
+A Chrome that `chrome launch` (or the script) has just started but cannot confirm is reported as
+started with a warning (`ours: null`, exit 0); `/apply` still refuses it until its process can
+be seen. For both, relay `problem` / the check's `fix`: the user closes that program
+(`lsof -nP -iTCP:<port>`) or sets another `CHROME_CDP_PORT` in `.env` (on Linux installs `lsof`
+first), then `chrome launch`. `apply submit` re-checks this and refuses with
+`error.code == "chrome_not_confirmed"` (nothing submitted; relay `error.fix`, which fits the
+case — a closed Chrome only needs `chrome launch` — then `apply start` again). `chrome launch`,
+`bash scripts/launch_chrome.sh` (neither is pre-approved),
 `apply submit` and `apply resolve` always show the user a permission prompt; `vault set-status`
 is pre-approved (the `vault:*` group), so never use it to record an application. A confirmed
 submit whose record was cut off (`key == "submitted"` while the job is still Tailored) is finished

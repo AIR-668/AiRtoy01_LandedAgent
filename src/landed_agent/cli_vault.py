@@ -14,13 +14,14 @@ from typing import Annotated, Any, Literal
 import typer
 from pydantic import ValidationError
 from rich.cells import cell_len
-from rich.console import Console
+from rich.console import Console, ConsoleOptions, RenderableType, RenderResult
 from rich.measure import Measurement
 from rich.padding import Padding
+from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
 
-from landed_agent import board, ui, vault_io
+from landed_agent import board, cli_help, ui, vault_io
 from landed_agent.config import VaultPaths, get_settings
 from landed_agent.config import today as config_today
 from landed_agent.dedup_store import DedupStore
@@ -32,13 +33,16 @@ from landed_agent.vault_io import ValidationIssue
 __all__ = ["app"]
 
 app = typer.Typer(
-    help="管理 vault 里的岗位笔记：校验、列表、详情、新建、改状态、看板。Manage job notes.",
+    help="管理岗位笔记：校验、列表、详情、新建、改状态、看板。Manage job notes.",
     no_args_is_help=True,
 )
 
 _FIX = "修复："
 _NEXT = "下一步："
 _DATE_FORMATS = ["%Y-%m-%d"]
+_REF_HELP = "job_id、文件名或路径。Job ID or path."
+#: Status values: `<状态>` in the help, the values listed under it (case-insensitive).
+_STATUS = "<状态>"
 
 
 # ── shared helpers ──────────────────────────────────────────────────────────────────────────
@@ -166,7 +170,7 @@ def _print_board_backup(backup: Path | None, vault: VaultPaths) -> None:
 
 @app.command(
     "validate",
-    help="校验全部岗位笔记和公司笔记（有错误时退出码为 4）。Validate job and company notes.",
+    help="校验全部岗位笔记和公司笔记，有错误时退出码 4。Validate job and company notes.",
 )
 def validate_command(ctx: typer.Context) -> None:
     """Validate every job and company note; exit code 4 when any note is invalid."""
@@ -201,20 +205,46 @@ def validate_command(ctx: typer.Context) -> None:
     )
 
 
-# Columns of `vault list`: (header, kind). Dropped in this order when the terminal is too narrow:
-# job_id first (it is long and `--json vault list` has it), then DESIGN_SYSTEM §8.1's 评级 →
-# 匹配分; 公司 / 岗位 / 状态 / 截止日 always stay.
-_LIST_DROP_ORDER = ("job_id", "评级", "匹配分")
+# Columns of `vault list`. job_id is never dropped or cut: when a job_id column would squeeze
+# 公司 / 岗位 below their natural width, each id moves onto its own muted line under its row, and
+# the other columns follow DESIGN_SYSTEM §8.1's drop order 评级 → 匹配分 (公司 / 岗位 / 状态 /
+# 截止日 always stay).
+_LIST_COLUMNS = ("公司", "岗位", "评级", "匹配分", "状态", "截止/面试日")
+_LIST_DROP_ORDER = ("评级", "匹配分")
 _FLEX_MIN = {"公司": 10, "岗位": 16}
 _UNLIMITED = 10_000
+_ID_INDENT = 2
 
 
-def _jobs_table(records: list[JobRecord], today: date, console: Console) -> tuple[Table, bool]:
-    """The `vault list` table fitted to the console; True when the job_id column was dropped."""
+class _RowsWithIds:
+    """A `vault list` table whose rows are each followed by their job_id on a line of its own."""
+
+    def __init__(self, table: Table, job_ids: list[str]) -> None:
+        self.table = table
+        self.job_ids = job_ids
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        # Every cell is single-line (no_wrap), so the last len(job_ids) lines are the data rows.
+        lines = console.render_lines(self.table, options, pad=False)
+        head = len(lines) - len(self.job_ids)
+        new_line = Segment.line()
+        for line in lines[:head]:
+            yield from line
+            yield new_line
+        for line, job_id in zip(lines[head:], self.job_ids, strict=True):
+            yield from line
+            yield new_line
+            # Indented under its row; wider than the terminal it folds (never cut).
+            ident = Text(job_id, style="ld.muted", overflow="fold")
+            yield from console.render(Padding(ident, (0, 0, 0, _ID_INDENT)), options)
+
+
+def _jobs_table(records: list[JobRecord], today: date, console: Console) -> RenderableType:
+    """The `vault list` table fitted to the console, with every job_id shown whole."""
     rows: list[dict[str, str | Text]] = [
         {
-            "公司": record.job.company_name,
-            "岗位": record.job.role,
+            "公司": _one_line(record.job.company_name),
+            "岗位": _one_line(record.job.role),
             "评级": ui.tier_text(record.job.tier.value),
             "匹配分": "" if record.job.match_score is None else str(record.job.match_score),
             "状态": ui.status_text(record.job.status.value),
@@ -242,14 +272,20 @@ def _jobs_table(records: list[JobRecord], today: date, console: Console) -> tupl
             table.add_row(*(row[name] for name in names))
         return table
 
+    def spare_with(names: list[str]) -> int:
+        tight = build(names, dict(_FLEX_MIN))
+        return console.width - Measurement.get(console, unlimited, tight).maximum
+
     unlimited = console.options.update(width=_UNLIMITED)
-    columns = ["公司", "岗位", "评级", "匹配分", "状态", "截止/面试日", "job_id"]
+    full = build([*_LIST_COLUMNS, "job_id"], dict(natural))  # nothing squeezed
+    if Measurement.get(console, unlimited, full).maximum <= console.width:
+        return full
+    columns = list(_LIST_COLUMNS)
     spare = 0
     for drop in (None, *_LIST_DROP_ORDER):
         if drop is not None:
             columns.remove(drop)
-        tight = build(columns, dict(_FLEX_MIN))
-        spare = console.width - Measurement.get(console, unlimited, tight).maximum
+        spare = spare_with(columns)
         if spare >= 0:
             break
     spare = max(spare, 0)
@@ -259,7 +295,12 @@ def _jobs_table(records: list[JobRecord], today: date, console: Console) -> tupl
         "公司": _FLEX_MIN["公司"] + max(grow_company, 0),
         "岗位": _FLEX_MIN["岗位"] + max(grow_role, 0),
     }
-    return build(columns, caps), "job_id" not in columns
+    return _RowsWithIds(build(columns, caps), [record.job.job_id for record in records])
+
+
+def _one_line(text: str) -> str:
+    """A table cell on one line, so each row renders as exactly one terminal line."""
+    return " ".join(text.split())
 
 
 # ── list ────────────────────────────────────────────────────────────────────────────────────
@@ -271,13 +312,20 @@ def list_command(
     status: Annotated[
         list[JobStatus] | None,
         typer.Option(
-            "--status", "-s", case_sensitive=False, help="按状态筛选，可重复。Filter by status."
+            "--status",
+            "-s",
+            case_sensitive=False,
+            metavar=_STATUS,
+            help="按状态筛选，可重复。Filter by status.",
         ),
     ] = None,
     tier: Annotated[
         list[Tier] | None,
         typer.Option(
-            "--tier", "-t", case_sensitive=False, help="按评级筛选，可重复。Filter by tier."
+            "--tier",
+            "-t",
+            case_sensitive=False,
+            help="按评级筛选，可重复，不分大小写。Filter by tier.",
         ),
     ] = None,
 ) -> None:
@@ -310,15 +358,10 @@ def list_command(
                 else "运行 `landed vault new-job --company … --role …` 新建一个，或用 /scout 搜索。"
             )
         else:
-            table, dropped_ids = _jobs_table(shown, today, console)
-            console.print(table)
+            console.print(_jobs_table(shown, today, console))
             console.print(
                 Text(f"共 {len(shown)} 个岗位，按发现日期从新到旧排列。", style="ld.muted")
             )
-            if dropped_ids:
-                _next_step(
-                    "终端太窄，未显示 job_id；加宽终端或用 `landed --json vault list` 查看。"
-                )
         if invalid:
             ui.print_warning(
                 f"{len(invalid)} 篇笔记格式有误，没有列出。",
@@ -349,7 +392,7 @@ def _score_text(job: JobNote) -> str:
 @app.command("show", help="显示一个岗位的详情和时间线。Show one job note.")
 def show_command(
     ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="job_id、文件名或路径。Job ID, file name or path.")],
+    ref: Annotated[str, typer.Argument(metavar=cli_help.JOB_ID, help=_REF_HELP)],
 ) -> None:
     """Show a job's frontmatter summary, its timeline and whether the JD is archived."""
     flags = ui.app_context(ctx)
@@ -446,13 +489,13 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     location: Annotated[str | None, typer.Option("--location", help="地点。Location.")] = None,
     source: Annotated[
         str,
-        typer.Option("--source", help="来源：LinkedIn、Indeed、Referral、Manual…。Source."),
+        typer.Option("--source", help="来源，例如 LinkedIn / Indeed / Referral / Manual。Source."),
     ] = "Manual",
     tier: Annotated[
-        Tier, typer.Option("--tier", case_sensitive=False, help="评级。Tier.")
+        Tier, typer.Option("--tier", case_sensitive=False, help="评级，不分大小写。Tier.")
     ] = Tier.C,
     score: Annotated[
-        int | None, typer.Option("--score", min=0, max=100, help="匹配分 0–100。Match score.")
+        int | None, typer.Option("--score", min=0, max=100, help="匹配分。Match score.")
     ] = None,
     jd_file: Annotated[
         Path | None,
@@ -461,12 +504,12 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
             exists=True,
             dir_okay=False,
             readable=True,
-            help="JD 文本或 Markdown 文件，归档进笔记。File with the job description.",
+            help="JD 原文（文本或 Markdown），归档进笔记。JD file.",
         ),
     ] = None,
     day: Annotated[
         datetime | None,
-        typer.Option("--date", formats=_DATE_FORMATS, help="发现日期 YYYY-MM-DD，默认今天。"),
+        typer.Option("--date", formats=_DATE_FORMATS, help="发现日，默认今天。Date found."),
     ] = None,
 ) -> None:
     """Create a job note (and the company note when it does not exist yet).
@@ -562,18 +605,21 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
 )
 def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="job_id、文件名或路径。Job ID, file name or path.")],
-    status: Annotated[JobStatus, typer.Argument(case_sensitive=False, help="新状态。New status.")],
+    ref: Annotated[str, typer.Argument(metavar=cli_help.JOB_ID, help=_REF_HELP)],
+    status: Annotated[
+        JobStatus,
+        typer.Argument(case_sensitive=False, metavar=_STATUS, help="新状态。New status."),
+    ],
     note: Annotated[str, typer.Option("--note", "-n", help="写进时间线的备注。Note.")] = "",
     day: Annotated[
         datetime | None,
-        typer.Option("--date", formats=_DATE_FORMATS, help="时间线日期 YYYY-MM-DD，默认今天。"),
+        typer.Option("--date", formats=_DATE_FORMATS, help="时间线日期，默认今天。Timeline date."),
     ] = None,
     force: Annotated[
         bool,
         typer.Option(
             "--force",
-            help="跳过状态机校验（手动纠错），时间线会标记 (manual override)。Manual override.",
+            help="手动纠错：跳过状态机校验，时间线会注明 manual override。Manual override.",
         ),
     ] = False,
 ) -> None:
@@ -658,7 +704,7 @@ def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
 
 @app.command(
     "board",
-    help="重新生成投递进度看板（只读派生视图，不改岗位笔记）。Regenerate the Kanban board.",
+    help="重新生成投递进度看板（不改岗位笔记）。Regenerate the Kanban board.",
 )
 def board_command(ctx: typer.Context) -> None:
     """Regenerate ``00_Dashboard/📋 投递进度看板.md`` from the job notes (a derived view).

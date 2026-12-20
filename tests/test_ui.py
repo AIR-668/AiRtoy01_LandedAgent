@@ -319,6 +319,75 @@ def test_emit_error(capsys: pytest.CaptureFixture[str]) -> None:
     assert "坏了" in captured.err
 
 
+# ── untrusted text ───────────────────────────────────────────────────────────────────────────
+
+ESC = "\x1b"
+#: DEL, C1 and the bidi controls: what json.dumps(ensure_ascii=False) would leave raw.
+RAW_IN_JSON = "\x7f\x80\x9b\x9f\u061c\u200e\u200f\u202a\u202e\u2066\u2069"
+
+
+def test_escape_controls_writes_control_characters_out() -> None:
+    assert (
+        ui.escape_controls(f"a{ESC}[2J\x00\t\x7f\x9b\u202eb")
+        == "a\\x1b[2J\\x00\\x09\\x7f\\x9b\\u202eb"
+    )
+    assert ui.escape_controls("一\n二") == "一\\x0a二"
+    assert ui.escape_controls(f"一\n二{ESC}", keep_newlines=True) == "一\n二\\x1b"
+    plain = "中文 <岗位文件> 2026–12–19「A」… [red]x[/red] \\x1b"
+    assert ui.escape_controls(plain) == plain  # printable text (and a written-out ESC) unchanged
+
+
+def test_print_error_escapes_every_part_and_keeps_markup_literal(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    try:
+        raise LandedError(
+            f"找不到 `x{ESC}[2Jy`。",
+            why=f"第一行\n第二行 \u202e[red]{ESC}]8;;http://x\a",
+            fix="运行 \x9b31m",
+            details={"value": f"x{ESC}\u202e\x9b"},
+            title=f"出错{ESC}[31m",
+        )
+    except LandedError as err:
+        ui.print_error(err, verbose=True)
+    text = capsys.readouterr().err
+    assert not any(char in text for char in (ESC, "\a", "\x9b", "\u202e"))
+    assert "`x\\x1b[2Jy`" in text and "出错\\x1b[31m" in text
+    assert "第二行 \\u202e[red]\\x1b]8;;http://x\\x07" in text  # [red] printed as typed
+    lines = text.splitlines()
+    assert any(line.strip().endswith("第一行") for line in lines)  # \n still starts a line
+    assert 'details: {"value": "x\\u001b\\u202e\\u009b"}' in text
+
+
+def test_warning_success_info_and_tables_escape_too(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ui.print_warning(f"注意 {ESC}[2J", fix=f"运行 \u202e{ESC}")
+    ui.print_success(f"已写入 {ESC}c", where=f"/tmp/a{ESC}b")
+    ui.print_info("提示 \x9b")
+    ui.emit({f"k{ESC}": f"v{ESC}", "n": [f"\u202e{ESC}"]}, json_mode=False)
+    out = capsys.readouterr().out
+    assert not any(char in out for char in (ESC, "\x9b", "\u202e"))
+    assert "注意 \\x1b[2J" in out and "已写入 \\x1bc" in out and "/tmp/a\\x1bb" in out
+
+
+def test_json_output_writes_c1_and_bidi_as_unicode_escapes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    value = f"上岸{RAW_IN_JSON}{ESC}结束"
+    ui.emit({"value": value, "nested": {"list": [value]}}, json_mode=True)
+    out = capsys.readouterr().out
+    assert not any(char in out for char in RAW_IN_JSON + ESC)
+    assert "上岸" in out and "结束" in out  # Chinese stays readable
+    assert "\\u202e" in out and "\\u009b" in out and "\\u001b" in out
+    data = json.loads(out)
+    assert data["value"] == value and data["nested"]["list"] == [value]  # the value as it was
+    ui.emit_error(LandedError("坏了", details={"value": value}), json_mode=True)
+    error = capsys.readouterr().out
+    assert not any(char in error for char in RAW_IN_JSON + ESC)
+    assert json.loads(error)["error"]["details"]["value"] == value
+
+
 # ── wrapping ─────────────────────────────────────────────────────────────────────────────────
 
 

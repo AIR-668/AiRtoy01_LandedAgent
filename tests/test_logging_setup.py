@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import logging
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -132,6 +133,168 @@ def test_leaves_ordinary_text_alone(text: str) -> None:
 
 def test_redact_empty() -> None:
     assert redact("") == ""
+
+
+# ── 7-digit local numbers, SSNs, messenger accounts (Stage 9, known issue #10) ───────────────
+
+_SSN = "123" + "-45-" + "6789"  # the well-known specimen number, assembled at runtime
+
+
+@pytest.mark.parametrize("phone", ["555-0123", "555 0123", "555-0199"])
+def test_redacts_seven_digit_local_phones(phone: str) -> None:
+    assert redact(f"call {phone} now") == "call <phone> now"
+    assert redact(f"tel:{phone}") == "tel:<phone>"
+    assert redact(f"电话{phone}联系") == "电话<phone>联系"
+    assert redact(f"({phone})") == "(<phone>)"
+
+
+def test_redacts_us_ssns() -> None:
+    assert redact(f"SSN {_SSN}.") == "SSN <ssn>."
+    assert redact(f"ssn:{_SSN}") == "ssn:<ssn>"
+    # Never-issued numbers (area 000 / 666 / 9xx, group 00, serial 0000) are not SSNs; the
+    # privacy check would read some of these shapes as phone numbers.
+    never_issued = (
+        "000-12-3456",  # privacy-allow
+        "666-12-3456",  # privacy-allow
+        "912-34-5678",  # privacy-allow
+        "123-00-4567",  # privacy-allow
+        "123-45-0000",  # privacy-allow
+    )
+    for text in never_issued:
+        assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("微信：avery_lin2026", "微信：<handle>"),
+        ("微信号: wx-avery-01", "微信号: <handle>"),
+        ("WeChat ID: avery-lin", "WeChat ID: <handle>"),
+        ("vx：avery2026", "vx：<handle>"),
+        ("加我 wxid_ab12cd34ef 聊", "加我 <handle> 聊"),
+        ("QQ：12345678", "QQ：<handle>"),
+        ("QQ号 123456789，晚上在线", "QQ号 <handle>，晚上在线"),
+        ("Telegram: @avery_lin", "Telegram: <handle>"),
+        ("TG @avery_lin2026", "TG <handle>"),
+        ("tg：@averylin", "tg：<handle>"),
+        ("电报 @avery_lin", "电报 <handle>"),
+        ("https://t.me/avery_lin", "https://<handle>"),
+    ],
+)
+def test_redacts_messenger_accounts(text: str, expected: str) -> None:
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2026-12-19",
+        "on 2026-12-19 at 10:22",
+        "2026-W51",
+        "2026-W51-5",
+        "acme-backend-20261219",
+        "northwind-staff-engineer-20261219-2",
+        "$555-0123 budget",
+        "¥300-5000 per month",
+        "salary 120-1500k",
+        "range 100-2000 employees",
+        "v2.555-0123",
+        "build 2026.12.19",
+        "release 2.15.1234",
+        "window 10:00-12:00",
+        "at 12:30 1000 tokens",
+        "progress 555-0123% done",
+        "path /tmp/555-0123",
+        "issue #555-0123",
+        "id 555-01234",
+        "QQ 2026",
+        "QQ音乐",
+        "微信支付",
+        "微信：同手机号",
+        "Telegram notifications are on",
+        "TG 2026 kickoff",
+        "Telegram chat id is set",
+        "contact @avery_lin on Slack",
+        # ranges and counts with a unit after them or a salary word before them
+        "300-5000元",
+        "月薪 800-1500 美元",
+        "salary 300-5000 per month",
+        "HTTP 503 2048 bytes",
+        "501-1000 employees",
+        "规模 501-1000人",
+        "预算 300-5000 万",
+        "月薪 800-1500",
+        "salary: 300-5000",
+        "Salary：300-5000",
+        "pay 300-5000 USD",
+    ],
+)
+def test_new_patterns_leave_ordinary_text_alone(text: str) -> None:
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("拨打 555-0123 转人工", "拨打 <phone> 转人工"),
+        ("电话 555-0123人工服务", "电话 <phone>人工服务"),
+        ("薪资面议，电话 555-0123", "薪资面议，电话 <phone>"),
+        ("call 555-0123 / 555-0199 now", "call <phone> / <phone> now"),
+        # review round 2: contact lines the unit / salary guard used to let through
+        ("Phone: 555-0123 Hours: 9-5", "Phone: <phone> Hours: 9-5"),
+        ("Recruiter: 555-0123 W. Zhang", "Recruiter: <phone> W. Zhang"),
+        ("Call 555-0123 K. Lee", "Call <phone> K. Lee"),
+        ("电话555-0123人力资源部", "电话<phone>人力资源部"),
+        ("电话 555-0123 万先生", "电话 <phone> 万先生"),
+        ("Apple Pay: 555-0123", "Apple Pay: <phone>"),
+        ("Tel 555-0123 days only", "Tel <phone> days only"),
+    ],
+)
+def test_unit_guard_keeps_phone_numbers_redacted(text: str, expected: str) -> None:
+    assert redact(text) == expected
+
+
+# A local number whose second group is larger than the first (it could read as a range), built
+# at runtime: only a unit touching it or a salary word before it keeps it as text.
+_RANGE_LIKE = "555-" + "2345"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Phone: {n} Hours: 9-5",
+        "Recruiter: {n} W. Zhang",
+        "Call {n} K. Lee",
+        "电话{n}人力资源部",
+        "电话 {n} 万先生",
+        "Apple Pay: {n}",
+        "Tel {n} days only",
+        "Tel {n} Ms. Lee",
+    ],
+)
+def test_range_shaped_phone_numbers_are_still_redacted(template: str) -> None:
+    assert redact(template.format(n=_RANGE_LIKE)) == template.format(n="<phone>")
+
+
+def test_only_ranges_keep_their_unit_guard() -> None:
+    # The second group must be larger than the first and must not start with 0.
+    assert redact("555-0199元") == "<phone>元"
+    assert redact("月薪 800-0500") == "月薪 <phone>"
+    assert redact("800-0799 employees") == "<phone> employees"
+    assert redact("预算 900-0800") == "预算 <phone>"
+    assert redact("月薪 800-1500") == "月薪 800-1500"
+
+
+@pytest.mark.parametrize(
+    "label", ["QQ", "QQ号", "TG", "Telegram", "Telegram ID", "电报", "微信", "WeChat ID", "VX"]
+)
+@pytest.mark.parametrize("filler", [" ", "\n", "\t"])
+def test_redact_is_linear_on_adversarial_whitespace(label: str, filler: str) -> None:
+    # Untrusted page text reaches redact (scraper_intel logs, /prep's personal-data filter).
+    text = label + filler * 50_000 + "x"
+    started = time.perf_counter()
+    assert redact(text) == text
+    assert time.perf_counter() - started < 0.5
 
 
 # ── filter ───────────────────────────────────────────────────────────────────────────────────

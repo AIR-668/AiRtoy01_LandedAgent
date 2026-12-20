@@ -26,7 +26,7 @@ from landed_agent.auto_applier import (
     ReviewPacket,
 )
 from landed_agent.cli import LandedGroup, main
-from landed_agent.config import Settings, VaultPaths, get_settings
+from landed_agent.config import Settings, VaultPaths, get_settings, reset_settings_cache
 from landed_agent.errors import LandedError
 from landed_agent.form_filler import FieldIssue, FilledField, OpenAnswer, OpenQuestion
 from landed_agent.schemas import JobStatus
@@ -35,9 +35,12 @@ from tests.apply_support import (
     JOB_ID,
     CdpChrome,
     FakeSite,
+    can_inspect_processes,
     cdp_chrome_session,
     make_apply_vault,
+    no_process_inspection,
     page_on,
+    real_listening_commands,
     write_receipt,
 )
 
@@ -177,6 +180,12 @@ class Backend:
 @pytest.fixture
 def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> VaultPaths:
     return make_apply_vault(tmp_path, monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _no_process_inspection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unit tests never run lsof / ps; the tests on the test Chromium put them back."""
+    no_process_inspection(monkeypatch)
 
 
 @pytest.fixture
@@ -487,6 +496,7 @@ def test_chrome_status(vault: VaultPaths, monkeypatch: pytest.MonkeyPatch, runni
         cdp_url="http://127.0.0.1:9222",
         browser="Chrome/1" if running else None,
         profile_dir="/tmp/p",
+        ours=True if running else None,
     )
     monkeypatch.setattr(cli_apply, "chrome_status", lambda _s: status)
     result, body = run_json("chrome", "status")
@@ -494,6 +504,30 @@ def test_chrome_status(vault: VaultPaths, monkeypatch: pytest.MonkeyPatch, runni
     assert body["running"] is running
     human = run("chrome", "status")
     assert ("正在运行" if running else "没有运行") in human.output
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_an_unconfirmed_chrome_is_never_shown_as_ready(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch, started: bool
+) -> None:
+    """Round 1 M1 / m1: `ours: null` reads as a refusal with what to do, never as 正在运行."""
+    status = ChromeStatus(
+        running=True,
+        port=9222,
+        cdp_url="http://127.0.0.1:9222",
+        browser="Chrome/1",
+        profile_dir="/tmp/p",
+        ours=None,
+        problem=aa.unconfirmed_chrome_hint(9222)[0],
+        started=started,
+    )
+    monkeypatch.setattr(cli_apply, "chrome_status", lambda _s: status)
+    out = run("chrome", "status").output
+    assert "! 占用端口 9222 的程序无法确认是求职 Chrome" in out
+    assert "`lsof -nP -iTCP:9222` 查看；看不到时可能是别的用户的程序" in out
+    assert "Linux 上先安装 lsof" in out
+    assert "正在运行" not in out and "apply preflight" not in out
+    assert ("已启动" in out) is started
 
 
 def test_chrome_launch(vault: VaultPaths, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -504,6 +538,7 @@ def test_chrome_launch(vault: VaultPaths, monkeypatch: pytest.MonkeyPatch) -> No
         browser="Chrome/1",
         profile_dir="/tmp/p",
         started=True,
+        ours=True,
     )
     monkeypatch.setattr(cli_apply, "launch_chrome", lambda _s: status)
     result = run("chrome", "launch")
@@ -524,7 +559,9 @@ def test_apply_json_flow_end_to_end(
     chrome: CdpChrome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     site = FakeSite(pages={"/jobs/1": "application_form.html"})
-    vault = make_apply_vault(tmp_path, monkeypatch, cdp_port=chrome.port)
+    vault = make_apply_vault(
+        tmp_path, monkeypatch, cdp_port=chrome.port, chrome_profile=chrome.profile_dir
+    )
     monkeypatch.setattr(aa, "cdp_connector", chrome.connector(site))
     try:
         result, body = run_json(
@@ -549,6 +586,67 @@ def test_apply_json_flow_end_to_end(
         assert get_settings().paths.receipts.joinpath(JOB_ID, "receipt.png").is_file()
     finally:
         chrome.reset(site)
+
+
+def _script_status(port: int, profile: Path) -> Any:
+    import subprocess
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "launch_chrome.sh"
+    env = {
+        "HOME": str(profile.parent),
+        "PATH": "/usr/bin:/bin",  # lsof is found at /usr/sbin/lsof, as under cron
+        "CHROME_CDP_PORT": str(port),
+        "CHROME_PROFILE_DIR": str(profile),
+    }
+    return subprocess.run(
+        ["bash", str(script), "--status"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+@pytest.mark.browser
+def test_preflight_confirms_the_job_search_chrome_by_its_process(
+    chrome: CdpChrome, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stage 9 (the e2e strict xfail): Chromium on the fixed CHROME_CDP_PORT with
+    CHROME_PROFILE_DIR is confirmed as ours by `chrome status`, `apply preflight` and the
+    script alike; another profile on that port is refused by all of them."""
+    if not can_inspect_processes():
+        pytest.skip("lsof / ps not available")
+    monkeypatch.setattr(aa, "listening_commands", real_listening_commands)
+    monkeypatch.delenv("LANDED_HEADLESS", raising=False)
+    make_apply_vault(tmp_path, monkeypatch, cdp_port=chrome.port, chrome_profile=chrome.profile_dir)
+    assert not (chrome.profile_dir / "DevToolsActivePort").exists()  # none for a fixed port
+    result, status = run_json("chrome", "status")
+    assert result.exit_code == 0, result.output
+    assert status["running"] is True and status["profile_dir"] == str(chrome.profile_dir)
+    assert status["ours"] is True, status
+    result, plan = run_json("apply", "preflight", JOB_ID)
+    assert result.exit_code == 0, result.output
+    checks = {c["key"]: c for c in plan["checks"]}
+    assert checks["chrome"]["ok"] is True and "chrome_profile" not in checks
+    script = _script_status(chrome.port, chrome.profile_dir)
+    assert script.returncode == 0 and "Job-search Chrome is running" in script.stdout, script
+
+    other = tmp_path / "someone-elses-profile"
+    other.mkdir()
+    monkeypatch.setenv("CHROME_PROFILE_DIR", str(other))
+    reset_settings_cache()
+    result, status = run_json("chrome", "status")
+    assert result.exit_code == 0 and status["ours"] is False and status["problem"], status
+    result, body = run_json("apply", "preflight", JOB_ID)
+    assert result.exit_code == 1 and body["error"]["code"] == "preflight_failed"
+    failed = [c["key"] for c in body["error"]["details"]["checks"] if not c["ok"]]
+    assert "chrome" in failed
+    result, body = run_json("chrome", "launch")
+    assert result.exit_code == 1, result.output
+    assert body["error"]["what"] == f"端口 {chrome.port} 上的浏览器不是求职 Chrome"
+    script = _script_status(chrome.port, other)
+    assert script.returncode == 1 and "is not the job-search Chrome" in script.stderr, script
 
 
 # ── review round 1: regression tests ────────────────────────────────────────────────────────
