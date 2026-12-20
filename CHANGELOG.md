@@ -92,8 +92,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   --date` cannot be in the future (`future_date`); a `--force` change is noted
   「手动改，跳过了状态检查」; notes may carry an optional `cssclasses`.
 - Résumé `build` / `preview --out` write only under `vault/99_Attachments/Resumes/` or
-  `vault/.landed/` (`facts --out` only under `vault/.landed/`); the PDF is named after the job
-  note; `ats --job` uses the draft's target keywords like `build`.
+  `vault/.landed/` (`facts --out` only under `vault/.landed/resume/` or as
+  `vault/.landed/facts*.json`); the PDF is named after the job note; `ats --job` uses the draft's
+  target keywords like `build`.
 - Fact audit: a line naming one employer, project or school may cite only that entry's facts;
   word numbers count; bounds over a bare fact are violations (`<`, `>`, `+`, `-plus` with any
   dash), ambiguous ones (`over`, `up to`, `~`, a spaced `plus`) are warnings.

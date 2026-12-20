@@ -91,8 +91,9 @@ Exact contract: `docs/dev/INTERFACES.md` §2. Frontmatter keys, in this order:
 `location`, `salary_range`, `source`, `apply_url`, `match_score` (0–100), `score_skill`,
 `score_visa`, `score_salary` (0–5), `tier` (`A`/`B`/`C`/`Skip`), `status`, `discovered_date`,
 `applied_date`, `last_email_date`, `next_deadline`, `next_deadline_label`, `resume_pdf`,
-`prep_doc`, `gmail_thread_id`, `receipt`, `tags`, plus an optional `cssclasses` (one string;
-`vault validate` rejects any other type; older notes never get it added). Body H2 sections: `匹配度诊断`,
+`prep_doc`, `gmail_thread_id`, `receipt`, `tags`, plus an optional `cssclasses` (a list of
+strings like `tags`, e.g. `[landed-note]`; a bare string is accepted too, any other type fails
+`vault validate`; older notes never get it added). Body H2 sections: `匹配度诊断`,
 `邮件与状态时间线` (entries `- **YYYY-MM-DD**：text`, newest first), `原始 JD 归档` (quoted).
 Files starting with `_` are templates. Statuses: Discovered → Tailored → Applied → OA / Screen →
 Onsite → Offer; Rejected / Ghosted from any active status (`landed vault set-status --force` only

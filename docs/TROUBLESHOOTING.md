@@ -127,13 +127,9 @@ bash scripts/setup.sh
 uv sync --all-extras
 ```
 
-| 缺少的东西 | 只装这一组 |
-| :--- | :--- |
-| python-jobspy（`/scout` 抓取） | `uv sync --extra scout` |
-| Gmail 相关依赖 | `uv sync --extra gmail` |
-| crawl4ai、tavily-python、exa-py（`/prep`） | `uv sync --extra intel`，然后运行 `crawl4ai-setup` |
-| Playwright（`/apply`） | `uv sync --extra apply` |
-| OpenAI SDK | `uv sync --extra llm` |
+缺的是 `/prep` 用的 crawl4ai 时，再运行一次 `crawl4ai-setup`（安装它的浏览器）。
+
+不要用 `uv sync --extra gmail` 这种只装一组的写法：`uv sync` 会让环境和命令完全一致，只写一组就会把其他组卸掉。
 
 ### Playwright Chromium 没有安装
 
@@ -528,7 +524,7 @@ uv run landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-eng
 
 ### crawl4ai 版本不对（`unsupported_crawler`）
 
-**处理**：`uv sync --extra intel`，安装锁定的 crawl4ai 版本后重试。
+**处理**：`uv sync --all-extras`，安装锁定的 crawl4ai 版本后重试。
 
 ### 录制数据相关的错误（退出码 2）
 
@@ -566,7 +562,7 @@ uv run landed chrome launch
 | Chrome 调试端口只能是本机地址（127.0.0.1） | `config_error` | 用 `uv run landed chrome launch` 启动；只在 `.env` 里改 `CHROME_CDP_PORT` |
 | 没有找到 Google Chrome | `config_error` | 安装 Google Chrome 后重试 |
 | Chrome 在 N 秒内没有打开调试端口 | `external_service` | 关掉这个求职 Chrome 的所有窗口后重试，或运行 `bash scripts/launch_chrome.sh --print` 手动启动 |
-| 没有安装 Playwright | `config_error` | `uv sync --extra apply` |
+| 没有安装 Playwright | `config_error` | `uv sync --all-extras` |
 
 只有确认是求职 Chrome（按占用端口的进程和它的用户目录判断）才会被使用。`uv run landed chrome status` 的 JSON 里
 `ours` 是 `true` 才算确认；`false` 是别的浏览器，`null` 是无法确认。
@@ -889,7 +885,7 @@ uv run landed llm budget
 
 ### OpenAI 暂不可用（`llm_unavailable`）
 
-**处理**：在 `.env` 里填 `OPENAI_API_KEY`，或改用 `--backend claude`。提示没有安装 OpenAI SDK 时运行 `uv sync --extra llm`。
+**处理**：在 `.env` 里填 `OPENAI_API_KEY`，或改用 `--backend claude`。提示没有安装 OpenAI SDK 时运行 `uv sync --all-extras`。
 
 ### OpenAI 请求失败或返回的结果不对（`external_service`）
 
@@ -953,7 +949,7 @@ uv run landed llm budget
 | `live_results_exist` | 5 | 录制结果不能覆盖联网搜索的结果 | 去掉 `--out`，或换一个新文件名 |
 | `llm_unavailable` | 1 | 没有 OpenAI Key 或 SDK | 填 `OPENAI_API_KEY`，或改用 `--backend claude` |
 | `missing_credential` | 1 | 缺少凭证：Gmail 的 `credentials.json` / `token.json`（或授权过期），或搜索 Key | Gmail：`uv run landed setup gmail`；搜索：用 `/prep` 或把 Key 写进密钥文件 |
-| `missing_dependency` | 1 | 没有安装可选依赖 | `uv sync --all-extras`（或只装对应的 `--extra`） |
+| `missing_dependency` | 1 | 没有安装可选依赖 | `uv sync --all-extras` |
 | `no_review_packet` | 5 | 还没有核对清单，没有提交 | 先运行 `apply start` |
 | `no_submit_button` | 5 | 页面上没有最终的提交按钮，没有提交 | 在 Chrome 里点到最后一步，再运行 `apply start` |
 | `no_urls` | 2 | 没有要抓取的网址 | `intel fetch <url>…` 或 `intel fetch --from <results.json>` |
@@ -981,7 +977,7 @@ uv run landed llm budget
 | `submit_unconfirmed` | 5 | 点了提交但没看到确认页面，可能已经送达 | 到邮箱或招聘网站确认，再运行 `apply resolve` |
 | `unexpected_error` | 1 | 程序遇到了意料之外的错误 | 加 `--verbose` 重跑；问题重复出现时提交 issue |
 | `unknown_framework` | 2 | 未知的价值观框架 | 用 `amazon_lp` / `google` / `meta` / `generic` |
-| `unsupported_crawler` | 1 | crawl4ai 版本不支持拦截子请求，没有抓取 | `uv sync --extra intel` |
+| `unsupported_crawler` | 1 | crawl4ai 版本不支持拦截子请求，没有抓取 | `uv sync --all-extras` |
 | `untrusted_results` | 4 | `--from` 的文件不是 `intel search` 联网写出的原始结果 | 重新运行 `intel search`，用它输出的路径 |
 | `urls_with_from` | 2 | `--from` 不能和网址一起用 | 二选一 |
 | `usage_error` | 2 | 选项或参数写错了，命令没有执行 | 运行 `landed <命令> --help`；`--json` 写在子命令前面 |

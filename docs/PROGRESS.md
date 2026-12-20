@@ -56,9 +56,9 @@
 | 2026-12-19 | `/prep` 的 `intel-researcher` 不再有 Bash；`--out` 只能写 `vault/.landed/intel/`，`--from`/`--summary` 只读 `vault/.landed/` | 安全审查证明 `intel search --out` 能覆盖 `Master_Resume.md`；网页内容是不可信数据 |
 | 2026-12-19 | `/prep` 的 STAR 提示只根据你 vault 里的故事原文生成，汇总文件里的 `star_hints` 一律忽略 | 安全审查：逐词校验仍能放过编造的头衔、公司名和中文数字（铁律 1） |
 | 2026-12-19 | `--fixture` / `--fixture-dir` 只读录制数据，绝不回退到联网抓取，无人值守运行时禁用；`intel fetch --from` 只接受 `intel search` 用真实搜索服务写出、且 SHA-256 记在 SQLite 里的结果文件；无人值守运行只能写 `vault/.landed/prep/` | 安全审查：Agent 写一个结果文件就能让 CLI 不经确认去抓任意网址（可用来外传数据） |
-| 2026-12-20 | **偏离 ROADMAP 细节**：`/sync-gmail` 永远不自动把状态改成 Offer；像 Offer 的邮件一律进「待人工确认」，附带 `landed vault set-status <job_id> Offer --date <邮件日期>`；Offer 或「恭喜 / Congratulations」与拒信信号同时出现时是冲突，也不自动判为 Rejected | 10 轮对抗性复核中，规则一直分不清「Offer 给了谁」（「offer went to a teammate」「accepted by another candidate」「已向另一位候选人发出录用通知」都曾被改成 Offer）；ROADMAP Stage 5 的分类本来就没有 Offer；Offer 很少，确认一次几乎没有成本，错判代价很大 |
+| 2026-12-20 | **偏离 ROADMAP 细节**：`/sync-gmail` 永远不自动把状态改成 Offer；像 Offer 的邮件一律进「待人工确认」，附带 `landed vault set-status --date <邮件日期> <job_id> Offer`（岗位还没到 Onsite 时先补记 Onsite）；Offer 或「恭喜 / Congratulations」与拒信信号同时出现时是冲突，也不自动判为 Rejected | 10 轮对抗性复核中，规则一直分不清「Offer 给了谁」（「offer went to a teammate」「accepted by another candidate」「已向另一位候选人发出录用通知」都曾被改成 Offer）；ROADMAP Stage 5 的分类本来就没有 Offer；Offer 很少，确认一次几乎没有成本，错判代价很大 |
 | 2026-12-20 | 事实审计的上下限：「+」「-plus」（任何破折号）「<」「>」超出母版事实 = 违规；「over」「up to」「~」、空格分开的「plus」= 警告，交 `resume-auditor` 复审 | 「18,000-plus TPS」这类夸大曾无警告通过；「plus」也常是连词，一律违规会卡住诚实的句子 |
-| 2026-12-20 | 简历 `build` / `preview --out` 只写 `vault/99_Attachments/Resumes/` 或 `vault/.landed/`，`facts --out` 只写 `vault/.landed/`；`--jd-file` 只读 `vault/.landed/jd/` | 全仓安全审计：CLI 不应替 Agent 读写 vault 以外的任意文件 |
+| 2026-12-20 | 简历 `build` / `preview --out` 只写 `vault/99_Attachments/Resumes/` 或 `vault/.landed/`，`facts --out` 只写 `vault/.landed/resume/` 或 `vault/.landed/facts*.json`；`--jd-file` 只读 `vault/.landed/jd/` | 全仓安全审计：CLI 不应替 Agent 读写 vault 以外的任意文件 |
 | 2026-12-20 | `/apply` 的 auto 模式只在源码目录自己的普通 `.env` 里生效（`uv tool install`、`LANDED_HOME`、软 / 硬链接、别处的密钥文件一律按 assist 处理） | 防止别处的配置文件不知不觉打开自动提交（铁律 4） |
 | 2026-12-20 | `LANDED_TIMEZONE` 默认跟随系统时区（已有 `.env` 里取消注释的值保持不变） | 原默认 `America/Los_Angeles` 让不在西海岸的用户「今天」和 08:00 定时错位 |
 | 2026-12-20 | **偏离 ROADMAP**：用长期分支 `version/v1` 代替 `release/v1.0.0`：候选版本 `v1.0.0-rc.N` 打在 `version/v1`，你测试确认后才 `--no-ff` 合入 `main` 并在合并提交上打 `v1.0.0`；之后的小版本从 `version/v1` 拉 `fix/*`，测试后再进 `main` 并回合 `develop`；guard hook 禁止直接提交 `version/*` | 你的要求：先在版本分支上测试，没问题再和 main 合并，之后在 Version1 上继续迭代小版本 |
@@ -136,6 +136,10 @@
 | 19 | 邮件分类的剩余边界（v1.1）：有些拒信（例如「the offer went to a teammate」）也会显示「看起来和 Offer 有关」并附带 Offer 命令；少数拒信（「the offer went to someone internally」）没有命中规则，进「待人工确认」的「其他」；不提「你」的真 Offer 也要你确认 | 不会改错状态（Offer 从不自动设置），只是确认时要看一眼邮件 | 提示写明「也可能是 Offer 给了别人」；USER_GUIDE 说明 Offer 一律由你确认 | — |
 | 20 | 事实审计的剩余边界：数字后面 4 个词以上的「plus」（「1.2B events per day plus」）不提示；「north of」「in excess of」「upwards of」「beyond」只按生词给警告，没有当成上下限 | 极少见的写法可能夸大数字 | `resume-auditor` 复审所有警告；v1.1 把这些词加成上下限 | — |
 | 21 | 浏览器里网页自身的后续重定向不经过 Playwright route（见 #14） | 公开页面跳到本机 / 内网地址时，浏览器仍会发出一次拿不到内容的 GET | Landed 按最终地址丢弃内容；v1.1 评估在 crawl4ai 之外自己控制跳转 | — |
+| 22 | 电话面试邀请和拒信 / Offer 同时出现时的识别边界：「When / Once … we'll invite you to a phone screen」「…if the role interests you」、同一句里前面有否定，仍按纯拒信处理（与改动前相同）；非英文的引用头（「a écrit :」「写道：」）不会被截掉；Offer 邮件里顺带邀请和福利团队通电话会变成规则冲突 | 少数混合邮件可能被当成拒信；后几种只是多一条待人工确认 | 晨报里的拒信可以用 `vault set-status --force` 手动纠正；v1.0.1 扩充识别 | — |
+| 23 | 证据充分但状态机不允许的变化（例：Discovered 的岗位收到投递确认）在 `blocked` 里给的是 `landed vault set-status --force <id> <状态>`，状态是占位符；同类的待人工确认项给的是合法的补记步骤 | 两处建议写法不一致 | 照待人工确认项的补记步骤操作；v1.0.1 统一 | — |
+| 24 | `gmail sync --dry-run` 本次没有新的待确认邮件、但今天晨报里还有时，会打印「! 0 封邮件待你确认」；写入待确认项后结尾总有一条通用的 `landed vault set-status <job_id> <状态>` 下一步，即使每一项都有自己的命令 | 提示措辞容易误解 | 以每一项自己的「确认后」为准；v1.0.1 改措辞 | — |
+| 25 | 回复标题「Re: Invitation to a phone interview」配拒信是规则冲突（原有规则会读标题），「Re: Invitation to a phone screen」配拒信按拒信处理 | 两种写法结果不同（都不会改错状态） | 冲突项看过邮件后手动改；v1.0.1 统一只看正文 | — |
 
 ---
 
