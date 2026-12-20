@@ -560,12 +560,12 @@ def test_doctor_row_at_60_columns_has_no_widow(
     """`landed doctor`'s row layout (cli_ops): 「全）」 was alone under the vault path."""
     _at_60(monkeypatch)
     prefix = Text("  ✓ vault        ")
-    ui.print_hanging(prefix, Text("/Users/robin/Documents/vault01（11 个目录齐全）"), indent=17)
+    ui.print_hanging(prefix, Text("/Users/user/Documents/vault001（11 个目录齐全）"), indent=17)
     gmail = Text("  i Gmail        ")
     ui.print_hanging(gmail, Text("未设置（可选）：还没有 credentials.json 和授权"), indent=17)
     lines = capsys.readouterr().out.splitlines()
     assert lines[:2] == [
-        "  ✓ vault        /Users/robin/Documents/vault01（11 个目",
+        "  ✓ vault        /Users/user/Documents/vault001（11 个目",
         "                 录齐全）",
     ]
     assert all(len(line.strip()) > 2 for line in lines), lines  # no 「全）」, 「和」 or 「授权」
