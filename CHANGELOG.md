@@ -74,6 +74,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   `landed brief run` and `/morning-brief`; static light / dark previews
   (`scripts/obsidian_preview.py`).
 
+- Docs (Stage 9–10): bilingual `README.md`, `docs/COMMANDS.md`, `docs/TROUBLESHOOTING.md`, the
+  Chinese `docs/USER_GUIDE.md` (15-minute start, every step with its command, expected output and
+  common errors), `docs/FEEDBACK.md` and `docs/ROADMAP_v1.1.0.md`; `CLAUDE.md` runtime manual.
+- Stage 9 end-to-end rehearsal test (`tests/test_e2e.py`): scout → tailor → apply on a fake form
+  → Gmail → prep → brief → Excel through the real CLI, offline.
+
+### Changed
+- `/sync-gmail` never sets Offer: an offer-like mail is always 待人工确认 with a suggested
+  `landed vault set-status --date <mail day> <job_id> Offer` step (first recording Onsite when the
+  job is not there yet); an offer or Congratulations / 恭喜 next to a rejection is a conflict and
+  is never applied. Rejections, OA and interview invites still update on strong evidence.
+- `LANDED_TIMEZONE` defaults to the system time zone (an existing uncommented line in `.env`
+  stays explicit); `doctor`, the briefing and the scheduler share one detector, and `doctor`
+  shows a half-hour or unnamed zone with an offset stand-in.
+- `vault new-job --jd-file` reads only files saved under `vault/.landed/jd/`; `vault set-status
+  --date` cannot be in the future (`future_date`); a `--force` change is noted
+  「手动改，跳过了状态检查」; notes may carry an optional `cssclasses`.
+- Résumé `build` / `preview --out` write only under `vault/99_Attachments/Resumes/` or
+  `vault/.landed/` (`facts --out` only under `vault/.landed/resume/` or as
+  `vault/.landed/facts*.json`); the PDF is named after the job note; `ats --job` uses the draft's
+  target keywords like `build`.
+- Fact audit: a line naming one employer, project or school may cite only that entry's facts;
+  word numbers count; bounds over a bare fact are violations (`<`, `>`, `+`, `-plus` with any
+  dash), ambiguous ones (`over`, `up to`, `~`, a spaced `plus`) are warnings.
+- `/scout` and the brief refuse the unedited example `Job_Preferences.md`
+  (`example_preferences`); `setup.sh` no longer creates it (copy it with `cp -n`).
+- One wording for next steps (`ui.print_next_step`), optional components and status labels.
+- Branch model: `version/vN` release lines (candidates tagged there; `main` only after the
+  maintainer's OK, final tag on that merge); `publish_to_github.sh` pushes `main`, final tags and
+  the release only with `--with-main`; repository links point to `AiRtoy01_LandedAgent`.
+
 ### Security
 - Guard hook blocks remote branch deletion, mirror/prune pushes, mutating GitHub API calls,
   `--no-verify`, `git clean -x` and deleting or moving `vault/`; headless mode is an allow-list.
@@ -122,6 +153,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   mentions; notifications carry no vault paths; a symlinked or unreadable board is refused, never
   followed or overwritten.
 
+- Stage 9 full-repo audit: `/apply` auto mode only from the source checkout's own regular
+  `.env` (never `uv tool install`, `LANDED_HOME`, links or env files elsewhere), one apply
+  command per job at a time (`apply_busy`), the job's apply folder must be a real folder
+  (`apply_dir_unsafe`); the guard hook refuses direct commits on `version/*` and compares branch
+  names case-insensitively; `--jd-file` checks links, hard links and secret-looking names;
+  `/prep` reads robots.txt itself (no redirects off-host); stricter privacy gate (home folders,
+  gitleaks over the full history, `uv sync --locked` in CI); `pip-audit` found no known
+  vulnerabilities.
+
 ### Fixed
 - Headless allow-list used `Write(path)`, which Claude Code never matches; now `Edit(path)`.
 - WeasyPrint's missing-pango banner no longer corrupts `--json` output.
@@ -132,3 +172,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   names and wikilinks.
 - Excel now highlights an Offer's reply deadline like any other deadline; status labels no longer
   repeat their English name (「🛬 已获 Offer」); shortened notification lines keep the date.
+- Stage 9 reviews: scout never loses or re-files a tracked job (fingerprint or the same job
+  page); log redaction covers 7-digit local numbers, SSNs and messenger handles; new job and
+  company note headings are made safe; fix texts no longer mention `tests/fixtures`; Excel salary
+  display; a flaky signal-handler test no longer depends on inherited handlers.
+- Stage 10: a 待人工确认 item never suggests a status change the state machine refuses (it names
+  the steps, or says no change is needed) and names one job only on strong evidence; an explicit
+  phone-screen invite next to a rejection or an offer is a rule conflict instead of an applied
+  Rejected (replies and quoted text do not count); "sub-260 ms" is reported once; `schedule
+  status` ignores the shell's `TZ`; paste-safe `resume preview` and `scout run --dry-run` hints;
+  test browsers run in their own process group with a watchdog, so a killed test run never leaves
+  a headless Chromium behind; the end-to-end rehearsal no longer depends on today's date.
