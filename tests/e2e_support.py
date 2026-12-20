@@ -23,7 +23,7 @@ import pytest
 from openpyxl import load_workbook
 from typer.testing import CliRunner, Result
 
-from landed_agent import board
+from landed_agent import board, vault_io
 from landed_agent.cli import app
 from landed_agent.config import Settings
 from landed_agent.excel_exporter import COLUMNS
@@ -85,6 +85,9 @@ def make_e2e_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chrome: CdpC
     )
     write_applicant_profile(settings.paths.root)
     _clear_example_deadlines(settings.paths.root / "02_Jobs")
+    records, invalid = vault_io.scan_jobs(settings.paths)
+    # the example notes changed format if this fails: the rehearsal would depend on the calendar
+    assert not invalid and not [r.path.name for r in records if r.job.next_deadline is not None]
     return settings
 
 

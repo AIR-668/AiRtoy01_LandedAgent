@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -20,8 +21,8 @@ proc = subprocess.Popen(
     ["sleep", "300"], start_new_session=True,
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
-_group_watchdog(proc.pid)
-print(proc.pid, flush=True)
+watchdog = _group_watchdog(proc.pid)
+print(proc.pid, watchdog.pid, flush=True)
 os._exit(0)
 """
 
@@ -47,12 +48,14 @@ def test_the_watchdog_ends_the_browser_group_when_the_test_process_dies() -> Non
         timeout=30,
         check=True,
     )
-    pid = int(child.stdout.strip())
+    pid, watchdog = (int(part) for part in child.stdout.split())
     deadline = time.monotonic() + 15
-    while _alive(pid) and time.monotonic() < deadline:
+    while (_alive(pid) or _alive(watchdog)) and time.monotonic() < deadline:
         time.sleep(0.2)
     try:
         assert not _alive(pid), "the stand-in browser outlived the killed test process"
+        assert not _alive(watchdog), "the watchdog outlived the group it ended"
     finally:
-        if _alive(pid):
-            os.killpg(pid, 9)
+        for group in (pid, watchdog):
+            if _alive(group):
+                os.killpg(group, signal.SIGKILL)

@@ -206,12 +206,15 @@ def _signal_group(pgid: int, sig: signal.Signals) -> None:
 def _group_watchdog(pgid: int) -> subprocess.Popen[bytes]:
     """A ``sh`` loop that ends process group ``pgid`` once this test process is gone.
 
-    It polls the parent every second, then sends TERM and, 5 seconds later, KILL to the group.
-    ``stop()`` kills the watchdog first in a normal run, so it only acts after a hard kill.
+    It polls the parent every second, then sends TERM to the group, waits up to 5 seconds for it
+    to end and sends KILL if it has not. ``stop()`` kills the watchdog after ending the group, so
+    it only acts when the test process dies without running ``stop()``.
     """
     script = (
         f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; "
-        f"kill -TERM -{pgid} 2>/dev/null; sleep 5; kill -KILL -{pgid} 2>/dev/null"
+        f"kill -TERM -{pgid} 2>/dev/null; i=0; "
+        f"while kill -0 -{pgid} 2>/dev/null && [ $i -lt 25 ]; do sleep 0.2; i=$((i+1)); done; "
+        f"kill -KILL -{pgid} 2>/dev/null"
     )
     return subprocess.Popen(
         ["/bin/sh", "-c", script],
@@ -274,7 +277,7 @@ class CdpChrome:
                 self.proc.wait(5)
         _signal_group(self.proc.pid, signal.SIGKILL)  # helpers that outlived the browser
         if self._watchdog.poll() is None:
-            self._watchdog.kill()
+            _signal_group(self._watchdog.pid, signal.SIGKILL)  # the shell and its `sleep`
             self._watchdog.wait(5)
         shutil.rmtree(self.profile_dir, ignore_errors=True)
 
