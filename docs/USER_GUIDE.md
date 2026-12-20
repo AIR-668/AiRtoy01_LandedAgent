@@ -242,8 +242,8 @@ Landed Agent 环境自检  2026-12-19 21:17
   `TZ=IST-5:30` 这种写法）：只能暂按最近的整小时计算，所以给出警告：
 
   ```text
-    ! 时区         本机时区（UTC+05:30）不是整小时，暂按 UTC+06:00 计算，「今天」在午夜前后可能差
-                   半小时
+    ! 时区         本机时区（UTC+05:30）不是整小时，暂按 UTC+06:00 计算，「今天」在午夜前后可能
+                   差 30 分钟
         修复：open -e ~/…/landed-agent/.env
               加一行 LANDED_TIMEZONE=America/Los_Angeles，换成你的时区
   ```
@@ -832,11 +832,26 @@ uv run landed gmail sync --dry-run
 写明了公司全称和岗位。其他邮件和看不准的邮件都不会自动改状态，会列在当天晨报「待人工确认」下面的
 「邮件待确认」里，由你确认。
 
-Offer 是例外：同步**从不**自动把岗位改成 Offer。看起来像 Offer 的邮件一律列在「邮件待确认」里，状态不变；
-你核实后自己运行 `uv run landed vault set-status <job_id> Offer`（§6.7）。拒信、OA 和面试邀请在证据充分时照常自动更新。
+拒信、OA 和面试邀请在证据充分时照常自动更新。Offer 是例外：同步**从不**自动把岗位改成 Offer，因为一封提到
+offer 的邮件也可能是在说 Offer 给了别人。看起来和 Offer 有关的邮件一律列在「邮件待确认」里，状态不变；
+能对上岗位时，这一项的最后是你确认之后要运行的命令。晨报里的这一项类似（节选）：
 
-<!-- verify-after-merge: a mail that looks like both an interview/OA invite and a rejection/offer is never applied automatically and shows under 「邮件待确认」 in the briefing -->
-一封邮件同时像面试 / OA 邀请、又像拒信或 Offer 时，也不会自动改状态，而是出现在晨报的「邮件待确认」里。
+```text
+> - [ ] **Fabrikam AI？** 看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认 · `主题: Your offer: Senior Software Engineer, ML Platform`（fabrikam.example · 2026-12-19） · 候选 [[…|Senior Software Engineer, ML Platform]] · 确认后 `landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`
+```
+
+你打开邮件、确认这是给你的 Offer 之后，在 Landed Agent 文件夹里运行「确认后」那条命令，前面加上 `uv run`（§6.7）。
+`--date` 是收到邮件的那一天，时间线会记在那天。同一家公司有好几个岗位、看不出是哪一个时，命令里写的是 `'<job_id>'`：
+换成「候选」里对的那个岗位的 `job_id`。原样粘贴时，命令会以「找不到这个岗位」停下，什么都不会改。
+这条命令照样要过状态机：只有 Onsite（或 Ghosted）能直接改成 Offer。岗位还停在 Applied、OA 或 Screen 时会被拒绝，提示里列出能改成的状态；
+先用 `vault set-status` 把漏记的终面补成 Onsite（`--date` 写终面那天，§6.7），再运行这条命令。
+
+下面这两种邮件也不会自动改状态，同样列在「邮件待确认」里，但不附命令（一条现成的命令就等于替你选了一边），
+而是写明两种读法分别对应的状态，例如「规则冲突：这封邮件既像「拒信」又像「Offer」，没有改状态；打开邮件确认是哪一种，
+再用 `landed vault set-status` 改成 Rejected 或 Offer」：
+
+- 同一封邮件里既有 Offer 或「Congratulations / 恭喜」，又有拒绝的说法（例如「恭喜你进入终面……很遗憾，这次不再推进」）；
+- 一封邮件同时像面试 / OA 邀请、又像拒信或 Offer（例如一个岗位没通过，同时邀请你面试另一个岗位）。
 
 **哪些内容会发给 OpenAI**
 
@@ -993,7 +1008,8 @@ i 晨报预览（没有写入）：7 天内 2 项截止或面试，待人工确�
 ```
 
 **处理「待人工确认」**：晨报里 `## 待人工确认` 下的每一项都是需要你判断的事（证据不足的邮件、签证政策不明等）。
-核实后在晨报或总控台里勾选它；如果确实需要改状态，按提示运行 `uv run landed vault set-status …`（§6.7）。
+核实后在晨报或总控台里勾选它；如果确实需要改状态，运行这一项「确认后」给出的命令（前面加 `uv run`，§6.7），
+没有给出命令的，按这一项的说明自己运行 `uv run landed vault set-status`。
 Claude 不会替你处理这些项，也不会用 `--force` 强行改状态。
 
 重新生成晨报时，你的勾选、「待人工确认」和「我的笔记」都会保留；手动改过的晨报会先备份再重写。
@@ -1042,9 +1058,10 @@ Fabrikam AI         Senior Software Engineer, …   [A]        88   ☎ Screen  
 生成 PDF 这一步的输出类似（节选）：
 
 ```text
-✓ 简历已生成：1 页 · 模板 modern_clean · chromium · 事实审计通过（15 条）
+✓ 简历已生成：1 页 · 模板 modern_clean · chromium · 事实审计通过（16 条）
   vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf
-  ATS 关键词覆盖  38% → 38%
+  调整  版式收紧：标准 → 稍紧
+  ATS 关键词覆盖  45% → 45%
   关键词                  定制前   定制后
   ───────────────────────────────────────
   Storage Services          ✗        ✗
@@ -1054,17 +1071,23 @@ Fabrikam AI         Senior Software Engineer, …   [A]        88   ☎ Screen  
   Rust                      ✗        ✗
   …
   岗位  ✎ Tailored
-  下一步  `landed resume preview vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf` 生成预览图
+  下一步：landed resume preview vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf
+          生成预览图
 ```
 
 「定制前」「定制后」两列一样，说明这几个缺口在母版里本来就没有，简历也不会替你补上（零编造）。
 
+「调整」几行说明为了放进一页做了什么：先收紧版式（「版式收紧：标准 → 稍紧」，最多到「最紧凑」），还放不下时再省略
+低优先级的要点，例如「省略了 Contoso Cloud 的一条要点（优先级 3，来源 exp.contoso.2020.5）」。先省略优先级 3，
+再省略优先级 2；优先级 1 的要点永远保留。完整的草稿不会被改动，PDF 对应的那一版另存为
+`vault/.landed/tailored/<job_id>.final.json`。
+
 同时，岗位笔记的「匹配度诊断」写入 ATS 关键词覆盖的前后对比，状态从 🆕 已发现 Discovered 变成 📄 已定制 Tailored，Excel 也会刷新。
 
-<!-- verify-after-merge: on develop today the default PDF name is <build date>_<Company>_<Role>.pdf (resume_engine.default_pdf_name); the unmerged fix/resume-gmail work names it after the job note (<note name>.pdf). After that merges, say here that the PDF has the job note's file name (02_Jobs/<name>.md ↔ 99_Attachments/Resumes/<name>.pdf). -->
-简历 PDF 保存在 `99_Attachments/Resumes/`，文件名是「日期_公司_岗位.pdf」，例如
-`99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf`；岗位笔记的
-`resume_pdf` 会指向它。
+简历 PDF 保存在 `99_Attachments/Resumes/`，文件名和岗位笔记的文件名相同：岗位笔记
+`02_Jobs/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.md` 的简历是
+`99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf`，笔记的 `resume_pdf`
+会指向它。所以每个岗位都有自己的一份 PDF：同一天同一家公司的第二个同名岗位（笔记名以 `-2` 结尾）也不会覆盖第一份。
 
 示例岗位定制出来的简历（虚构候选人）：
 
@@ -1082,23 +1105,41 @@ Fabrikam AI         Senior Software Engineer, …   [A]        88   ☎ Screen  
 **事实审计会拦下什么**
 
 ```text
-  无法追溯的内容
-  位置                                 问题                        说明
-  ──────────────────────────────────────────────────────────────────────────────────────────────────
-  …
 ✗ 简历事实核查未通过
-  发生了什么  事实审计未通过：5 处内容无法追溯到母版简历
+  发生了什么  事实审计未通过：6 处内容无法追溯到母版简历
   为什么      简历零编造：每条内容都必须能在 Master_Resume.md 的事实中找到依据。
-  下一步      按表格逐条改写或删除，再运行 `landed resume audit`；不会生成 PDF。
+  下一步      把每一处无法追溯的内容改写或删除，再运行 `landed resume audit`；不会生成 PDF。
+  无法追溯的内容
+  1. 专有名词无出处  Summary #1
+     职位、级别、学位或荣誉「staff」在引用的事实和条目标题里找不到。头衔和荣誉只能照抄母版；没有就删掉。
+     引用事实  summary.1
+  2. 数字无出处  Summary #2
+     数字「9」在引用的事实里找不到（事实中的数字：6、18000、38%）。改回事实中的原数字，或删掉这个数字。
+     引用事实  summary.2
+  …
+  6. 数字无出处  Experience › exp.northwind.2023 #4
+     「under 6 min」的限定词和事实对不上（事实里写的是「6 min」）：under / nearly / over / 200+ / 200-plus 这
+     类写法会把数字变成另一种说法。用事实里同一类的限定词，或去掉限定词。
+     引用事实  exp.northwind.2023.6
 ```
 
 上面这次被拦下的原因包括：数字改了（「9」「25,000」）、加了母版里没有的技术（「Rust」）和级别词（「staff」）、
-把「38%」写成「by half」。
+把「38%」写成「by half」、把「6 min」写成「under 6 min」。
 
-<!-- verify-after-merge: a Summary line that names an employer, project or school may cite only that entry's facts (lines combining two employers must be split); word numbers such as "a decade" or "half" count as numbers -->
-- 简历里点名某家公司、某个项目或某所学校的 Summary 句子，只能引用这个条目自己的事实。把两家公司的成绩写在
-  同一句里会被拦下，要拆成两句（或者一个公司名都不写）。
+- 简历里点名某家公司、某个项目或某所学校的 Summary 句子，只能引用这个条目自己的事实，整句里的数字和技术都要来自
+  这个条目。把两家公司的成绩写在同一句里会被拦下（「跨条目引用」），要拆成两句，或者一个公司名都不写。
 - 「a decade」「half」这类用词表示的数字也算数字，必须和事实里的数字一致。
+- 数字前后的限定词也要和事实一致。事实里写的是「18,000」（没有限定词）时：
+
+  | 简历里写成 | 结果 |
+  | :--- | :--- |
+  | `under 18,000`、`below 18,000`、`less than 18,000`、`< 18,000` | ✗ 拦下：成了「不到 18,000」 |
+  | `more than 18,000`、`at least 18,000`、`> 18,000`、`18,000+`、`18,000-plus`（无论哪种横线） | ✗ 拦下：成了「超过 18,000」 |
+  | `over 18,000`、`up to 18,000`、`18,000 plus`（中间有空格） | ! 提示：可能被读成「超过 / 最多」，不挡 PDF |
+  | `~18,000`、`nearly 18,000`、`about 18,000` | ! 提示：约数的说法，不挡 PDF |
+
+  事实里本来就带限定词时（例如「200+ endpoints」），照着同一种写法写就能通过。`!` 提示会在审计通过的那一行
+  下面列出，`/tailor` 会把它们交给只读的 `resume-auditor` 复审。
 
 **其他情况**
 
@@ -1112,7 +1153,8 @@ Fabrikam AI         Senior Software Engineer, …   [A]        88   ☎ Screen  
     为什么      重新生成会把笔记里的 resume_pdf 换成新文件，之后就看不出当时投的是哪一版。
     下一步      确认要换成新简历时加 --replace（旧 PDF 会保留，新文件另存一份）。
   ```
-- 想自己看看 PDF 第一页的样子：`uv run landed resume preview <PDF 路径>`，PNG 会放在 PDF 旁边。
+- 想自己看看 PDF 第一页的样子：照抄「下一步」那条命令（前面加 `uv run`），PNG 会放在 PDF 旁边。预览 vault 以外的
+  PDF 时要用 `--out` 指定 PNG 的位置（§7.5）。
 
 ### 6.4 启动独立的求职 Chrome
 
@@ -1273,8 +1315,9 @@ uv run landed apply start litware-cloud-software-engineer-ii-storage-services-20
 ### 6.7 面试之后：更新状态
 
 大多数状态变化由 `/sync-gmail` 根据邮件自动完成，Offer 除外：Offer 邮件只会列在晨报的「邮件待确认」里，
-状态不变，你核实后自己改成 Offer（`uv run landed vault set-status <job_id> Offer`）。你自己知道结果时
-（例如电话里得知进入终面），也这样手动更新：
+状态不变。你看过邮件后，运行这一项「确认后」给出的命令，例如
+`uv run landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`
+（岗位要先到 Onsite，§5.4）。你自己知道结果时（例如电话里得知进入终面），也这样手动更新：
 
 ```bash
 uv run landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-20261208 Onsite --note "电话面试通过，约了终面"
@@ -1500,15 +1543,36 @@ Excel 是只读派生：状态变化后会自动重新导出，在 Excel 里改�
 | `landed resume preview <PDF>` | 把 PDF 某一页渲染成 PNG | `--out`、`--page N` |
 | `landed resume templates` | 列出简历模板和示例图 | 无 |
 
-<!-- verify-after-merge: on develop today resume --out may also write outside the vault; only the suffix rule, 01_Profile_Base/ and the three protected folders are refused (cli_resume._check_output, protected_paths). The unmerged fix/resume-gmail work limits build/preview --out to vault/99_Attachments/Resumes/ or vault/.landed/, facts --out to vault/.landed/resume/ or vault/.landed/facts*.json, and makes `resume preview` of a PDF outside the vault ask for --out. Re-check after that merges and add those rules here. -->
-`--out` 一般不用写，默认位置就是对的：带 `--job` 的 PDF 放进 `vault/99_Attachments/Resumes/`，预览图放在 PDF 旁边，
-`/tailor` 把事实库写到 `vault/.landed/facts.json`。要自己写 `--out` 时：
+`--out` 一般不用写，默认位置就是对的：带 `--job` 的 PDF 放进 `vault/99_Attachments/Resumes/`（和岗位笔记同名），
+不带 `--job` 时放在草稿旁边；预览图放在 PDF 旁边；`facts` 不带 `--out` 时只在终端列出事实，`/tailor` 把事实库写到
+`vault/.landed/facts.json`。`resume` 的命令不经确认就能运行，所以自己写 `--out` 时，只能写到给生成文件留的位置：
 
-- 文件名必须以这个命令的扩展名结尾（`build` 是 `.pdf`，`preview` 是 `.png`，`facts` 是 `.json`）；
-- 不能写进 `01_Profile_Base/`（母版简历和申请资料只由你本人编辑）；
-- 不能写进 `vault/.landed/apply/`、`vault/.landed/intel/` 和 `vault/99_Attachments/Receipts/`：那里是 `/apply` 的
-  投递进度、`/prep` 的搜索结果和投递回执，会被拒绝（错误码 `path_not_allowed`），什么都不写；
-- 带 `--job` 时，PDF 只能放在 `vault/99_Attachments/Resumes/` 里。
+| 命令 | `--out` 只能写到 |
+| :--- | :--- |
+| `build`、`preview` | `vault/99_Attachments/Resumes/` 或 `vault/.landed/` 里；带 `--job` 时 PDF 只能在 `vault/99_Attachments/Resumes/` 里 |
+| `facts` | `vault/.landed/resume/` 里，或 `vault/.landed/` 下以 `facts` 开头的 `.json` 文件（例如 `vault/.landed/facts.json`） |
+
+- 文件名必须以这个命令的扩展名结尾（`build` 是 `.pdf`，`preview` 是 `.png`，`facts` 是 `.json`），否则是
+  `invalid_output_path`；
+- 其他位置（vault 以外、`02_Jobs/` 等笔记文件夹）一律拒绝，错误码 `path_not_allowed`，什么都不写。提示里会列出允许的
+  文件夹，并给一个例子：
+
+  ```text
+  ✗ 输出路径不可用
+    发生了什么  输出文件只能放在 vault/99_Attachments/Resumes/ 或 vault/.landed/ 里：x.pdf
+    为什么      resume 命令可以不经确认直接运行，所以它只写 vault 里给生成文件留的位置，不会覆盖 vault 之外的文件（例如
+                ~/.claude/settings.json）或你的笔记。这些目录本身指向 vault 之外（符号链接）时也不行。
+    下一步      换成 vault/99_Attachments/Resumes/ 或 vault/.landed/，例如 `--out vault/.landed/x.pdf`；或去掉 --out 用默
+                认位置。
+  ```
+
+- `vault/.landed/apply/`、`vault/.landed/intel/`（`/apply` 的投递进度、`/prep` 的搜索结果）也不能写，同样是
+  `path_not_allowed`；`01_Profile_Base/` 永远不能写（母版简历和申请资料只由你本人编辑）。
+- 预览 vault 以外的 PDF（例如「下载」文件夹里的旧简历）时，默认位置（PDF 旁边）不在允许的文件夹里，要用 `--out` 指定：
+
+  ```bash
+  uv run landed resume preview ~/Downloads/old_resume.pdf --out vault/.landed/old_resume.png
+  ```
 
 `facts`、`audit`、`build` 的输出见 §4.1 和 §6.3。其他几个：
 
@@ -1517,13 +1581,20 @@ uv run landed resume ats --job litware-cloud-software-engineer-ii-storage-servic
 ```
 
 ```text
-  ATS 关键词覆盖  50% → 50%
-  关键词             定制前   定制后
-  ──────────────────────────────────
-  Storage Services     ✗        ✗
-  Replication          ✓        ✓
+  ATS 关键词覆盖  45% → 45%
+  关键词                  定制前   定制后
+  ───────────────────────────────────────
+  Storage Services          ✗        ✗
+  Replication               ✓        ✓
   …
+i 关键词来源：JD + 草稿 litware-cloud-software-engineer-ii-storage-services-20261219.final.json 的 target_keywords，与
+  `resume build` 相同
+i 仍未覆盖：Storage Services、C++、Rust、Paxos、file systems、performance profiling（只有母版简历里真实存在的经历才能补
+  上，不要编造）
 ```
+
+`ats` 和 `build` 用同一组关键词：JD 里识别出的，加上草稿里的 `target_keywords`。`vault/.landed/tailored/` 里没有这个
+岗位的草稿时只用 JD，「关键词来源」一行会注明，覆盖率可能和 `build` 显示的不同。
 
 ```bash
 uv run landed resume preview vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf
@@ -1531,7 +1602,7 @@ uv run landed resume preview vault/99_Attachments/Resumes/2026-12-19_Litware-Clo
 
 ```text
 ✓ 预览图已生成（第 1 / 1 页）
-  ~/…/vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.png
+  vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.png
 ```
 
 ```bash
@@ -1540,9 +1611,10 @@ uv run landed resume templates
 
 ```text
   简历模板
-  模板                   说明                                                             示例图
-  modern_clean（默认）   现代简洁：单栏、品牌蓝小标题、留白充足，适合大多数岗位（默认）   ~/…/docs/assets/resume_modern_clean.png
-  compact_pro            紧凑专业：信息密度更高、页边距更小，适合经历较多的候选人         ~/…/docs/assets/resume_compact_pro.png
+  模板                   说明                                                        示例图
+  ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  modern_clean（默认）   现代简洁：单栏、品牌蓝小标题、留白充足，适合大多数岗位      docs/assets/resume_modern_clean.png
+  compact_pro            紧凑专业：信息密度更高、页边距更小，适合经历较多的候选人    docs/assets/resume_compact_pro.png
 i 可用渲染器：chromium
 ```
 
@@ -1605,8 +1677,9 @@ A / B 岗位会建笔记和公司笔记；C / Skip 只标记为已处理，不�
 「Gmail 同步完成：更新 2 个岗位 · 1 封新邮件待你确认」；试运行时是「试运行：将更新 2 个岗位 · 1 封邮件待你确认（没有写入任何文件）」；
 没有新邮件时是「没有新的求职邮件（扫描 30 封，28 封已处理过）」。
 
-`gmail sync` 从不自动把岗位改成 Offer：Offer 邮件只列在「邮件待确认」里，由你核实后运行
-`uv run landed vault set-status <job_id> Offer`（§6.7）。
+`gmail sync` 从不自动把岗位改成 Offer：Offer 邮件只列在「邮件待确认」里，你看过邮件后运行这一项「确认后」给出的
+`vault set-status` 命令（前面加 `uv run`，§5.4）。终端里列出的待确认邮件只有日期、
+发件域名和原因，命令在晨报里；`--json` 输出的 `pending[].action` 也是同一条命令。
 
 `gmail classify` 只显示每封邮件被分成哪一类，不改任何岗位（下面用的是测试用的虚构邮件）：
 
@@ -1618,6 +1691,7 @@ A / B 岗位会建笔记和公司笔记；C / Skip 只标记为已处理，不�
   2026-12-17   myworkday.com           Thank you…   申请确认                  94%   ats · woodgrove…
   2026-12-19   hire.lever.co           Your appl…   申请确认                  94%   ats · litware-c…
   …
+  下一步：`landed gmail sync --fixture <file>` 预览这些邮件会怎样更新岗位
 ```
 
 `gmail sync` 还有 `--fixture` / `--apply-fixture` 两个参数，只用于开发和演示，正常使用时不要加。
@@ -1913,7 +1987,7 @@ uv run landed llm budget
 | 3 | 总控台里是代码块，没有表格 | Dataview 没启用，或没开 JavaScript Queries | 按 §3.2 检查；受限模式要先关闭 |
 | 4 | 找不到 `credentials.json`，但文件明明在 | 文件其实叫 `credentials.json.json` | 在终端运行 `ls`，改名为 `credentials.json`（§5.4） |
 | 5 | Gmail 授权已过期或已被撤销（`missing_credential`） | 测试状态的授权 7 天失效 | 在你自己的终端运行 `uv run landed setup gmail` |
-| 6 | 简历事实核查未通过（退出码 4） | 草稿里有母版没有的数字、名称、技术或级别词 | 让 `/tailor` 按表格改写或删掉；真的缺的经历写进求职信或面试准备，不要为了过审计往母版里加 |
+| 6 | 简历事实核查未通过（退出码 4） | 草稿里有母版没有的数字、名称、技术或级别词，或者数字的限定词和事实对不上 | 让 `/tailor` 按列出的每一处改写或删掉（§6.3）；真的缺的经历写进求职信或面试准备，不要为了过审计往母版里加 |
 | 7 | 今日 LLM 预算已用完（退出码 3，`budget_exceeded`） | 达到 `LLM_DAILY_BUDGET_USD` | 等到本地时间 00:00；或调高预算；或改用 `--backend claude` |
 | 8 | `/apply` 说求职 Chrome 没有运行，或端口上的浏览器不是求职 Chrome | 没启动，或别的程序占了 9222 | `uv run landed chrome launch`；被占用时 `lsof -nP -iTCP:9222` 找到并关掉那个程序，或在 `.env` 换 `CHROME_CDP_PORT`（§6.4） |
 | 9 | `/apply` 说「可以试填，但还不能提交：申请资料还是示例」，或终端里显示「1 提交（暂不可用：申请资料还是示例）」 | `Applicant_Profile.json` 还是示例 | 换成你的真实信息（§4.2） |
@@ -1930,7 +2004,7 @@ Claude Code 告诉你出错时也会提到它。下面这几个是 v1.0 新增�
 | `example_preferences` | 求职偏好还是示例内容 | `Job_Preferences.md` 的关键词和城市还和示例（虚构候选人）一样，`/scout` 什么都没抓 | 把关键词和城市换成你自己的，再运行 `uv run landed doctor` 确认（§4.3） |
 | `jd_file_not_allowed` | 命令参数有误：不能读取 JD 文件 …，什么都没有创建 | `--jd-file` 只读 `vault/.landed/jd/` 里的普通文件；别处的文件、链接和像密钥的文件一律不读 | 按「下一步」里的两条命令把 JD 复制进 `vault/.landed/jd/`，再用复制后的路径；也可以不传 `--jd-file`（§7.4） |
 | `future_date` | 命令参数有误：`--date …` 还没到，状态没有修改 | 时间线记的是变化发生的那一天，不能晚于今天（按 `LANDED_TIMEZONE` 算） | 写实际发生的那一天，或去掉 `--date`；将来的面试或截止日写进笔记的 `next_deadline`（§6.7）。明明是今天却被拒，先看 `landed doctor` 的「时区」一行 |
-| `path_not_allowed` | 输出路径不可用：不能把生成的文件写进 … | `--out` 指向了 `/apply` 的投递进度、`/prep` 的搜索结果或投递回执所在的文件夹；`/prep` 的 `--summary` / `--from` / `--out` 也只能用 vault 里规定的文件夹 | 去掉 `--out` 用默认位置，或按「下一步」换一个位置（§7.5、§7.8） |
+| `path_not_allowed` | 输出路径不可用：输出文件只能放在 … 里，或不能把生成的文件写进 … | `resume` 的 `--out` 只能写进给生成文件留的文件夹（§7.5）；任何 `--out` 都不能写进 `/apply` 的投递进度、`/prep` 的搜索结果或投递回执所在的文件夹；`/prep` 的 `--summary` / `--from` / `--out` 也只能用 vault 里规定的文件夹 | 去掉 `--out` 用默认位置，或按「下一步」换一个位置（§7.5、§7.8） |
 | `apply_busy` | 这个岗位正在处理 | 另一个 `apply start` / `submit` / `abort` / `resolve` 正在处理同一个岗位；这次什么都没有做 | 等那条命令结束后再运行；用 `uv run landed apply preflight <job_id>` 查看当前状态（§6.5） |
 | `apply_dir_unsafe` | 无法使用这个岗位的投递工作目录，什么都没有做 | `vault/.landed/`、`vault/.landed/apply/` 或 `vault/.landed/apply/<job_id>/` 是符号链接，或不是普通文件夹 | 按「下一步」删除点名的那一项（或换成普通文件夹）后重试 |
 | `chrome_not_confirmed` | 现在还不能提交：没有确认是求职 Chrome，没有提交 | 提交前最后一次检查时，求职 Chrome 已经关了，或端口上的程序不是（或无法确认是）求职 Chrome | 用 `uv run landed chrome launch` 打开求职 Chrome（端口被别的程序占用时先关掉它，或在 `.env` 换 `CHROME_CDP_PORT`），然后重新运行 `landed apply start <job_id>`：刚才的确认码已经用过，要重新核对一遍（§6.4、§6.5） |
