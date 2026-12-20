@@ -484,8 +484,7 @@ class LLMClient:
             raise LLMUnavailableError(
                 "没有安装 OpenAI SDK。",
                 why="缺少可选依赖 `llm`（`openai` 包）。",
-                fix="运行 `uv sync --extra llm`（或 `uv sync --all-extras`），"
-                "或改用 `--backend claude`。",
+                fix="运行 `uv sync --all-extras`，或改用 `--backend claude`。",
             ) from exc
         self._client = openai.OpenAI(
             api_key=key.get_secret_value(), timeout=REQUEST_TIMEOUT_S, max_retries=0

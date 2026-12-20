@@ -1137,7 +1137,7 @@ class Crawl4AIFetcher:
             raise ConfigError(
                 "没有安装 crawl4ai，无法抓取网页。",
                 why="缺少可选依赖 `intel`（crawl4ai 包）。",
-                fix="运行 `uv sync --extra intel` 和 `crawl4ai-setup`（安装浏览器）。",
+                fix="运行 `uv sync --all-extras` 和 `crawl4ai-setup`（安装浏览器）。",
                 code="missing_dependency",
                 title="缺少抓取组件",
             ) from exc
@@ -1188,7 +1188,7 @@ class Crawl4AIFetcher:
                     "这个版本的 crawl4ai 不支持拦截网页的子请求，没有抓取。",
                     why="Landed 需要 crawl4ai 的 `on_page_context_created` 钩子来阻止网页访问"
                     "本机或内网地址。",
-                    fix="运行 `uv sync --extra intel` 安装锁定的 crawl4ai 版本后重试。",
+                    fix="运行 `uv sync --all-extras` 安装锁定的 crawl4ai 版本后重试。",
                     code="unsupported_crawler",
                     title="抓取组件版本不对",
                 )

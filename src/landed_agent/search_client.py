@@ -548,7 +548,7 @@ def _missing_sdk(package: str, exc: ImportError) -> ConfigError:
     return ConfigError(
         f"没有安装 `{package}`，无法联网搜索面经。",
         why="缺少可选依赖 `intel`（tavily-python / exa-py / crawl4ai）。",
-        fix="运行 `uv sync --extra intel`（或 `uv sync --all-extras`）。",
+        fix="运行 `uv sync --all-extras`。",
         code="missing_dependency",
         title="缺少搜索组件",
         details={"package": package, "exception": type(exc).__name__},
