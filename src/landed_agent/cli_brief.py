@@ -32,7 +32,8 @@ from landed_agent.errors import LandedError
 __all__ = ["brief_app"]
 
 brief_app = typer.Typer(
-    help="晨报：同步、抓取、备战、写今日晨报并推送（只读，不会投递）。Morning brief.",
+    help="每日晨报（只读，不会投递）。Morning brief.\n\n"
+    "同步 Gmail、抓取新岗位、更新备战手册，写今日晨报并推送通知。",
     no_args_is_help=True,
 )
 

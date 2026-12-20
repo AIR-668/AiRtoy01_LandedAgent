@@ -1714,7 +1714,7 @@ requires-dist = [
     { name = "rich", specifier = ">=15.0" },
     { name = "tavily-python", marker = "extra == 'intel'", specifier = ">=0.7" },
     { name = "tenacity", specifier = ">=8.2.3" },
-    { name = "typer", specifier = ">=0.29" },
+    { name = "typer", specifier = ">=0.29.5,<0.30" },
     { name = "weasyprint", marker = "extra == 'resume'", specifier = ">=70.0" },
 ]
 provides-extras = ["scout", "resume", "intel", "apply", "gmail", "llm", "all"]

@@ -42,7 +42,7 @@ import typer
 from rich.cells import cell_len
 from rich.text import Text
 
-from landed_agent import db, ui, vault_io
+from landed_agent import cli_help, db, ui, vault_io
 from landed_agent.config import Settings, get_settings
 from landed_agent.config import today as config_today
 from landed_agent.errors import (
@@ -93,6 +93,7 @@ from landed_agent.star_matcher import (
     FRAMEWORK_SOURCE_LABELS,
     METHOD_LABELS,
     STRENGTH_LEGEND,
+    VALUE_FRAMEWORKS,
     Embedder,
     StarMapping,
     framework_label,
@@ -104,7 +105,7 @@ from landed_agent.state_machine import allowed_targets
 __all__ = ["intel_app", "prep_app"]
 
 intel_app = typer.Typer(
-    help="面试情报：搜索面经、抓取网页（缓存 7 天）。Interview intel search and fetch.",
+    help="面试情报：搜索面经、抓取网页（缓存 7 天）。Interview intel.",
     no_args_is_help=True,
 )
 prep_app = typer.Typer(
@@ -123,6 +124,20 @@ _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _NBSP = "\u00a0"  # no-break space: keeps "System Design 2" on one line
 _ACTIVE = frozenset({"Discovered", "Tailored", "Applied", "OA", "Screen", "Onsite"})
 _PROVIDERS = {"fixture": "离线录制数据", "tavily": "Tavily", "exa": "Exa"}
+#: ``--stage`` takes OA / Screen / Onsite (and aliases such as phone screen / 电话面试 / 终面).
+_STAGE = "<阶段>"
+_STAGE_VALUES = f"{cli_help.CHOICES_LEAD}OA / Screen / Onsite"
+_REF_HELP = "job_id、文件名或路径。Job ID or path."
+_RESULTS_HELP = "每条查询的结果数。Results per query."
+_PAGES_HELP = "最多抓取几个网页。Max pages."
+_DAYS_HELP = "只要最近 N 天的结果。Recency."
+_DATE_HELP = "面试或 OA 的日期。Interview date."
+_STAGE_HELP = f"面试阶段，默认按岗位状态。Interview stage.\n\n{_STAGE_VALUES}"
+_FRAMEWORK_HELP = (
+    "价值观框架，默认按公司笔记。Values framework.\n\n"
+    + cli_help.CHOICES_LEAD
+    + " / ".join(VALUE_FRAMEWORKS)
+)
 
 
 # ── small helpers ───────────────────────────────────────────────────────────────────────────
@@ -561,12 +576,15 @@ def _result_row(result: SearchResult) -> dict[str, Any]:
 @intel_app.command("search", help="搜索面经、题目和流程（Tavily / Exa / 离线数据）。Search intel.")
 def search_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     ctx: typer.Context,
-    company: Annotated[str, typer.Argument(help="公司名。Company name.")],
+    company: Annotated[str, typer.Argument(metavar="<公司>", help="公司名。Company name.")],
     role: Annotated[str | None, typer.Option("--role", help="岗位名称。Role title.")] = None,
     stage: Annotated[
         str | None,
         typer.Option(
-            "--stage", callback=_stage_value, help="面试阶段：OA / Screen / Onsite。Stage."
+            "--stage",
+            callback=_stage_value,
+            metavar=_STAGE,
+            help=f"面试阶段。Interview stage.\n\n{_STAGE_VALUES}",
         ),
     ] = None,
     fixture: Annotated[
@@ -580,17 +598,15 @@ def search_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         ),
     ] = None,
     max_results: Annotated[
-        int, typer.Option("--max-results", min=1, max=20, help="每条查询最多几条结果。")
+        int, typer.Option("--max-results", min=1, max=20, help=_RESULTS_HELP)
     ] = 5,
-    days: Annotated[
-        int | None, typer.Option("--days", min=1, help="只要最近 N 天的结果。Recency.")
-    ] = None,
+    days: Annotated[int | None, typer.Option("--days", min=1, help=_DAYS_HELP)] = None,
     out: Annotated[
         Path | None,
         typer.Option(
             "--out",
             dir_okay=False,
-            help="结果 JSON 写到这里（必须在 vault/.landed/intel/search/ 里）。",
+            help="结果 JSON，必须在 vault 的 .landed/intel/search/ 里。Results file.",
         ),
     ] = None,
 ) -> None:
@@ -701,7 +717,9 @@ def _failed_rows(failed: Sequence[IntelDoc]) -> list[dict[str, Any]]:
 @intel_app.command("fetch", help="抓取网页正文并清洗（缓存 7 天）。Fetch and clean pages.")
 def fetch_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     ctx: typer.Context,
-    urls: Annotated[list[str] | None, typer.Argument(help="要抓取的网址。URLs.")] = None,
+    urls: Annotated[
+        list[str] | None, typer.Argument(metavar=f"{cli_help.URL}...", help="要抓取的网址。URLs.")
+    ] = None,
     from_file: Annotated[
         Path | None,
         typer.Option(
@@ -719,10 +737,10 @@ def fetch_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
             help="录制的网页目录（含 index.json）。 Offline pages.",
         ),
     ] = None,
-    limit: Annotated[
-        int, typer.Option("--limit", min=1, max=50, help="最多抓取几个网页。")
-    ] = _FETCH_LIMIT,
-    refresh: Annotated[bool, typer.Option("--refresh", help="忽略缓存重新抓取。")] = False,
+    limit: Annotated[int, typer.Option("--limit", min=1, max=50, help=_PAGES_HELP)] = _FETCH_LIMIT,
+    refresh: Annotated[
+        bool, typer.Option("--refresh", help="忽略缓存，重新抓取。Ignore the cache.")
+    ] = False,
     with_text: Annotated[
         bool, typer.Option("--with-text", help="在 JSON 里带上清洗后的正文。 Include text.")
     ] = False,
@@ -929,7 +947,7 @@ def _next_statuses(status: str | None) -> list[str]:
         return []
 
 
-_FORCE_HELP = "公司对不上或会替换 Claude 写的手册也继续（先备份）。"
+_FORCE_HELP = "强制生成，先备份。Force.\n\n公司对不上或会替换 Claude 写的手册时也继续。"
 
 
 def _date_row(report: PrepReport) -> str:
@@ -953,16 +971,13 @@ def _top_line(item: Mapping[str, Any]) -> str:
 )
 def run_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="job_id、文件名或路径。Job reference.")],
+    ref: Annotated[str, typer.Argument(metavar=cli_help.JOB_ID, help=_REF_HELP)],
     stage: Annotated[
         str | None,
-        typer.Option(
-            "--stage", callback=_stage_value, help="OA / Screen / Onsite（默认按岗位状态）。"
-        ),
+        typer.Option("--stage", callback=_stage_value, metavar=_STAGE, help=_STAGE_HELP),
     ] = None,
     interview_date: Annotated[
-        date | None,
-        typer.Option("--date", parser=_parse_day, help="面试 / OA 日期 YYYY-MM-DD。"),
+        date | None, typer.Option("--date", parser=_parse_day, help=_DATE_HELP)
     ] = None,
     fixture: Annotated[
         Path | None,
@@ -971,7 +986,7 @@ def run_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
             exists=True,
             dir_okay=False,
             readable=True,
-            help="录制的搜索结果 JSON； 同目录的 pages/ 是录制的网页。 Offline results.",
+            help="录制的搜索结果 JSON；同目录的 pages/ 是录制的网页。Offline results.",
         ),
     ] = None,
     fixture_dir: Annotated[
@@ -983,9 +998,13 @@ def run_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     no_embed: Annotated[
         bool, typer.Option("--no-embed", help="STAR 只用关键词匹配。 Keywords only.")
     ] = False,
-    max_results: Annotated[int, typer.Option("--max-results", min=1, max=20)] = 5,
-    max_fetch: Annotated[int, typer.Option("--max-fetch", min=1, max=30)] = _FETCH_LIMIT,
-    days: Annotated[int | None, typer.Option("--days", min=1, help="只要最近 N 天的结果。")] = None,
+    max_results: Annotated[
+        int, typer.Option("--max-results", min=1, max=20, help=_RESULTS_HELP)
+    ] = 5,
+    max_fetch: Annotated[
+        int, typer.Option("--max-fetch", min=1, max=30, help=_PAGES_HELP)
+    ] = _FETCH_LIMIT,
+    days: Annotated[int | None, typer.Option("--days", min=1, help=_DAYS_HELP)] = None,
     force: Annotated[bool, typer.Option("--force", help=_FORCE_HELP)] = False,
 ) -> None:
     """Run the whole prep pipeline with the offline heuristic summary."""
@@ -1024,11 +1043,14 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     summary: Annotated[
         Path,
         typer.Option(
-            "--summary", dir_okay=False, help="情报汇总 JSON（在 vault/.landed/ 里）。Summary."
+            "--summary",
+            dir_okay=False,
+            help="情报汇总 JSON，必须在 vault/.landed/ 里。Intel summary.",
         ),
     ],
     ref: Annotated[
-        str | None, typer.Argument(help="job_id、文件名或路径（推荐）。Job reference.")
+        str | None,
+        typer.Argument(metavar=cli_help.JOB_ID, help="job_id、文件名或路径（推荐）。Job ID."),
     ] = None,
     company: Annotated[
         str | None,
@@ -1036,16 +1058,13 @@ def build_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     ] = None,
     stage: Annotated[
         str | None,
-        typer.Option(
-            "--stage", callback=_stage_value, help="OA / Screen / Onsite（默认按岗位状态）。"
-        ),
+        typer.Option("--stage", callback=_stage_value, metavar=_STAGE, help=_STAGE_HELP),
     ] = None,
     interview_date: Annotated[
-        date | None,
-        typer.Option("--date", parser=_parse_day, help="面试 / OA 日期 YYYY-MM-DD。"),
+        date | None, typer.Option("--date", parser=_parse_day, help=_DATE_HELP)
     ] = None,
     offline: Annotated[
-        bool, typer.Option("--offline", help="来源按录制的离线网页核对（手册会注明）。 Offline.")
+        bool, typer.Option("--offline", help="按离线网页核对来源（手册会注明）。Offline.")
     ] = False,
     no_embed: Annotated[
         bool, typer.Option("--no-embed", help="STAR 只用关键词匹配。 Keywords only.")
@@ -1172,7 +1191,7 @@ def star_command(
     ] = None,
     framework: Annotated[
         str | None,
-        typer.Option("--framework", help="amazon_lp / google / meta / generic。Values framework."),
+        typer.Option("--framework", metavar="<框架>", help=_FRAMEWORK_HELP),
     ] = None,
     no_embed: Annotated[
         bool, typer.Option("--no-embed", help="只用关键词匹配。 Keywords only.")

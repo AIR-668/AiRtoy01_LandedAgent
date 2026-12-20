@@ -20,6 +20,7 @@ from landed_agent.cli import LandedGroup, main
 from landed_agent.config import Settings, get_settings, reset_settings_cache
 from landed_agent.scraper_intel import FixtureFetcher, fetch_markdown
 from landed_agent.search_client import FixtureSearch
+from tests.help_support import flat, help_problems, render_help
 from tests.scout_support import make_vault
 
 INTEL = Path(__file__).parent / "fixtures" / "intel"
@@ -419,9 +420,9 @@ def test_prep_run_bad_date_and_stage_are_usage_errors(vault: Settings) -> None:
 def test_prep_run_help_fits_80_columns(vault: Settings) -> None:
     result = run("prep", "run", "--help", columns=80)
     assert result.exit_code == 0, result.output
-    text = " ".join(" ".join(line.strip(" │").split()) for line in result.output.splitlines())
-    assert "公司对不上或会替换Claude写的手册也继续（先备份）。" in text.replace(" ", "")
-    assert all(cell_len(line) <= 80 for line in result.output.splitlines())
+    force = "强制生成，先备份。Force.公司对不上或会替换Claude写的手册时也继续。"
+    assert force in flat(result.output)
+    assert not help_problems(result.output, 80), result.output
 
 
 HELP_COMMANDS = (
@@ -436,17 +437,13 @@ HELP_COMMANDS = (
 
 
 @pytest.mark.parametrize("command", HELP_COMMANDS)
-@pytest.mark.parametrize("width", [80, 100])
+@pytest.mark.parametrize("width", [60, 80, 100])
 def test_help_is_never_cut_in_the_real_app(command: tuple[str, ...], width: int) -> None:
     from landed_agent.cli import app
 
-    result = CliRunner().invoke(
-        app, [*command, "--help"], env={"NO_COLOR": "1"}, terminal_width=width
-    )
+    result = render_help(app, command, width)
     assert result.exit_code == 0, result.output
-    lines = result.output.splitlines()
-    assert all(cell_len(line) <= width for line in lines)
-    assert "…" not in result.output, result.output
+    assert not help_problems(result.output, width), result.output
 
 
 def test_prep_run_missing_job(vault: Settings) -> None:
