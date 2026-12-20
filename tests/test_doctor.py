@@ -568,7 +568,7 @@ def test_the_inexact_time_zone_row_stays_short(
     local_tz("IST-5:30")
     checks = checks_for(get_settings(), system_zone=Probes().system_zone)
     assert checks["timezone"].detail == (
-        "本机时区（UTC+05:30）不是整小时，暂按 UTC+06:00 计算，「今天」在午夜前后可能差半小时"
+        "本机时区（UTC+05:30）不是整小时，暂按 UTC+06:00 计算，「今天」在午夜前后可能差 30 分钟"
     )
     monkeypatch.setenv("COLUMNS", str(columns))
     monkeypatch.setenv("NO_COLOR", "1")

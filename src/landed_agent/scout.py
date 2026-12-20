@@ -290,9 +290,13 @@ def _shell_quote(text: str) -> str:
 
 
 def resolve_backend(
-    backend: Backend, settings: Settings, llm: LLMClient | None = None
+    backend: Backend, settings: Settings, llm: LLMClient | None = None, *, scrapes: bool = False
 ) -> Literal["openai", "claude"]:
     """``auto`` → ``openai`` when a key is configured (or ``llm`` is available), else ``claude``.
+
+    ``scrapes``: the caller scrapes after this check (``scout run`` without a fixture), so the
+    error says nothing was scraped yet; otherwise (``scout score``, a fixture) that nothing was
+    written.
 
     Raises:
         LLMUnavailableError: ``backend="openai"`` without a key or client.
@@ -303,7 +307,8 @@ def resolve_backend(
     if backend == "openai" and not available:
         raise LLMUnavailableError(
             "选择了 `--backend openai`，但没有配置 OpenAI API Key。",
-            why="OPENAI_API_KEY 为空，无法用 OpenAI 评分；还没有开始抓取。",
+            why="OPENAI_API_KEY 为空，无法用 OpenAI 评分；"
+            + ("还没有开始抓取。" if scrapes else "没有写入任何文件。"),
             fix="在 `.env` 中填写 OPENAI_API_KEY，或改用 `--backend claude`"
             "（由 Claude Code 在 /scout 里评分，不花 OpenAI 额度）。",
         )
@@ -1268,7 +1273,7 @@ def run_scout(
     prefs = load_preferences(vault.job_preferences)
     if fixture is None:  # a recorded fixture scrapes nothing
         require_own_preferences(settings)
-    resolved = resolve_backend(backend, settings, llm)
+    resolved = resolve_backend(backend, settings, llm, scrapes=fixture is None)
     report = ScoutReport(dry_run=dry_run, backend=resolved, vault=str(vault.root))
     jobs = _fetch(
         report,
@@ -1386,7 +1391,7 @@ def load_packet(path: Path) -> Packet:
         raise SchemaValidationError(
             f"评分包 `{Path(path).name}` 里的岗位数据损坏。",
             why=f"{type(exc).__name__}",
-            fix="重新运行 `landed scout score <raw.json> --backend claude` 生成评分包。",
+            fix="重新运行 `landed scout score --backend claude <raw.json>` 生成评分包。",
             title="评分包格式不对",
             details={"path": str(path)},
         ) from None

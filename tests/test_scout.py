@@ -345,9 +345,27 @@ def test_model_leaving_jobs_out_puts_them_in_the_packet(vault: Settings) -> None
 
 def test_explicit_openai_without_key_fails_before_scraping(vault: Settings) -> None:
     fake = FakeJobspy()
-    with pytest.raises(LLMUnavailableError):
+    with pytest.raises(LLMUnavailableError) as info:
         run_scout(vault, backend="openai", scrape_fn=fake, today=DAY)
     assert fake.calls == []
+    assert info.value.why == "OPENAI_API_KEY 为空，无法用 OpenAI 评分；还没有开始抓取。"
+
+
+def test_explicit_openai_without_key_says_nothing_was_written_when_nothing_scrapes(
+    vault: Settings,
+) -> None:
+    """Review: `scout score` (and a fixture run) never scrape, so 「还没有开始抓取」 was wrong."""
+    raw = raw_file(vault)
+    before = sorted(p.name for p in raw.parent.iterdir())
+    for call in (
+        lambda: score_file(vault, raw, backend="openai", today=DAY),
+        lambda: run_scout(vault, backend="openai", fixture=FIXTURE, today=DAY),
+    ):
+        with pytest.raises(LLMUnavailableError) as info:
+            call()
+        assert info.value.why == "OPENAI_API_KEY 为空，无法用 OpenAI 评分；没有写入任何文件。"
+    assert sorted(p.name for p in raw.parent.iterdir()) == before
+    assert not vault.db_path.exists()
 
 
 def test_auto_without_key_never_builds_an_openai_client(

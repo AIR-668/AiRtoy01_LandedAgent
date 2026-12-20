@@ -538,14 +538,19 @@ def _pending_action(
         return None
     target = _target_status(cls)
     status = target.value if target is not None else "<状态>"
-    dated = f" --date {day.isoformat()}" if day <= today else ""
+    # options first, so an unquoted <…> placeholder is always the last word: pasted as is, the
+    # command is a shell parse error (`<状态> --date …` would redirect into a file `--date`)
+    command = "landed vault set-status" + (f" --date {day.isoformat()}" if day <= today else "")
     if len(candidates) == 1:
-        job_id = shlex.quote(candidates[0].job.job_id)
-        return f"landed vault set-status {job_id} {status}{dated}"
+        return f"{command} {shlex.quote(candidates[0].job.job_id)} {status}"
     if candidates:
-        return f"landed vault set-status <job_id> {status}{dated}"
+        # the job is the one placeholder before a known status: quoted, it is a job ID that does
+        # not exist (`<job_id> Offer` would redirect into a file `Offer`)
+        return f"{command} {'<job_id>' if target is None else shlex.quote('<job_id>')} {status}"
     if cls.category in {"confirmation", "recruiter_outreach", "oa_invite", "interview_invite"}:
-        return 'landed vault new-job --company "…" --role "…"'
+        # unquoted placeholders, like <job_id>: pasted as is, the shell refuses them (`"…"` would
+        # create a job called "…")
+        return "landed vault new-job --company <公司> --role <岗位>"
     return None
 
 

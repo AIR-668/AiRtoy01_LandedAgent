@@ -48,6 +48,7 @@ from landed_agent.gmail_client import (
     authorize,
     check_client_secrets,
     credential_status,
+    fold_quotes,
     get_reader,
     load_credentials,
     load_messages,
@@ -272,11 +273,15 @@ def _account_hint(settings: Settings) -> _AccountCheck:
     return _AccountCheck(mask_email(address) if address else None, None)
 
 
-def _headless_error(action: str = "进行 Gmail 授权") -> ConfirmationRequired:
+def _headless_error(
+    action: str = "进行 Gmail 授权", *, command: str = SETUP_COMMAND
+) -> ConfirmationRequired:
+    """The refusal of a step that needs you present; ``command`` is the same step to run in your
+    own terminal (``landed setup gmail``, or the refused ``gmail sync --apply-fixture``)."""
     return ConfirmationRequired(
         f"无人值守（定时任务）模式下不能{action}。",
         why=f"这一步需要你本人在场确认；设置了 {HEADLESS_ENV}（无人值守运行）时不会执行。",
-        fix=f"在你自己的终端里运行 `{SETUP_COMMAND}`（不要设置 {HEADLESS_ENV}）。",
+        fix=f"在你自己的终端里运行 {vault_io.code_span(command)}（不要设置 {HEADLESS_ENV}）。",
         code="headless_not_allowed",
         title="需要你本人操作",
     )
@@ -564,12 +569,13 @@ def _print_blocked(report: SyncReport) -> None:
     """Jobs whose e-mail implied a status change that was not made (and why)."""
     for update in report.jobs:
         for reason in dict.fromkeys(update.blocked):
-            ui.print_warning(f"{update.company}：状态未改（{reason}）")
-            fix = (
-                "如果这封邮件确实是最新进展，由你确认后运行 "
-                f'`landed vault set-status {update.job_id} <状态> --force --note "…"`'
+            # options first: the <状态> placeholder is the last word, so a pasted command is
+            # always a shell parse error (`<状态> --force` would redirect into a file `--force`)
+            ui.print_warning(
+                f"{update.company}：状态未改（{reason}）",
+                fix="如果这封邮件确实是最新进展，由你确认后运行 "
+                f"`landed vault set-status --force {update.job_id} <状态>`",
             )
-            _print(Text.assemble((ui.FIX_LABEL, "ld.muted"), fix), 4)
 
 
 def _headline(report: SyncReport) -> None:
@@ -671,9 +677,7 @@ def _print_next(report: SyncReport, *, fixture: bool) -> None:
         return
     prep = _prep_lines(report)
     if report.open_pending:
-        _next_step(
-            '打开晨报逐条确认；确认后运行 `landed vault set-status <job_id> <状态> --note "…"`'
-        )
+        _next_step("打开晨报逐条确认；确认后运行 `landed vault set-status <job_id> <状态>`")
     if prep:
         heading = "为新的 OA / 面试邀请准备（每条运行一次）："
         if report.open_pending:
@@ -749,8 +753,11 @@ def sync_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         raise typer.BadParameter(
             "`--apply-fixture` 只能和 `--fixture` 一起使用。", param_hint="--apply-fixture"
         )
-    if apply_fixture and _headless():
-        raise _headless_error("把示例邮件写入 vault")
+    if apply_fixture and fixture is not None and _headless():
+        # the same replay, run by you from your own folder
+        days_arg = f" --days {days}" if days is not None else ""
+        again = f"landed gmail sync --fixture {vault_io.cli_path(fixture)}{days_arg}"
+        raise _headless_error("把示例邮件写入 vault", command=f"{again} --apply-fixture")
     settings = get_settings()
     today = config_today(settings)
     reader = FixtureReader(load_messages(fixture)) if fixture is not None else None
@@ -830,14 +837,20 @@ def classify_command(
     has_vault = vault.root.is_dir()
     records = vault_io.scan_jobs(vault)[0] if has_vault else []
     companies = load_companies(vault) if has_vault else []
+    # names and sender with straight quotes, as `gmail sync` pre-filters them (_Run.handle in
+    # email_sync): "O’Reilly" in the vault matches "O'Reilly" in the mail and back
     names = list(
-        dict.fromkeys([*(r.job.company_name for r in records), *(c.name for c in companies)])
+        dict.fromkeys(
+            fold_quotes(n)
+            for n in [*(r.job.company_name for r in records), *(c.name for c in companies)]
+        )
     )
     domains = list(dict.fromkeys(d for c in companies for d in c.domains))
     today = config_today(settings)
     rows: list[dict[str, Any]] = []
     for msg in messages:
-        keep, reason = prefilter(msg, company_domains=domains, company_names=names)
+        straight = msg.model_copy(update={"sender": fold_quotes(msg.sender)})
+        keep, reason = prefilter(straight, company_domains=domains, company_names=names)
         cls = classify_rules(msg, today=today)
         match = match_email(msg, cls, records, companies) if has_vault else None
         rows.append(

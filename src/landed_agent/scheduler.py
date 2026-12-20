@@ -37,7 +37,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
-from landed_agent.config import project_root
+from landed_agent.config import detect_system_timezone, project_root
 from landed_agent.errors import ConfigError, ExternalServiceError
 from landed_agent.logging_setup import redact
 from landed_agent.schemas import single_line
@@ -339,14 +339,21 @@ def _last_run(
 
 
 def _system_zone() -> tzinfo | None:
-    """The IANA zone launchd uses (``TZ``, else the ``/etc/localtime`` link), if it can be named."""
-    keys = [os.environ.get("TZ", "").lstrip(":")]
-    with contextlib.suppress(OSError):
-        link = str(Path("/etc/localtime").readlink())
-        keys.append(link.split("zoneinfo/", 1)[1] if "zoneinfo/" in link else "")
-    for key in filter(None, keys):
-        with contextlib.suppress(Exception):  # ZoneInfoNotFoundError, ValueError, OSError
-            return ZoneInfo(key)
+    """The zone launchd uses, from :func:`config.detect_system_timezone` (the one detector of
+    ``landed doctor`` and ``LANDED_TIMEZONE``'s default), when it names it exactly.
+
+    A ``TZ`` that names no zone exactly (invalid, a bare offset) is skipped: launchd never sees
+    the shell's ``TZ``, so the ``/etc/localtime`` link (then ``/etc/timezone``) decides when the
+    job fires. ``None`` when nothing names it (only a current offset, or a half-hour zone rounded
+    to an hour): the C library then applies the local rules per date.
+    """
+    zone = detect_system_timezone()
+    if not zone.exact and zone.source == "TZ":
+        zone = detect_system_timezone(use_tz=False)
+    if not zone.exact:
+        return None
+    with contextlib.suppress(Exception):  # ZoneInfoNotFoundError, ValueError, OSError
+        return ZoneInfo(zone.name)
     return None
 
 

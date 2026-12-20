@@ -29,6 +29,7 @@ import hashlib
 import logging
 import os
 import re
+import shlex
 import stat
 import tempfile
 import unicodedata
@@ -1436,6 +1437,18 @@ def _cut(text: str, limit: int) -> str:
     return head.rstrip(_TRAILING_PUNCT) + "…"
 
 
+def cli_path(path: Path) -> str:
+    """``path`` as a suggested command types it: relative to the current folder when it is inside
+    it, else absolute (``LANDED_VAULT_PATH`` may point anywhere); quoted for the shell when needed.
+    """
+    resolved = path.resolve()
+    try:
+        shown = resolved.relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        shown = str(resolved)
+    return shlex.quote(shown)
+
+
 def shell_quote(value: str | Path) -> str:
     """``value`` single-quoted for a POSIX shell (also when it has spaces or quotes)."""
     return "'" + str(value).replace("'", "'\\''") + "'"
@@ -1644,7 +1657,8 @@ def _coerce_status(value: JobStatus | str) -> JobStatus:
     raise InvalidTransitionError(
         f"`{value}` 不是有效的岗位状态。",
         why=f"可用的状态：{_STATUS_CHOICES}",
-        fix="从上面的状态里选一个，例如 `landed vault set-status <job_id> Applied`。",
+        fix="从上面的状态里选一个，写成 `landed vault set-status <job_id> <状态>`"
+        "（例如把 <状态> 换成 Applied）。",
         details={"to": str(value), "allowed": [s.value for s in JobStatus]},
     )
 
@@ -1660,16 +1674,18 @@ def _transition_error(
     """The state machine's error for this note: two example commands, each on its own line.
 
     The commands repeat the ``--date`` and ``--note`` that were given (quoted), so the forced one
-    can be run as it is.
+    can be run as it is. A note that cannot sit in a one-line code span (a backtick, a control
+    character) is left out of the commands and named in a last line instead: a placeholder such
+    as ``--note "…"`` would be pasted and saved as the note.
     """
     current, target = err.details.get("from", ""), err.details.get("to", "")
     allowed = list(err.details.get("allowed", []))
     command = f"landed vault set-status {job.job_id}"
     extra = f" --date {day.isoformat()}" if day is not None else ""
-    if note:
-        # a backtick would end the code span early, a control character break or reorder the line
-        hidden = "`" in note or has_control_characters(note)
-        extra += ' --note "…"' if hidden else f" --note {shell_quote(note)}"
+    # a backtick would end the code span early, a control character break or reorder the line
+    hidden = bool(note) and ("`" in note or has_control_characters(note))
+    if note and not hidden:
+        extra += f" --note {shell_quote(note)}"
     forced = (
         f"确实要改成 {target}（例如手动纠错）时加上 `--force`，"
         f"时间线会注明「{MANUAL_OVERRIDE}」：\n"
@@ -1680,6 +1696,8 @@ def _transition_error(
         if allowed
         else f"这是终态，一般不需要再改。{forced}"
     )
+    if hidden:
+        fix += "\n备注里有反引号或控制字符，没有放进上面的命令：需要时自己加上 --note。"
     return InvalidTransitionError(
         err.what.rstrip("。") + "，笔记没有做任何修改。",
         why=err.why,

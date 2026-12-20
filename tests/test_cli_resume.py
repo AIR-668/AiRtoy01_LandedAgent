@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -487,6 +488,9 @@ def test_outputs_never_replace_apply_or_intel_state(
     error = data["error"]
     assert error["code"] == "path_not_allowed"
     assert f".landed/{where}/" in error["what"] and error["why"] and error["fix"]
+    # the fix names this command's own folders, never "outside the vault" (scout's wording)
+    assert "vault 之外" not in error["fix"]
+    assert f"例如 `--out {vault_io.cli_path(vault.state_dir)}/" in error["fix"]
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
     assert not (folder / "new").exists()
     assert not list((vault.state_dir / "intel" / "search").iterdir())
@@ -536,6 +540,7 @@ def test_outputs_never_go_into_the_receipts_folder(
     assert error["code"] == "path_not_allowed"
     assert error["what"] == "不能把生成的文件写进 vault/99_Attachments/Receipts/"
     assert "只由 /apply 写入" in error["why"] and "--out" in error["fix"]
+    assert "vault 之外" not in error["fix"]
     after = sorted((p.relative_to(vault.receipts), p.read_bytes()) for p in folder.iterdir())
     assert after == before
     assert sorted(p.name for p in vault.receipts.iterdir()) == names  # no new-job/ either
@@ -564,6 +569,45 @@ def test_outputs_next_to_the_receipts_folder_are_refused_as_outside(vault: Vault
             == f"输出文件只能放在 vault/.landed/resume/ 或 vault/.landed/facts*.json 里：{out.name}"
         )
         assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("args", "folders"),
+    [
+        (("resume", "facts"), "vault/.landed/resume/ 或 vault/.landed/facts*.json"),
+        (("resume", "build", "{draft}"), "vault/99_Attachments/Resumes/ 或 vault/.landed/"),
+        (("resume", "preview", "{pdf}"), "vault/99_Attachments/Resumes/ 或 vault/.landed/"),
+    ],
+    ids=["facts", "build", "preview"],
+)
+def test_a_refused_profile_output_names_the_allowed_folders(
+    vault: VaultPaths,
+    tmp_path: Path,
+    fake_render: list[Path],
+    args: tuple[str, ...],
+    folders: str,
+) -> None:
+    """01_Profile_Base/ is refused with the same fix as any other wrong place: only the command's
+    own folders, never 「vault 之外」."""
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(b"%PDF-1.7 stub")
+    values = {"pdf": str(pdf), "draft": str(tailored_for(tmp_path, LITWARE_ID))}
+    suffix = {"facts": ".json", "build": ".pdf", "preview": ".png"}[args[1]]
+    out = vault.master_resume.parent / f"generated{suffix}"
+    result, data = run_json(*(a.format(**values) for a in args), "--out", str(out))
+    assert result.exit_code == 1, result.output  # a VaultError, as before
+    error = data["error"]
+    assert error["what"] == "不能把生成的文件写进 01_Profile_Base/"
+    name = "facts.json" if args[1] == "facts" else f"x{suffix}"
+    drop = (
+        "或去掉 --out，只在终端列出事实、不写文件"
+        if args[1] == "facts"
+        else "或去掉 --out 用默认位置"
+    )
+    example = vault_io.cli_path(vault.state_dir / name)
+    assert error["fix"] == f"换成 {folders}，例如 `--out {example}`；{drop}。"
+    assert "vault 之外" not in error["fix"]
+    assert not out.exists() and not fake_render
 
 
 def test_outputs_elsewhere_in_dot_landed_still_work(vault: VaultPaths) -> None:
@@ -627,7 +671,9 @@ def test_facts_out_never_replaces_a_file_outside_the_vault(
         data["error"]["what"]
         == "输出文件只能放在 vault/.landed/resume/ 或 vault/.landed/facts*.json 里：settings.json"
     )
-    assert "--out vault/.landed/facts.json" in data["error"]["fix"]
+    example = vault_io.cli_path(vault.state_dir / "facts.json")
+    assert f"`--out {example}`；或去掉 --out，只在终端列出事实、不写文件。" in data["error"]["fix"]
+    assert "默认位置" not in data["error"]["fix"]  # `facts` without --out writes no file
     assert settings.read_bytes() == before
 
     human = run("resume", "facts", "--out", str(settings))
@@ -668,6 +714,25 @@ def test_facts_out_into_its_own_files_works(vault: VaultPaths, name: str) -> Non
     result, _ = run_json("resume", "facts", "--out", str(out))
     assert result.exit_code == 0, result.output
     assert json.loads(out.read_text(encoding="utf-8"))["facts"]
+
+
+def test_the_out_example_is_typed_from_the_current_folder(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review: the example was always `vault/.landed/x.pdf`, which only works from the vault's
+    parent folder; it is now relative to the current folder (absolute when the vault is not
+    below it), and the default-location fix names the allowed folders."""
+    draft = tailored_for(tmp_path, TAILSPIN_ID)
+    monkeypatch.chdir(tmp_path)  # the vault is tmp_path/vault
+    _result, data = run_json("resume", "build", str(draft))
+    assert data["error"]["fix"] == (
+        "默认位置在输入文件旁边，不在 vault/99_Attachments/Resumes/ 或 vault/.landed/ 里："
+        "用 `--out vault/.landed/x.pdf` 指定输出位置。"
+    )
+    monkeypatch.chdir(vault.root / "02_Jobs")
+    _result, data = run_json("resume", "build", str(draft))
+    assert f"`--out {vault.state_dir.resolve() / 'x.pdf'}`" in data["error"]["fix"]
+    assert not fake_render
 
 
 def test_facts_out_relative_to_the_vault_still_works(
@@ -711,7 +776,10 @@ def test_preview_out_is_confined(
     # the default (next to a PDF outside the vault) is refused too, with a fix that works
     result, data = run_json("resume", "preview", str(outside_pdf))
     assert result.exit_code == 2 and data["error"]["code"] == "path_not_allowed"
-    assert "--out vault/.landed/x.png" in data["error"]["fix"]
+    assert data["error"]["fix"] == (
+        "默认位置在输入文件旁边，不在 vault/99_Attachments/Resumes/ 或 vault/.landed/ 里："
+        f"用 `--out {vault_io.cli_path(vault.state_dir / 'x.png')}` 指定输出位置。"
+    )
     assert "去掉 --out" not in data["error"]["fix"]
     assert not fake_preview and not outside_pdf.with_suffix(".png").exists()
 
@@ -731,7 +799,8 @@ def test_build_out_is_confined(vault: VaultPaths, tmp_path: Path, fake_render: l
     result, data = run_json("resume", "build", str(draft), "--out", str(tmp_path / "cv.pdf"))
     assert result.exit_code == 2 and data["error"]["code"] == "path_not_allowed"
     result, data = run_json("resume", "build", str(draft))  # default: next to an outside draft
-    assert result.exit_code == 2 and "--out vault/.landed/x.pdf" in data["error"]["fix"]
+    example = vault_io.cli_path(vault.state_dir / "x.pdf")
+    assert result.exit_code == 2 and f"--out {example}`" in data["error"]["fix"]
     assert not fake_render
     for out in (vault.state_dir / "cv.pdf", vault.resumes / "cv.pdf"):
         result, data = run_json("resume", "build", str(draft), "--out", str(out))
@@ -1017,7 +1086,8 @@ def test_the_next_step_path_works_from_the_current_folder(
     result = run_at(400, "resume", "build", draft, "--job", LITWARE_ID)
     assert result.exit_code == 0, result.output
     step = next(line for line in result.stdout.splitlines() if "下一步" in line)
-    shown = step.split("`landed resume preview ", 1)[1].split("`", 1)[0]
+    assert step.startswith("  下一步：landed resume preview ") and "`" not in step, step
+    shown = shlex.split(step.split("landed resume preview ", 1)[1].rsplit(" 生成预览图", 1)[0])[0]
     assert Path(shown).is_absolute() and Path(shown).is_file(), step
     assert Path(shown).resolve() == fake_render[-1].resolve()
 

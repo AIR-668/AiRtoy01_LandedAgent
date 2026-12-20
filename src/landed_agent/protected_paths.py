@@ -112,9 +112,10 @@ def protected_folders(vault: VaultPaths) -> list[tuple[Path, str, str]]:
     return folders
 
 
-def check_not_protected(path: Path, vault: VaultPaths) -> Path:
+def check_not_protected(path: Path, vault: VaultPaths, *, fix: str | None = None) -> Path:
     """``path`` unchanged, unless it lies in ``vault/.landed/apply/``, ``.landed/intel/`` or
-    ``99_Attachments/Receipts/``.
+    ``99_Attachments/Receipts/``. ``fix`` names where this command may write instead (default:
+    another ``vault/.landed/`` folder or outside the vault, as ``scout score --out`` allows).
 
     Raises:
         OutputPathError: exit 2, ``path_not_allowed`` (also for a symlink loop).
@@ -124,7 +125,8 @@ def check_not_protected(path: Path, vault: VaultPaths) -> Path:
             raise OutputPathError(
                 f"不能把生成的文件写进 {shown}",
                 why=why,
-                fix="去掉 --out 用默认位置，或换到 vault/.landed/ 下的其他目录或 vault 之外。",
+                fix=fix
+                or "去掉 --out 用默认位置，或换到 vault/.landed/ 下的其他目录或 vault 之外。",
                 details={"path": str(path)},
             )
     return path

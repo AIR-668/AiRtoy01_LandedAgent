@@ -39,6 +39,7 @@ from landed_agent.errors import (
 from landed_agent.gmail_client import EmailMessage, FixtureReader, load_messages
 from landed_agent.llm import LLMResult
 from landed_agent.schemas import JobNote, JobRecord, JobStatus
+from tests.test_cli import placeholder_problem
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURE = REPO / "tests" / "fixtures" / "gmail" / "messages.json"
@@ -432,7 +433,8 @@ def test_ats_mail_for_several_live_jobs_is_not_guessed(env: Settings) -> None:
     item = run(env, [vague]).pending[0]
     assert item.reason == "申请确认：招聘系统邮件没有写明是哪个岗位（2 个候选）"
     assert len(item.candidate_notes) == 2
-    assert item.action == "landed vault set-status <job_id> Applied --date 2026-12-18"
+    # the placeholder before a known status is quoted: an unknown job ID, never a redirect
+    assert item.action == "landed vault set-status --date 2026-12-18 '<job_id>' Applied"
 
 
 def test_the_company_domain_may_reject(env: Settings) -> None:
@@ -729,14 +731,15 @@ def test_pending_items_form_a_callout_in_todays_briefing(env: Settings) -> None:
         "候选 [[2026-12-08_Fabrikam-AI_Senior-Software-Engineer-ML-Platform|"
         "Senior Software Engineer, ML Platform]]"
     ) in fabrikam
-    assert f"确认后 `landed vault set-status {FABRIKAM} Offer --date 2026-12-19`" in fabrikam
+    assert f"确认后 `landed vault set-status --date 2026-12-19 {FABRIKAM} Offer`" in fabrikam
     assert "%" not in fabrikam
     injection = next(row for row in gmail if "m09-tailspin-injection" in row)
     assert "提示注入" in injection and "确认后" not in injection
     assert "ignore all previous" not in injection
     recruiter = next(row for row in gmail if "m10-recruiter-outreach" in row)
     assert recruiter.startswith("> - [ ] **未匹配岗位？**")
-    assert 'landed vault new-job --company "…" --role "…"' in recruiter
+    assert "landed vault new-job --company <公司> --role <岗位>" in recruiter
+    assert "…" not in recruiter.split("new-job", 1)[1].split("\n", 1)[0]  # pasted, no "…" job
 
 
 def _item(message_id: str, subject: str = "Hello", **kwargs: Any) -> PendingItem:
@@ -1569,12 +1572,12 @@ def test_a_genuine_offer_is_only_suggested(env: Settings) -> None:
     assert all(not a.changed for a in report.actions)
     [item] = report.pending
     assert (item.category, item.reason) == ("offer", OFFER_PENDING)
-    assert item.action == f"landed vault set-status {job_id} Offer --date 2026-12-18"
+    assert item.action == f"landed vault set-status --date 2026-12-18 {job_id} Offer"
     section = vault_io.get_section(briefing(env).read_text(encoding="utf-8"), PENDING_SECTION)
     assert section is not None
     row = next(r for r in section.splitlines() if "landed:gmail:c12" in r)
     assert row.startswith(f"> - [ ] **Contoso Robotics？** {OFFER_PENDING} · ")
-    assert f" · 确认后 `landed vault set-status {job_id} Offer --date 2026-12-18` <!--" in row
+    assert f" · 确认后 `landed vault set-status --date 2026-12-18 {job_id} Offer` <!--" in row
 
 
 def test_an_llm_offer_is_only_suggested_too(env: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1602,12 +1605,49 @@ def test_the_suggested_offer_command_runs_as_pasted(env: Settings) -> None:
     [item] = run(env, [mail("c14", "Your Contoso Robotics offer", snippet, CONTOSO_MAIL)]).pending
     assert item.action is not None
     words = shlex.split(item.action)
-    assert words == ["landed", "vault", "set-status", job_id, "Offer", "--date", "2026-12-18"]
+    # options before the arguments (typer accepts them there), so a placeholder could end it
+    assert words == ["landed", "vault", "set-status", "--date", "2026-12-18", job_id, "Offer"]
     result = CliRunner().invoke(cli.app, words[1:], env={"COLUMNS": "200", "NO_COLOR": "1"})
     assert result.exit_code == 0, result.output
     assert job(env, job_id).status is JobStatus.OFFER
     [entry] = [e for e in vault_io.timeline_entries(note_text(env, job_id)) if "Offer" in e.text]
     assert (entry.day, entry.text) == (date(2026, 12, 18), "状态 Onsite → Offer")
+
+
+@pytest.mark.parametrize(
+    ("category", "jobs", "expected"),
+    [
+        ("offer", ["a-1"], "landed vault set-status --date 2026-12-18 a-1 Offer"),
+        ("other", ["a-1"], "landed vault set-status --date 2026-12-18 a-1 <状态>"),
+        ("offer", ["a-1", "a-2"], "landed vault set-status --date 2026-12-18 '<job_id>' Offer"),
+        ("other", ["a-1", "a-2"], "landed vault set-status --date 2026-12-18 <job_id> <状态>"),
+        ("recruiter_outreach", [], "landed vault new-job --company <公司> --role <岗位>"),
+    ],
+)
+def test_every_suggested_command_ends_in_its_placeholder(
+    category: str, jobs: list[str], expected: str
+) -> None:
+    """Review: `<状态> --date …` and `<job_id> Offer` are redirects when pasted. Options come
+    first, so an unquoted placeholder is the last word (a parse error, whatever files exist);
+    the one placeholder before a known status is quoted (an unknown job ID)."""
+    cls = EmailClassification.model_validate({"category": category, "confidence": 0.9})
+    records = [
+        JobRecord(
+            path=Path(f"/Users/user/vault/02_Jobs/{job_id}.md"),
+            job=JobNote(
+                job_id=job_id,
+                company="[[Contoso]]",
+                role="Engineer",
+                status=JobStatus.APPLIED,
+                discovered_date=date(2026, 12, 1),
+            ),
+        )
+        for job_id in jobs
+    ]
+    day = date(2026, 12, 18)
+    action = email_sync._pending_action(cls, records, day=day, today=date(2026, 12, 19))
+    assert action == expected
+    assert placeholder_problem(action) is None
 
 
 def test_a_mail_dated_after_today_suggests_no_date(env: Settings) -> None:

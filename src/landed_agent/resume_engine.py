@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 TEMPLATE_DIR = Path(__file__).parent / "templates" / "resume"
 TEMPLATES: tuple[str, ...] = ("modern_clean", "compact_pro")
 MAX_DENSITY = 3
+_DENSITY_NAMES = ("标准", "稍紧", "紧凑", "最紧凑")  # user-facing name of each density level
 STANDARD_SECTIONS = ("Summary", "Experience", "Projects", "Education", "Skills")
 _FONT_FORMATS = {".woff2": "woff2", ".woff": "woff", ".ttf": "truetype", ".otf": "opentype"}
 _FONT_MIME = {".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf"}
@@ -451,8 +452,8 @@ def _drop_bullets(tailored: TailoredResume, count: int) -> tuple[TailoredResume,
         entry = draft.sections[si].entries[ei]
         bullet = entry.bullets.pop(bi)
         dropped.append(
-            f"删除 {entry.org} 的要点（priority {bullet.priority}，"
-            f"{', '.join(bullet.source_fact_ids)}）"
+            f"省略了 {entry.org} 的一条要点（优先级 {bullet.priority}，"
+            f"来源 {'、'.join(bullet.source_fact_ids)}）"
         )
     return draft, dropped
 
@@ -482,7 +483,7 @@ def fit_to_one_page(
         overflow = max(1, result.check.overflow_lines)
         if density < MAX_DENSITY:
             density += 1
-            actions.append(f"收紧版式 density {density - 1} → {density}")
+            actions.append(f"版式收紧：{_DENSITY_NAMES[density - 1]} → {_DENSITY_NAMES[density]}")
         if overflow > 2 or density == MAX_DENSITY:
             draft, dropped = _drop_bullets(draft, math.ceil(overflow / 2))
             actions.extend(dropped)

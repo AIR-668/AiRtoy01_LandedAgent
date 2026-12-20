@@ -503,7 +503,8 @@ def _untrusted(path: Path, settings: Settings, why: str) -> SchemaValidationErro
         f"`{shown}` 不是 `landed intel search` 联网写出的原始结果，不能直接用来联网抓取。",
         why=why,
         fix="重新运行 `landed intel search` 再用它打印的 `--from` 路径；要抓的网址不在结果里时，"
-        "单独运行 `landed intel fetch <url>…`（会先请你确认）；离线数据请加 `--fixture-dir`。",
+        "单独运行 `landed intel fetch <url>`（可以写多个网址，会先请你确认）；"
+        "离线数据请加 `--fixture-dir`。",
         code="untrusted_results",
         title="搜索结果文件不可信",
         details={"path": shown},
@@ -761,7 +762,8 @@ def fetch_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         raise PrepUsageError(
             "`--from` 不能和网址一起用。",
             why="`--from` 只抓取搜索结果里的网址；另外的网址需要单独运行，由你确认后再抓。",
-            fix="去掉网址只用 `--from`，或者去掉 `--from` 单独运行 `landed intel fetch <url>…`。",
+            fix="去掉网址只用 `--from`，或者去掉 `--from` 单独运行 `landed intel fetch <url>`"
+            "（可以写多个网址）。",
             code="urls_with_from",
         )
     if from_file is not None:
@@ -781,7 +783,8 @@ def fetch_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         raise PrepUsageError(
             "没有要抓取的网址。",
             why="既没有给网址，也没有用 `--from` 指定搜索结果（或者结果文件里没有网址）。",
-            fix="运行 `landed intel fetch <url>…` 或 `landed intel fetch --from <results.json>`。",
+            fix="运行 `landed intel fetch <url>`（可以写多个网址）"
+            "或 `landed intel fetch --from <results.json>`。",
             code="no_urls",
             title="缺少网址",
         )
