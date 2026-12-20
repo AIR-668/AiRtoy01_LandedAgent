@@ -79,7 +79,9 @@ class SystemZone(NamedTuple): name: str; source: str; exact: bool; note: str | N
                                       # no DST) and to set LANDED_TIMEZONE (for doctor):
                                       # "<cause>；<what to set>", the stand-in written as a UTC
                                       # offset ("暂按 UTC+06:00 计算", never Etc/GMT-6 = UTC+6)
-def detect_system_timezone() -> SystemZone   # stdlib only. TZ first (":Asia/Shanghai" too; a path
+                                      # and the real gap ("可能差 30 分钟"; UTC+05:45 → 15 分钟)
+def detect_system_timezone(*, use_tz: bool = True) -> SystemZone   # use_tz=False skips TZ (launchd)
+                                      # stdlib only. TZ first (":Asia/Shanghai" too; a path
                                       # → the text after "zoneinfo/"; a POSIX rule without a DST
                                       # part — "UTC0", "CST-8" — → its fixed offset, exact when a
                                       # whole hour ("IST-5:30" → Etc/GMT-6, exact=False); a rule
@@ -520,12 +522,15 @@ def status_label(status: JobStatus) -> str    # "已发现 Discovered"; "已获 
 `vault_io.set_status` re-raises an illegal move with two example commands in `fix`, each on its
 own line: a legal target (`landed vault set-status <job_id> Screen`) and the forced one
 (`landed vault set-status <job_id> <target> --force`; from a terminal status only the latter).
-Both repeat the given `--date` and `--note` (single-quoted; a note with a backtick or a control
-/ format character — Unicode `Cc` / `Cf`, e.g. a newline or U+202E — becomes `--note "…"`, so the
-command is always one code span on one line).
+Both repeat the given `--date` and `--note` (single-quoted). A note with a backtick or a control
+/ format character — Unicode `Cc` / `Cf`, e.g. a newline or U+202E — is left out (the command is
+always one code span on one line) and a last line says so: 「备注里有反引号或控制字符，没有放进上面的
+命令：需要时自己加上 --note。」. Never a `--note "…"` placeholder: pasted, it would be saved as the note.
 
 ### `vault_io.py`
 ```python
+def cli_path(path: Path) -> str               # as a suggested command types it: relative to the cwd
+                                              # when inside it, else absolute; shlex.quote'd
 def shell_quote(value: str | Path) -> str     # always single-quoted for a POSIX shell ('it'\''s')
 def code_span(command: str) -> str            # "`command`", or the bare command when it holds a
                                               # backtick (it would end the span early)
@@ -807,6 +812,8 @@ def verify_text_layer(pdf: Path, *, expected_sections: Sequence[str]) -> TextLay
 def fit_to_one_page(tailored, out: Path, *, bank: FactBank, template: str | None = None, renderer: str = "auto",
                     max_rounds: int = 3) -> FitResult   # density ↑ first, then drop priority-3 → 2 bullets (oldest entries first);
                                                        # never drops priority 1; FitResult(tailored, render, actions: list[str])
+                                                       # actions are user-facing: 「版式收紧：标准 → 稍紧」 (标准/稍紧/紧凑/最紧凑),
+                                                       # 「省略了 <org> 的一条要点（优先级 3，来源 <fact ids>）」
 def preview_png(pdf: Path, out: Path, *, page: int = 0, scale: float = 2.0) -> Path   # pypdfium2
 def job_pdf_name(note: Path) -> str   # "<job note name>.pdf": one PDF per job (same-day "-2" notes too)
 ```
@@ -843,7 +850,20 @@ As built (review round s9):
   out is refused). The defaults are checked too (next to the draft / the PDF; the fix then asks for an
   `--out`). `--out vault/.landed/facts.json` relative to the working directory works. The older
   refusals stay: wrong suffix (`invalid_output_path`), `01_Profile_Base/` (`vault_error`),
-  `.landed/apply|intel/`, `99_Attachments/Receipts/`.
+  `.landed/apply|intel/`, `99_Attachments/Receipts/`. The `01_Profile_Base/`, protected-folder and
+  confinement refusals share one fix that names the allowed folders, never 「vault 之外」: explicit
+  `--out` 「换成 <allowed>，例如 `--out <example>`；或去掉 --out 用默认位置。」 (`facts`, which writes no
+  file without `--out`: 「…；或去掉 --out，只在终端列出事实、不写文件。」, also in the suffix fix), a default
+  path 「默认位置在输入文件旁边，不在 <allowed> 里：用 `--out <example>` 指定输出位置。」. `<example>` is
+  `vault_io.cli_path(vault/.landed/x.<suffix>)` (`facts.json` for facts): relative to the current
+  folder when the vault is below it, else absolute. `protected_paths.check_not_protected(path,
+  vault, *, fix=None)`: `fix` replaces its default wording, which only `scout score --out` keeps
+  (its `--out` may lie outside the vault). The suffix refusal and the symlink-loop refusal
+  (`resolve_out`: 「换一个普通的路径，或去掉 --out 用默认位置。」) keep their own fixes.
+- Human output: the next step is `ui.print_next_step` (「下一步：landed resume preview <pdf> 生成预览图」,
+  the command `ld.cmd`, no backticks). Fit actions (`fit_actions`) and fixes speak plainly: 「版式收紧：
+  标准 → 稍紧」, 「省略了 <org> 的一条要点（优先级 3，来源 …）」; the overflow / coverage fixes name the
+  draft field as 「优先级 `priority` 设为 3（最先省略）」 / 「… 设为 1（始终保留）」.
 - **One PDF per job**: `build --job` never writes onto a PDF that another job note's `resume_pdf`
   points at — an explicit `--out` there is `vault_error` (`details.owner`), a default name already
   owned by another job gets `_v2`, `_v3` …. `--replace` is still needed for a job past Tailored
@@ -1233,12 +1253,18 @@ As built (review round s9):
   "We're delighted to extend you an offer…" included) goes to 待人工确认 with the status unchanged
   and the reason `OFFER_REASON`
   「看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认」; its
-  `action` is the command that sets it (`landed vault set-status <job_id> Offer --date <day>`),
+  `action` is the command that sets it (`landed vault set-status --date <day> <job_id> Offer`),
   shown in the briefing as 「确认后 `…`」. Every set-status `action` of a pending item has no
-  `--note` (a placeholder would land in the timeline verbatim), a `shlex.quote`d job_id when
-  there is one candidate (else the `<job_id>` placeholder; `<状态>` when the category implies no
-  status), and `--date` = the mail's day in LANDED_TIMEZONE, left out when that day is after the
-  sync's `today` (clock skew). A rule conflict or a suspicious e-mail has no `action`. The rules
+  `--note` (a placeholder would land in the timeline verbatim), its options first, a
+  `shlex.quote`d job_id when there is one candidate (else the `<job_id>` placeholder; `<状态>` when
+  the category implies no status), and `--date` = the mail's day in LANDED_TIMEZONE, left out when
+  that day is after the sync's `today` (clock skew). **Placeholders are safe to paste**: an
+  unquoted `<…>` is a shell redirect, so every suggested command (here, in fixes and next steps)
+  ends in a placeholder when it has one — the trailing `>` makes the whole line a parse error, so
+  nothing runs whatever files exist (`set-status --force <job_id> <状态>`, `new-job --company <公司>
+  --role <岗位>`). The one placeholder before a known status is quoted instead
+  (`set-status --date <day> '<job_id>' Offer`: an unknown job ID). `tests/test_cli.py` scans every
+  suggested command for this. A rule conflict or a suspicious e-mail has no `action`. The rules
   cannot tell whose offer it is ("the formal offer went to a teammate; we'll keep you in mind",
   "we decided to extend the offer to Morgan instead: you were a very close second"). The offer
   signal still feeds the conflict rule, so an offer signal or "Congratulations" / 恭喜 next to a
@@ -1819,7 +1845,10 @@ Deviations from / additions to the contract above (all backwards-compatible):
     `build`) refuses an `--out` that resolves (symlinks followed; case, Unicode normalisation and
     the same directory reached another way count too) into `vault/.landed/apply/` or
     `vault/.landed/intel/`: exit 2, `code == "path_not_allowed"` (`OutputPathError`), nothing
-    written. `vault/.landed/facts.json` and other `.landed/` paths still work.
+    written. `facts --out` still works only as `vault/.landed/facts*.json` (e.g.
+    `vault/.landed/facts.json`) or under `vault/.landed/resume/`; `build` / `preview --out` only
+    under `vault/99_Attachments/Resumes/` or `vault/.landed/` (review round s9, see `landed resume`
+    As built).
   - **A damaged session fails closed.** `_load_session` raises `ApplyStateCorruptError` (exit 1,
     `code == "apply_state_corrupt"`, `details.{job_id, reason, path}`; `reason` ∈ `unreadable`,
     `not_json`, `not_a_session`, `wrong_job`, `no_state`, `unknown_state`, `bad_guard`) for
@@ -1852,7 +1881,8 @@ Deviations from / additions to the contract above (all backwards-compatible):
   - **`landed_agent.protected_paths`** (new) holds the `--out` rule: `PROTECTED_STATE = ("apply",
     "intel")`, `OutputPathError` (exit 2, `path_not_allowed`), `resolve_out(path)` (a symlink
     loop → `OutputPathError`, never a traceback), `is_inside(path, folder)` and
-    `check_not_protected(path, vault)`. Used by `cli_resume._check_output` (`resume facts` /
+    `check_not_protected(path, vault, *, fix=None)` (`fix`: the caller's own fix; `resume` names
+    its allowed folders, see review round s9). Used by `cli_resume._check_output` (`resume facts` /
     `preview` / `build`) and `scout._check_out` (`scout score --out`, and its sibling scores
     file).
   - **`_load_session`** also fails closed on a `session.json` that is not a regular file
@@ -2078,7 +2108,10 @@ Deviations from / additions to the contract above (all backwards-compatible):
     any other key, program, environment variable or value. `status().problem` is set when the
     installed plist differs from `expected_plist` at its own time. A hanging or failing launchctl
     becomes `ExternalServiceError` (`launchctl_failed`); see round 2 for what `install` restores.
-    `next_run_at` is computed in the system zone (DST-safe). `DAILY_PATH` = `/usr/bin:/bin:/usr/sbin:
+    `next_run_at` is computed in the system zone (DST-safe): `config.detect_system_timezone()`
+    when exact; a `TZ` that names no zone exactly (invalid, inexact) is skipped for
+    `detect_system_timezone(use_tz=False)` (the `/etc/localtime` link: launchd never sees the
+    shell's `TZ`); nothing exact → the C library's local rules. `DAILY_PATH` = `/usr/bin:/bin:/usr/sbin:
     /sbin` + the directories `run_daily.sh` appends; `HEADLESS_ENV = "LANDED_HEADLESS"`.
   - `doctor`: `Check(..., hint=None)`; `fix` is one copyable shell command run from the repository
     root (paths relative or `"$HOME"/…`, `shlex.quote`d), the explanation is `hint`. `Probes` gained
