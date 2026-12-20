@@ -119,7 +119,7 @@ def test_human_output(fakes: Fakes) -> None:
     assert "    ✓ 投递进度看板  已刷新 00_Dashboard/📋 投递进度看板.md" in out
     assert "  通知  macOS 已发送 · Slack 未配置" in out
     assert not any(line != line.rstrip() for line in out.splitlines())
-    assert "下一步" not in out
+    assert out.endswith("  下一步：在 Obsidian 里打开上面这份晨报，逐项处理今天的事\n")
     assert_80_columns(out)
     call = fakes.calls[0]
     assert call["steps"] == {"gmail", "scout", "prep"} and call["notify"] is True
@@ -381,3 +381,57 @@ def test_morning_brief_command_runs_under_the_headless_allow_list() -> None:
             assert tool.startswith("Read(./")
             scope = tool.removeprefix("Read(./").split("/", 1)[0]
             assert any(a.startswith(f"Read(./{scope}/") for a in allow), tool
+
+
+def test_sixty_columns_keep_chinese_units_together(fakes: Fakes) -> None:
+    """At 60 columns the headline wraps under itself and 「3 项」 keeps Chinese with it (it was
+    alone on the last line)."""
+    result = run("brief", "run", "--dry-run", "--skip-scout", columns=60)
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert all(cell_len(line) <= 60 for line in lines), result.stdout
+    assert lines[0] == "i 晨报预览（没有写入）：7 天内 2 项截止或面试，待人工", result.stdout
+    assert lines[1] == "  确认 3 项", result.stdout  # was 「  3 项」 alone
+
+
+def test_example_preferences_skip_the_radar_with_a_fix(fakes: Fakes) -> None:
+    """With the example Job_Preferences.md the radar is skipped (a warning and its fix), the
+    rest of the brief is still written."""
+    from landed_agent import scout
+
+    profile = vault().job_preferences.parent
+    shutil.copyfile(profile / "Job_Preferences.example.md", vault().job_preferences)
+    fakes.scout = functools.partial(  # type: ignore[method-assign]
+        lambda settings, day, dry_run: scout.run_scout(settings, today=day, dry_run=dry_run)
+    )
+    result = run("brief", "run", "--skip-gmail")
+    assert result.exit_code == 0, result.output
+    out = result.stdout
+    assert "    ! 岗位雷达      已跳过：Job_Preferences.md 仍用示例的关键词和城市（虚构候选" in out
+    assert "01_Profile_Base/Job_Preferences.md" in out and "landed doctor" in out
+    assert "Traceback" not in result.output
+    _, data = run_json("brief", "run", "--skip-gmail", "--no-notify")
+    step = next(step for step in data["steps"] if step["name"] == "scout")
+    assert step["status"] == "attention" and step["code"] == "example_preferences"
+
+
+@pytest.mark.parametrize("columns", [60, 80, 100])
+def test_missing_preferences_are_a_warning_with_the_copy_command(
+    fakes: Fakes, columns: int
+) -> None:
+    """No Job_Preferences.md: ! like `landed doctor` (not ✗), with doctor's `cp -n` command whole
+    on a line (copyable) and no 「1 步出错」."""
+    from landed_agent import doctor, scout
+
+    vault().job_preferences.unlink(missing_ok=True)  # the template has only the example
+    fakes.scout = functools.partial(  # type: ignore[method-assign]
+        lambda settings, day, dry_run: scout.run_scout(settings, today=day, dry_run=dry_run)
+    )
+    result = run("brief", "run", "--skip-gmail", columns=columns)
+    assert result.exit_code == 0, result.output
+    out = result.stdout
+    assert "    ! 岗位雷达      已跳过：未找到 Job_Preferences.md" in out
+    assert "出错" not in out and "✗" not in out
+    command = doctor.copy_example_command(vault().job_preferences)
+    assert command is not None
+    assert any(line.strip() == command for line in out.splitlines()), out

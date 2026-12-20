@@ -97,6 +97,18 @@ def test_links_and_labels(vault: VaultPaths) -> None:
     assert any(c is not None and "OA" in c.text for c in comments)
 
 
+def test_salary_is_shown_like_everywhere_else_and_notes_stay_untouched(vault: VaultPaths) -> None:
+    """DESIGN_SYSTEM §7.6: `$155k - $195k` in a note is `$155k–$195k` in the 薪资 column; the
+    tracker is a read-only derivative, so the notes keep what they say."""
+    before = {p: p.read_bytes() for p in vault.jobs.glob("*.md")}
+    ws = load_workbook(export_tracker(vault).path)["岗位总表"]
+    column = next(n for n, spec in enumerate(COLUMNS, start=1) if spec.key == "salary_range")
+    shown = {ws.cell(row=r, column=column).value for r in range(2, 8)} - {None}
+    assert "$155k–$195k" in shown and "$180k–$235k" in shown
+    assert not any(" - " in str(value) for value in shown)
+    assert {p: p.read_bytes() for p in vault.jobs.glob("*.md")} == before
+
+
 def test_funnel_sheet_counts_furthest_stage(vault: VaultPaths) -> None:
     result = export_tracker(vault)
     funnel = result.funnel

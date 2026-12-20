@@ -23,6 +23,7 @@ prep_doc: null
 gmail_thread_id: null
 receipt: null
 tags: []
+cssclasses: [landed-note]
 ---
 
 # <Role> @ [[<Company>]]

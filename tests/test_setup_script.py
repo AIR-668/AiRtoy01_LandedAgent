@@ -41,17 +41,23 @@ def _executable(path: Path, text: str) -> None:
     path.chmod(0o755)
 
 
-def run_setup(tmp_path: Path, *, uv_on_path: bool, uv_in_home: bool = False) -> str:
+def run_setup(
+    tmp_path: Path, *, uv_on_path: bool, uv_in_home: bool = False, template: bool = False
+) -> str:
     """Run a copy of setup.sh in an empty project; returns stdout (exit code must be 0).
 
     ``uv_on_path``: a uv in a folder on the user's PATH; ``uv_in_home``: one already installed in
-    ``~/.local/bin`` (not on the user's PATH), which the script finds first.
+    ``~/.local/bin`` (not on the user's PATH), which the script finds first. ``template``: the
+    project has this repository's ``vault_template/`` (setup then creates ``vault/``). Running
+    again in the same ``tmp_path`` reuses the project, as a second run of setup does.
     """
     project = tmp_path / "project"
-    (project / "scripts").mkdir(parents=True)
+    (project / "scripts").mkdir(parents=True, exist_ok=True)
     shutil.copy2(SCRIPT, project / "scripts" / "setup.sh")
+    if template and not (project / "vault_template").exists():
+        shutil.copytree(ROOT / "vault_template", project / "vault_template")
     home = tmp_path / "home"
-    home.mkdir()
+    home.mkdir(exist_ok=True)
     tools = tmp_path / "tools"
     _executable(tools / "curl", FAKE_CURL)
     if uv_on_path:
@@ -114,3 +120,31 @@ def test_setup_speaks_chinese() -> None:
     assert len(messages) > 20
     for message in messages:
         assert re.search("[\u4e00-\u9fff]", message), message
+
+
+def test_setup_never_makes_the_example_preferences_live(tmp_path: Path) -> None:
+    """Master_Resume / Applicant_Profile are copied from the examples, Job_Preferences.md is not
+    (scout would scrape a fictional candidate's searches): the next steps say how to make it."""
+    out = run_setup(tmp_path, uv_on_path=True, template=True)
+    profile = tmp_path / "project" / "vault" / "01_Profile_Base"
+    assert (profile / "Master_Resume.md").is_file()
+    assert (profile / "Applicant_Profile.json").is_file()
+    assert (profile / "Job_Preferences.example.md").is_file()
+    assert not (profile / "Job_Preferences.md").exists()
+    assert "求职偏好除外" in out
+    lines = out.splitlines()
+    steps = lines[lines.index("下一步") + 1 :]
+    assert steps[1].startswith("  2. 写你自己的求职偏好（/scout 和晨报按它抓取岗位）")
+    command = (
+        "cp -n vault/01_Profile_Base/Job_Preferences.example.md "
+        "vault/01_Profile_Base/Job_Preferences.md"
+    )
+    assert steps[2] == f"     {command}"
+    assert steps[-1] == "  4. 运行：uv run landed doctor"
+    # once the user made their own file, the step is gone (and setup never touches it)
+    (profile / "Job_Preferences.md").write_text("---\ntype: job_preferences\n---\n", "utf-8")
+    again = run_setup(tmp_path, uv_on_path=True, template=True)
+    assert "写你自己的求职偏好" not in again
+    assert (profile / "Job_Preferences.md").read_text(
+        "utf-8"
+    ) == "---\ntype: job_preferences\n---\n"

@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import json
+import os
 import re
 import shlex
 import shutil
@@ -30,16 +31,25 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, model_validator
 
 from landed_agent import __version__, db, notifier
-from landed_agent.config import Settings, env_file_path, project_root
+from landed_agent.config import (
+    Settings,
+    SystemZone,
+    detect_system_timezone,
+    env_file_path,
+    project_root,
+)
 from landed_agent.config import today as config_today
+from landed_agent.errors import LandedError
+from landed_agent.preferences import load_preferences, same_searches
 from landed_agent.scheduler import DAILY_PATH, ScheduleStatus
 from landed_agent.scheduler import status as schedule_status
 from landed_agent.vault_io import vault_missing_what
@@ -49,6 +59,8 @@ __all__ = [
     "HINT_MAX_CELLS",
     "Check",
     "Probes",
+    "copy_example_command",
+    "example_reason",
     "run_checks",
     "run_outcome",
     "schedule_check",
@@ -104,6 +116,9 @@ _PROFILE_NAMES = {
     "job_preferences": "求职偏好",
 }
 _EXAMPLE_EMAIL = "@example.com"
+_PREFERENCES_FILE = "Job_Preferences.md"
+#: What the user loses while Job_Preferences.md is missing or still the example.
+_NO_RADAR = "/scout 和晨报的岗位雷达不会运行"
 _MCP_PLACEHOLDER = "<your-"
 _SECRET_NAME = re.compile(r"key|token|secret|password|auth", re.IGNORECASE)
 #: Where each webhook secret comes from (a hint: ≤ 56 cells, no commands).
@@ -115,9 +130,15 @@ _WHERE_TO_GET = {
 }
 #: A hint fits on one line after ``      修复：`` at 80 columns.
 HINT_MAX_CELLS = 56
+#: The hint when the system zone has no exact name: the ``.env`` line, with an example zone.
+_TZ_HINT = "加一行 LANDED_TIMEZONE=America/Los_Angeles，换成你的时区"
 _LINK_COMMAND = (
     'mkdir -p "$HOME/.local/bin" && ln -sf "$(command -v {name})" "$HOME/.local/bin/{name}"'
 )
+#: Where uv's installer puts uv (``scripts/setup.sh`` searches the same two folders).
+_UV_HOME_DIRS = (".local/bin", ".cargo/bin")
+#: The line ``scripts/setup.sh`` prints when uv is installed but not on ``PATH``.
+_PATH_COMMAND = "echo 'export PATH=\"{folder}:$PATH\"' >> {rc} && source {rc}"
 
 
 class Check(BaseModel):
@@ -220,6 +241,20 @@ _MACOS_PYTHON_STUB = "/usr/bin/python3"
 _CLT_PYTHON = Path("/Library/Developer/CommandLineTools/usr/bin/python3")
 
 
+def _home_uv() -> Path | None:
+    """uv installed in the home folder (``~/.local/bin`` or ``~/.cargo/bin``), if it is."""
+    for folder in _UV_HOME_DIRS:
+        candidate = Path.home() / folder / "uv"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _login_shell() -> str:
+    """The user's shell (``$SHELL``), e.g. ``/bin/zsh``."""
+    return os.environ.get("SHELL", "")
+
+
 def _developer_tools() -> bool:
     """True when ``/usr/bin/python3`` (a stub on macOS) has a real Python behind it.
 
@@ -249,7 +284,9 @@ class Probes:
     ``which`` searches this shell's ``PATH``; ``daily_which`` the ``PATH`` the scheduled run
     gets (launchd's ``/usr/bin:/bin:/usr/sbin:/sbin`` plus the directories ``run_daily.sh``
     appends). ``developer_tools`` says whether macOS's ``/usr/bin/python3`` stub has a real
-    Python behind it (the Xcode command line tools).
+    Python behind it (the Xcode command line tools). ``home_uv`` finds uv where its installer
+    puts it, ``login_shell`` is ``$SHELL`` and ``system_zone`` the zone the system shows
+    (:func:`landed_agent.config.detect_system_timezone`: its name, and whether it is exact).
     """
 
     which: Callable[[str], str | None] = shutil.which
@@ -259,6 +296,9 @@ class Probes:
     renderers: Callable[[], list[str]] = _renderers
     schedule: Callable[[], ScheduleStatus] = schedule_status
     developer_tools: Callable[[], bool] = _developer_tools
+    home_uv: Callable[[], Path | None] = _home_uv
+    login_shell: Callable[[], str] = _login_shell
+    system_zone: Callable[[], SystemZone] = detect_system_timezone
     python_version: tuple[int, int, int] = field(
         default_factory=lambda: (
             sys.version_info.major,
@@ -311,6 +351,39 @@ def _program_check(key: str, group: Group, probes: Probes, *, missing: Check) ->
 # ── Core ────────────────────────────────────────────────────────────────────────────────────
 
 
+def _missing_uv(probes: Probes) -> Check:
+    """uv not on ``PATH``: add its folder when it is installed (what ``setup.sh`` prints),
+    else install it."""
+    found = probes.home_uv()
+    if found is None:
+        return _check(
+            "uv",
+            "Core",
+            "uv",
+            "error",
+            "找不到 uv（安装依赖和运行 landed 都要用它）",
+            "curl -LsSf https://astral.sh/uv/install.sh | sh",
+        )
+    try:
+        folder = "$HOME/" + found.parent.relative_to(Path.home()).as_posix()
+    except ValueError:
+        folder = found.parent.as_posix()
+    shell = Path(probes.login_shell()).name
+    if shell == "bash":
+        rc = "~/.bash_profile" if probes.platform_name == "darwin" else "~/.bashrc"
+    else:
+        rc = "~/.zshrc"
+    return _check(
+        "uv",
+        "Core",
+        "uv",
+        "error",
+        f"uv 装在 {folder}，但当前终端的 PATH 里没有它",
+        _PATH_COMMAND.format(folder=folder, rc=rc),
+        "把这个目录加进 PATH，新开的终端也能找到 uv",
+    )
+
+
 def _core(probes: Probes) -> Iterable[Check]:
     major, minor, micro = probes.python_version
     if (major, minor) >= MIN_PYTHON:
@@ -324,19 +397,7 @@ def _core(probes: Probes) -> Iterable[Check]:
             f"Python {major}.{minor}.{micro}，需要 3.11 或更新版本",
             "uv python install 3.12 && uv sync --all-extras",
         )
-    yield _program_check(
-        "uv",
-        "Core",
-        probes,
-        missing=_check(
-            "uv",
-            "Core",
-            "uv",
-            "error",
-            "找不到 uv（安装依赖和运行 landed 都要用它）",
-            "curl -LsSf https://astral.sh/uv/install.sh | sh",
-        ),
-    )
+    yield _program_check("uv", "Core", probes, missing=_missing_uv(probes))
     missing = [name for name in _REQUIRED_PACKAGES if not probes.has_module(name)]
     yield (
         _check(
@@ -399,6 +460,70 @@ def _same_text(a: Path, b: Path) -> bool:
         return False
 
 
+def copy_example_command(path: Path, root: Path | None = None) -> str | None:
+    """``cp -n <example> <path>`` run from the repository (never overwrites), or None when the
+    file has no ``.example`` copy next to it or in ``vault_template``."""
+    root = root or project_root()
+    example = _template_copy(Path(path), root)
+    if example is None:
+        return None
+    return f"cp -n {shell_path(example, root)} {shell_path(path, root)}"
+
+
+def _fictional_example(path: Path, root: Path) -> Path | None:
+    """The ``.example`` that holds the fictional candidate: ``vault_template``'s copy, the vault's
+    own copy only when the template is missing (the user may have edited the vault's copy and
+    made it their file with :func:`copy_example_command`)."""
+    example_name = f"{path.stem}.example{path.suffix}"
+    for candidate in (
+        root / "vault_template" / path.parent.name / example_name,
+        path.with_name(example_name),
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _example_searches(path: Path, root: Path) -> str | None:
+    """``Job_Preferences.md`` is the example when it runs the fictional candidate's searches
+    (:func:`same_searches`: keywords and locations), whatever else changed; None when either file
+    does not parse (the profile check and ``scout run`` report the user's own mistakes)."""
+    example = _fictional_example(path, root)
+    if example is None:
+        return None
+    try:
+        if same_searches(load_preferences(path), load_preferences(example)):
+            return "仍用示例的关键词和城市（虚构候选人）"
+    except LandedError:
+        return None
+    return None
+
+
+def example_reason(path: Path, root: Path | None = None) -> str | None:
+    """Why a profile file still holds example content, or None (also when it cannot be read).
+
+    ``"仍是示例内容（虚构候选人）"`` when it equals its ``.example`` copy (next to it, else in
+    ``vault_template``), ``"仍含示例邮箱 @example.com"`` when it still has the example address.
+    ``Job_Preferences.md`` is compared by the searches it runs instead (keywords and locations,
+    against ``vault_template``'s example, :func:`_example_searches`):
+    ``"仍用示例的关键词和城市（虚构候选人）"``. ``landed doctor``, ``scout run`` and ``brief run``
+    share this rule.
+    """
+    root = root or project_root()
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if Path(path).name == _PREFERENCES_FILE:
+        return _example_searches(Path(path), root)
+    example = _template_copy(Path(path), root)
+    if example is not None and _same_text(Path(path), example):
+        return "仍是示例内容（虚构候选人）"
+    if _EXAMPLE_EMAIL in text:
+        return "仍含示例邮箱 @example.com"
+    return None
+
+
 def _edit_command(path: Path, settings: Settings, root: Path) -> tuple[str, str]:
     """``(fix, where)``: Markdown opens in Obsidian, anything else in TextEdit.
 
@@ -420,25 +545,57 @@ def _vault_fix(settings: Settings, root: Path) -> str:
     return f"mkdir -p {target} && cp -Rn vault_template/. {target}/"
 
 
-def _profile_check(key: str, path: Path, settings: Settings, root: Path) -> Check:
+def _missing_profile(key: str, path: Path, settings: Settings, root: Path) -> Check:
+    """A profile file that does not exist: copy its example (``setup.sh`` for the repository
+    vault, except ``Job_Preferences.md``, whose searches must be the user's own)."""
     name = _PROFILE_NAMES[key]
-    example = _template_copy(path, root)
-    edit, where = _edit_command(path, settings, root)
-    if not path.is_file():
-        in_repo_vault = settings.paths.root.resolve() == (root / "vault").resolve()
-        if in_repo_vault or example is None:
-            fix = SETUP  # copies every missing *.example.* profile file, never overwrites
-        else:
-            fix = f"cp -n {shell_path(example, root)} {shell_path(path, root)}"
+    in_repo_vault = settings.paths.root.resolve() == (root / "vault").resolve()
+    if key == "job_preferences":  # the level of the example: only /scout and the radar stop
         return _check(
             key,
             "Data",
             name,
-            "error",
-            f"未找到 {path.name}",
-            fix,
-            "从示例复制（不覆盖已有文件），再填入你的真实信息",
+            "warning",
+            f"未找到 {path.name}：{_NO_RADAR}",
+            copy_example_command(path, root) or SETUP,
+            "复制示例（不覆盖已有文件），再改成你的关键词和城市",
         )
+    return _check(
+        key,
+        "Data",
+        name,
+        "error",
+        f"未找到 {path.name}",
+        (copy_example_command(path, root) if not in_repo_vault else None) or SETUP,
+        "从示例复制（不覆盖已有文件），再填入你的真实信息",
+    )
+
+
+def _parse_problem(key: str, path: Path, text: str) -> tuple[str, str] | None:
+    """``(detail, hint)`` when a profile file does not parse: the JSON of the applicant profile,
+    the YAML and fields of ``Job_Preferences.md`` (``scout run`` stops on them with exit 4)."""
+    if key == "applicant_profile":
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            return (
+                f"{path.name} 的 JSON 格式错误（第 {exc.lineno} 行）",
+                f"对照示例文件修正第 {exc.lineno} 行附近的格式",
+            )
+    if key == "job_preferences":
+        try:
+            load_preferences(path)
+        except LandedError as err:
+            what = err.what.replace("`", "").removesuffix("。").removesuffix("，/scout 没有开始")
+            return f"{what}：{_NO_RADAR}", "运行 landed scout run --dry-run 查看要改的地方"
+    return None
+
+
+def _profile_check(key: str, path: Path, settings: Settings, root: Path) -> Check:
+    name = _PROFILE_NAMES[key]
+    edit, where = _edit_command(path, settings, root)
+    if not path.is_file():
+        return _missing_profile(key, path, settings, root)
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
@@ -461,33 +618,21 @@ def _profile_check(key: str, path: Path, settings: Settings, root: Path) -> Chec
             f"ls -l {shell_path(path, root)}",
             "确认文件属于你、并且你有读取权限",
         )
-    if key == "applicant_profile":
-        try:
-            json.loads(text)
-        except json.JSONDecodeError as exc:
-            return _check(
-                key,
-                "Data",
-                name,
-                "error",
-                f"{path.name} 的 JSON 格式错误（第 {exc.lineno} 行）",
-                edit,
-                f"对照示例文件修正第 {exc.lineno} 行附近的格式",
-            )
-    if (example is not None and _same_text(path, example)) or _EXAMPLE_EMAIL in text:
-        why = (
-            "仍是示例内容（虚构候选人）"
-            if example is not None and _same_text(path, example)
-            else "仍含示例邮箱 @example.com"
-        )
+    if broken := _parse_problem(key, path, text):
+        return _check(key, "Data", name, "error", broken[0], edit, broken[1])
+    why = example_reason(path, root)
+    if why is not None:
+        preferences = key == "job_preferences"  # the level of a missing one, see _missing_profile
         return _check(
             key,
             "Data",
             name,
             "warning",
-            f"{path.name} {why}",
+            f"{path.name} {why}" + (f"：{_NO_RADAR}" if preferences else ""),
             edit,
-            f"{where}把示例内容换成你的真实信息",
+            f"{where}换成你自己的关键词和城市"
+            if preferences
+            else f"{where}把示例内容换成你的真实信息",
         )
     return _check(key, "Data", name, "success", f"{path.name} 已填写")
 
@@ -852,7 +997,7 @@ def _browser(settings: Settings, probes: Probes) -> Iterable[Check]:
             "求职 Chrome",
             "info",
             "求职 Chrome 没有打开（只有 /apply 需要）",
-            "bash scripts/launch_chrome.sh",
+            "uv run landed chrome launch",
         )
     )
 
@@ -1067,7 +1212,7 @@ def schedule_check(state: ScheduleStatus, *, root: Path | None = None) -> Check:
     return _check("schedule", "Automation", name, "success", f"每天 {at}（只读，不会投递）{last}")
 
 
-def _automation(root: Path, probes: Probes) -> Iterable[Check]:
+def _automation(settings: Settings, root: Path, probes: Probes) -> Iterable[Check]:
     if probes.platform_name != "darwin":
         yield schedule_check(
             ScheduleStatus(
@@ -1097,6 +1242,69 @@ def _automation(root: Path, probes: Probes) -> Iterable[Check]:
     )
     yield _python_check(probes)
     yield _mcp(root)
+    yield from _timezone(settings, probes, root)
+
+
+def _same_zone(a: str, b: str) -> bool:
+    """Same key, or the same UTC offsets now, in January and in July (``US/Eastern`` and
+    ``America/New_York``)."""
+    if a == b:
+        return True
+    try:
+        first, second = ZoneInfo(a), ZoneInfo(b)
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
+    now = datetime.now(UTC)
+    moments = [now, now.replace(month=1, day=15), now.replace(month=7, day=15)]
+    return all(m.astimezone(first).utcoffset() == m.astimezone(second).utcoffset() for m in moments)
+
+
+def _timezone(settings: Settings, probes: Probes, root: Path) -> Iterable[Check]:
+    """The zone the brief's dates and 「今天」 follow.
+
+    ``LANDED_TIMEZONE`` unset while the system zone is not exact (a half-hour offset, a POSIX
+    ``TZ`` rule with daylight saving, no zone name: only a whole-hour stand-in is known): ! with
+    the zone's note and the line to add. Set explicitly (shell or ``.env``) to another zone than
+    the system's: ! with the exact line to change, since the clock shows the system's. Set while
+    the system zone is not exact: no line (the setting is what makes the dates right).
+    """
+    zone = probes.system_zone()
+    configured = settings.landed_timezone
+    if "landed_timezone" not in settings.model_fields_set:
+        if not zone.exact:
+            yield _check(
+                "timezone",
+                "Automation",
+                "时区",
+                "warning",
+                # the note's cause only: its 「在 .env 里设置…」 half is this row's fix and hint
+                (zone.note or "没有找到本机时区的名字").split("；", 1)[0],
+                f"open -e {shell_path(env_file_path(), root)}",
+                _TZ_HINT,
+            )
+        return
+    if not zone.exact:
+        return
+    system = zone.name
+    if _same_zone(configured, system):
+        yield _check("timezone", "Automation", "时区", "success", f"{configured}（与系统一致）")
+        return
+    # The exact line, set to the system zone (removing it would only fall back to a default).
+    if os.environ.get("LANDED_TIMEZONE", "").strip():  # the shell's export wins over .env
+        fix = f"export LANDED_TIMEZONE={shlex.quote(system)}"
+        hint = "再把 shell 配置里那一行改成同一个时区"
+    else:
+        fix = f"open -e {shell_path(env_file_path(), root)}"
+        hint = f"改成 LANDED_TIMEZONE={system}"
+    yield _check(
+        "timezone",
+        "Automation",
+        "时区",
+        "warning",
+        f"晨报日期按 LANDED_TIMEZONE（{configured}），系统时区是 {system}",
+        fix,
+        hint,
+    )
 
 
 def _python_check(probes: Probes) -> Check:
@@ -1164,7 +1372,7 @@ def run_checks(
         *_data(settings, root),
         *_credentials(settings, day, root, probes),
         *_browser(settings, probes),
-        *_automation(root, probes),
+        *_automation(settings, root, probes),
     ]
     order = list(GROUPS)
     return sorted(checks, key=lambda check: order.index(check.group))

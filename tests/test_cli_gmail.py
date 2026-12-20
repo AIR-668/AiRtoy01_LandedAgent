@@ -259,11 +259,35 @@ def test_status_with_nothing(landed_home: Path) -> None:
     assert data["lookback_days"] == 14
     assert "landed setup gmail" in data["next_step"]
     human = run("gmail", "status").stdout
-    assert "✗  OAuth 客户端  未找到 credentials.json" in human
-    assert "✗  授权文件      未找到 token.json" in human
-    assert "✗ 尚未授权，暂时不能同步 Gmail" in human
+    # Never set up is optional: info, like `landed doctor` (i 未设置（可选）), not ✗.
+    assert "i  OAuth 客户端  未找到 credentials.json" in human
+    assert "i  授权文件      未找到 token.json" in human
+    assert "i 未设置（可选）：还没有 credentials.json 和授权" in human
+    assert "✗" not in human and "尚未授权" not in human
     assert "docs/USER_GUIDE.md「配置凭证」创建 Desktop OAuth 客户端" in human
-    assert "landed setup gmail" in human
+    assert "下一步：需要同步 Gmail 时" in human and "`landed setup gmail`" in human
+
+
+def test_status_with_nothing_matches_doctor(landed_home: Path) -> None:
+    """`gmail status` and `landed doctor` give the same level and words for an unset Gmail."""
+    from landed_agent import doctor
+    from landed_agent.config import SystemZone, get_settings
+
+    probes = doctor.Probes(
+        which=lambda name: f"/usr/local/bin/{name}",
+        daily_which=lambda name: f"/usr/local/bin/{name}",
+        has_module=lambda _name: True,
+        cdp_listening=lambda _port: False,
+        renderers=lambda: ["chromium"],
+        developer_tools=lambda: True,
+        home_uv=lambda: None,
+        system_zone=lambda: SystemZone("America/Los_Angeles", "TZ", exact=True, note=None),
+        platform_name="linux",  # no launchd lookup
+    )
+    checks = doctor.run_checks(get_settings(), probes=probes, root=landed_home)
+    check = next(c for c in checks if c.key == "gmail")
+    human = run("gmail", "status").stdout
+    assert check.level == "info" and f"i {check.detail}" in human
 
 
 def test_status_with_a_token(landed_home: Path, tmp_path: Path) -> None:

@@ -81,7 +81,6 @@ __all__ = ["apply_app", "chrome_app", "interactive", "parse_answers", "render_re
 logger = logging.getLogger(__name__)
 
 _INDENT = 2
-_NEXT = "下一步："
 _MAX_EDIT_ROUNDS = 10
 _PANEL_MAX = 100
 _WIDE = 100
@@ -345,12 +344,12 @@ def _print_block(renderable: Any) -> None:
 
 
 def _next_step(*parts: str) -> None:
-    """``下一步：…`` — parts alternate plain text and commands (odd positions are commands)."""
+    """``下一步：…`` (``ui.print_next_step``) — parts alternate plain text and commands (odd
+    positions are commands: ``ld.cmd``, never split across lines)."""
     body = Text.assemble(
         *((part, "ld.cmd" if index % 2 else "") for index, part in enumerate(parts))
     )
-    prefix = Text.assemble(" " * _INDENT, (_NEXT, "ld.muted"))
-    _line(prefix, body, indent=_INDENT + cell_len(_NEXT))
+    ui.print_next_step(_ascii_text(body), indent=_INDENT)
 
 
 @contextlib.contextmanager

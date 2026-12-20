@@ -27,7 +27,7 @@ import pytest
 
 from landed_agent import auto_applier, vault_io
 from landed_agent.auto_applier import cdp_connector as real_cdp_connector
-from landed_agent.config import VaultPaths, get_settings, reset_settings_cache
+from landed_agent.config import VaultPaths, get_settings, project_root, reset_settings_cache
 from landed_agent.schemas import JobStatus
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -285,6 +285,26 @@ def page_on(context: Any, path: str) -> Any:
 
 #: A fictional address that is not an ``example.*`` domain (built at runtime for the privacy gate).
 REAL_LOOKING_EMAIL = "avery.lin" + "@" + "lin-family" + ".test"
+
+
+def trust_test_root(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make the test's ``$LANDED_HOME`` the checkout auto mode trusts (``package_root``).
+
+    Without it ``effective_mode`` compares against the real checkout of this package and refuses
+    auto (the test root is elsewhere), which is exactly what production must do."""
+    root = project_root()
+    monkeypatch.setattr("landed_agent.auto_applier.package_root", lambda: root)
+    return root
+
+
+def enable_auto_mode(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``APPLY_MODE=auto`` in the user's own ``.env`` at the trusted root: the only place it
+    counts (never the process environment, a ``LANDED_ENV_FILE`` or a moved root). Returns the
+    file."""
+    env = trust_test_root(monkeypatch) / ".env"
+    env.write_text("APPLY_MODE=auto\n", encoding="utf-8")
+    reset_settings_cache()
+    return env
 
 
 def write_applicant_profile(root: Path, *, example_profile: bool = False) -> Path:

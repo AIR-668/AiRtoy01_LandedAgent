@@ -113,7 +113,6 @@ prep_app = typer.Typer(
     no_args_is_help=True,
 )
 
-_NEXT = "下一步："
 _INDENT = 2
 _SHOWN = 8
 _TOP_SHOWN = 3
@@ -272,7 +271,8 @@ _LEAD_IN = re.compile("[\u3400-\u9fff]{1,6}[：:]$")
 
 
 def _next_step(*parts: str) -> None:
-    """``下一步：…`` — parts alternate plain text and commands (odd positions are commands)."""
+    """``下一步：…`` (``ui.print_next_step``) — parts alternate plain text and commands (odd
+    positions are commands: ``ld.cmd``, never split across lines)."""
     body = Text()
     for index, part in enumerate(parts):
         text = _t(part)
@@ -281,8 +281,7 @@ def _next_step(*parts: str) -> None:
         lead = _LEAD_IN.search(text) if not index % 2 and index + 1 < len(parts) else None
         if lead:
             body.stylize(ui.KEEP_STYLE, start + lead.start(), start + lead.end())
-    prefix = Text.assemble(" " * _INDENT, (_NEXT, "ld.muted"))
-    _line(prefix, body, indent=_INDENT + cell_len(_NEXT))
+    ui.print_next_step(body, indent=_INDENT)
 
 
 def _vault_rel(path: Path, settings: Settings) -> str:

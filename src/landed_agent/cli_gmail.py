@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 
 #: Below this terminal width the sync result uses two lines per job instead of a table.
 WIDE_LAYOUT_COLUMNS = 100
-_NEXT = "下一步："
+_NEXT = ui.NEXT_LABEL
 _PENDING_PREVIEW = 5
 _ROLE_MIN = 12
 _SUMMARY_MIN = 16
@@ -92,7 +92,8 @@ def _print(renderable: RenderableType, left: int = 2) -> None:
 
 
 def _next_step(text: str | Text) -> None:
-    _print(Text.assemble((_NEXT, "ld.muted"), text))
+    """``下一步：…`` at column 2; wrapped lines line up after the label (backtick code whole)."""
+    ui.print_next_step(text, indent=2)
 
 
 def _short_path(path: Path | str) -> str:
@@ -362,13 +363,21 @@ def setup_gmail_command(
 
 
 def _status_next(status: CredentialStatus) -> str | None:
-    if not status.credentials_exists and not status.token_exists:
-        return f"按 {USER_GUIDE_REF}创建 Desktop OAuth 客户端，然后运行 `{SETUP_COMMAND}`"
+    if _not_set_up(status):
+        return (
+            f"需要同步 Gmail 时，按 {USER_GUIDE_REF}创建 Desktop OAuth 客户端，"
+            f"然后运行 `{SETUP_COMMAND}`（只读授权）"
+        )
     if not status.authorized:
         return f"运行 `{SETUP_COMMAND}` 完成只读授权"
     if status.expired and not status.has_refresh_token:
         return f"运行 `{SETUP_COMMAND} --force` 重新授权"
     return None
+
+
+def _not_set_up(status: CredentialStatus) -> bool:
+    """Gmail was never set up: optional, nothing is broken (``landed doctor`` says i too)."""
+    return not status.credentials_exists and not status.token_exists
 
 
 def _usable(status: CredentialStatus) -> bool:
@@ -449,9 +458,10 @@ def status_command(
         grid.add_column(no_wrap=True)
         grid.add_column(no_wrap=True)
         grid.add_column(overflow="fold")
+        optional = _not_set_up(status)
         for ok, label, detail in _check_rows(status):
             level = "success" if ok else ("warning" if ok is None else "error")
-            token = ui.LEVEL_TOKENS[level]
+            token = ui.LEVEL_TOKENS["info" if optional else level]
             grid.add_row(Text(ui.glyph(token), style=token.rich_style), Text(label), Text(detail))
         if check is not None:
             level = "success" if check.account else ("error" if check.revoked else "warning")
@@ -467,9 +477,11 @@ def status_command(
         if ready:
             ui.print_success("已授权（只读），可以同步 Gmail")
         elif status.authorized:
-            console.print(_level_text("error", "授权已过期或已失效，暂时不能同步 Gmail"))
+            ui.print_level("error", "授权已过期或已失效，暂时不能同步 Gmail")
+        elif optional:  # the same level and words as `landed doctor`
+            ui.print_info("未设置（可选）：还没有 credentials.json 和授权")
         else:
-            console.print(_level_text("error", "尚未授权，暂时不能同步 Gmail"))
+            ui.print_level("error", "尚未授权，暂时不能同步 Gmail")
         if next_step:
             _next_step(next_step)
         elif not check_account:
