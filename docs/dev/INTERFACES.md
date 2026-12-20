@@ -721,7 +721,76 @@ Rules: every bullet cites ≥ 1 existing fact; bullets inside an entry may only 
 (plus `skills.*`); numbers / dates / proper nouns in a bullet must appear in the cited facts (normalised,
 case-insensitive; a small allow-list of generic capitalised words); entry headers (title, org, location,
 start, end) and contact must equal the master exactly; headline must equal the master headline or be
-null; every skill item must appear in its cited skill facts.
+null; every skill item must appear in its cited skill facts. The full rule list is the module docstring;
+in particular (review round s9): a Summary line that names one employer / project / school is checked
+as a whole line against that entry's facts (a colon or comma does not end the claim; the name is
+ignored only when every cited fact belongs to that entry); entries of one employer (a promotion) are
+one group when the line names that employer, while a project named by its title and an entry with a
+generic org label ("Personal project", "Freelance", "Self-employed", "Independent", "Contract",
+"Capstone / Research / Course project", "Hackathon", 个人项目, 自由职业, 课程项目) stay alone; a claim word only one entry's header has ("Staff engineer with …")
+names that entry; the message asks to cite that entry's own fact IDs or drop the name. Word numbers
+("a decade", "by a third", "half", "doubled", "twice", "dozens of", "hundreds of", "tens of") are
+numbers; a number moved inside one fact ("3.9/4.0" → "4.0/4.0", a reversed range, "8 of 8" from "6
+of 8", "a 4-engineer squad" from "a 6-engineer squad … mentored 4") or put next to another fact's
+words ("mentored 40" from "a 40-engineer organization", "p99 latency by 45%" from "pages by 45%",
+"failover recovery time by 45%" or two ranges swapped between two cited facts) is
+`number_not_in_source`: the two nearest content words on each side of a number (stopping at a
+sentence break or a clause joined by and / but / while) must not fit another number of the cited
+facts better — one of the same unit, or of any unit from another cited fact with ≥ 2 shared words
+(never another number of its own fact: "from 420 ms to 260 ms (38%)" passes). A line number whose
+counted noun ("14 services") a same-value source number also has is compared only with source
+numbers of that noun, and the words right after the previous number's counted noun ("(11 in the
+two prior quarters, 0 since)") are not the next number's context. A "respectively" list pairs its
+numbers with its items in order. Both ends of a range ("from 480 ms to 260 ms") come from one fact,
+also when the ends have different units ("from 25 min to 260 ms" or "from 3 days to 6 minutes"
+across two facts, "from 4 hours to 3 days" reversed) and when a filler sits around the "to" (", to",
+"down / up / all the way down to", "to just / only / about / around / roughly / nearly / under /
+below / less than / a mere"; `fact_audit._audit_scan` pairs these, as the Fact Bank does plain
+gaps, and the first end takes the unit and counted noun of the second: "from 28 down to 9 minutes",
+"from 4,200 up to 18,000 TPS"); an integer multiple ("twice", "2x") is never a rounded-up ratio. A
+bound in front of a number is part of the claim, in three classes: "<" (under, below, less / fewer
+than, at most, no more than, up to, <, ≤, "sub-"), "~" (nearly, almost, about, around, roughly,
+approx., ~, ≈) and ">" (over, above, more than, at least, >, ≥, "200+", "6+ min", "18,000-plus",
+"18,000–plus", "18,000 - plus", "18,000 -plus" with any dash and spaces: the bound check reads
+en / em dashes, U+2010–U+2012, U+2212 and U+FE63 as "-"; "+" right after the number, also the
+full-width "＋" and "18,000+TPS"). A spaced "plus" at most three words after a number is
+ambiguous, like "over", whatever follows: "18,000 plus TPS", "18,000 TPS plus", "covering 50,000
+plus randomized failure schedules", "catching 4 plus ordering bugs" (still counting ordering
+bugs) and the conjunction "cut pages by 45% plus redesigned the on-call rotation" are ">" but
+only warn over a bare fact. A line's bound
+of the class its source number has passes ("under 6 minutes" from "< 6 min", "nearly 18,000 TPS"
+from "~18,000 TPS", "less than 1%" from "<1%", "under 200 ms" from "sub-200 ms", which the audit
+reads as "< 200 ms"), and so does a line number without a bound. Over a bare source number ("9
+minutes"), a "<" or ">" bound is `number_not_in_source` ("under / < / more than / at least 9
+minutes", "9+ minutes", "18,000-plus TPS"); a "~" bound is only a warning ("nearly / about / ~ 9 minutes" is a hedge,
+not a new fact), and so are the ambiguous "over", "up to" and " plus" ("tests over 50,000 schedules" can
+mean "across"), whose warning says the line may read as "more than / at most N" and to write the
+fact's number as it is if that is not the meaning. A bound of another class than the source
+number's is `number_not_in_source`, inside a range or not ("over 6 min" or "nearly 6 min" from "<
+6 min", "more than 18,000" or "over 18,000" from "~18,000"). A bound word in front of a number is
+never also an unknown-word warning. The "up to" of a range ("from 4,200 up to 18,000") is no
+bound; "to just / only / a mere 6 min" passes. The scale of "3.9/4.0" or "6 of 8" used alone
+("4.0 GPA", "Dean's List for 8 semesters") is a violation next to the numerator's words, else a
+warning; a swap message names the source pair written the same way ("4 of 8" → "6 of 8"). "Led /
+managed / mentored / supervised / directed / headed / ran / hired / grew / recruited / assembled /
+staffed N people" and "built / scaled a team (squad) of N" (带领 / 管理 / 指导) need a source N next
+to such a word ("built a service for a 40-engineer org" is no team claim);
+an org size used as another count is a warning. Seniority / authorship claim words include
+founding, principal, staff, lead, head of, published, patent, award; "highest / high honors" needs
+that grade in the source ("with honors" does not support it); an unknown capitalised first
+word that is not an ordinary English opener or résumé verb ("Grammarly", "Medtronic"; "Successfully",
+"Technical", "Orchestrated", "Spearheading", "Mitigated", "Headed" stay clean) and is written
+lower-case nowhere in the master is checked as a name ("Optimizely" still is: an opener stem only
+covers -ing / -ed words). Two first words only warn: one whose verb / adjective ending is all that makes it look
+like a word ("Boeing", "Indeed", "Notion": 「句首的「X」可能是公司名，master 里没有」), and one the
+master capitalises only inside a longer name ("Professional" of "… Professional Certificate",
+"Cloud" of "Contoso Cloud"; the 「在句首」 hint). A technology and a number in one sub-clause (up to a
+comma, semicolon, "and" or "while") that two different cited facts supply, with no cited fact
+having both ("Built a Python tool adopted by 9 external repositories", "a Java metering service
+protecting 200+ endpoints"), is a warning: 「「Python」和「9」写在同一句里，但出自不同的事实（…）。请确认
+没有把一段经历的数字安到另一段的技术上；不是同一件事就拆开写。」 — one warning per line listing every such
+pair, and none for two facts of one project (one piece of work). `KIND_LABELS: dict[str, str]` maps each kind to
+its Chinese label (terminal and job note; the codes stay in `--json`).
 
 ### `resume_engine.py`
 ```python
@@ -739,24 +808,76 @@ def fit_to_one_page(tailored, out: Path, *, bank: FactBank, template: str | None
                     max_rounds: int = 3) -> FitResult   # density ↑ first, then drop priority-3 → 2 bullets (oldest entries first);
                                                        # never drops priority 1; FitResult(tailored, render, actions: list[str])
 def preview_png(pdf: Path, out: Path, *, page: int = 0, scale: float = 2.0) -> Path   # pypdfium2
+def job_pdf_name(note: Path) -> str   # "<job note name>.pdf": one PDF per job (same-day "-2" notes too)
 ```
 
 ### `ats.py`
 ```python
-def extract_keywords(jd_text: str, *, extra: Sequence[str] = ()) -> list[str]   # tech lexicon + aliases (k8s→Kubernetes, golang→Go)
+def extract_keywords(jd_text: str, *, extra: Sequence[str] = (), exclude: Sequence[str] = ()) -> list[str]   # tech lexicon + aliases (k8s→Kubernetes, golang→Go)
 class AtsRow(BaseModel): keyword: str; before: bool; after: bool
 class AtsReport(BaseModel): keywords; rows; coverage_before: float; coverage_after: float; added: list[str]; missing: list[str]
-    def to_markdown(self) -> str          # Before → After table for the job note's 匹配度诊断
+    lost: list[str]                        # in the master, dropped by the tailored résumé
+    coverage_text: str (property)          # "63% → 38%" — every shown coverage figure uses it
+    dropped: bool (property)               # shown after < shown before
+    def drop_warning(self) -> str | None   # "ATS 关键词覆盖率下降：67% → 33%（定制后少了 Kafka）"
+    def to_markdown(self) -> str          # Before → After table for the job note's 匹配度诊断 (+ "! …" on a drop)
 def ats_report(keywords: Sequence[str], before_text: str, after_text: str) -> AtsReport
+def format_pct(value: float) -> str        # whole percent, half rounded up (Decimal): 0.625 → "63%"
 ```
 
 ### CLI (Stage 3)
 `landed resume facts [--out]` · `landed resume audit <tailored.json>` (exit 4 on violations) ·
-`landed resume build <tailored.json> [--template] [--renderer] [--fit] [--job <ref>] [--out]` —
-with `--job`: PDF → `99_Attachments/Resumes/<date>_<Company>_<Role>.pdf`, job `resume_pdf` set, ATS
-report written to 匹配度诊断, status → Tailored (when Discovered), Excel re-exported ·
+`landed resume build <tailored.json> [--template] [--renderer] [--fit] [--job <ref>] [--out] [--replace]` —
+with `--job`: PDF → `99_Attachments/Resumes/<job note name>.pdf` (`resume_engine.job_pdf_name`), job
+`resume_pdf` set, ATS report written to 匹配度诊断, status → Tailored (when Discovered), Excel
+re-exported ·
 `landed resume ats --job <ref> [--pdf] [--keywords k1,k2]` · `landed resume preview <pdf> [--out]` ·
 `landed resume templates`.
+
+As built (review round s9):
+- **`--out` is confined** (exit 2, `path_not_allowed`, what / why / fix naming the allowed folders):
+  `facts --out` only as `vault/.landed/facts*.json` or under `vault/.landed/resume/` (never over
+  another state file; this narrows the Stage 8 review round 4 note); `build --out` and
+  `preview --out` only under
+  `vault/99_Attachments/Resumes/` or `vault/.landed/`, both resolved really inside the vault (a symlink
+  out is refused). The defaults are checked too (next to the draft / the PDF; the fix then asks for an
+  `--out`). `--out vault/.landed/facts.json` relative to the working directory works. The older
+  refusals stay: wrong suffix (`invalid_output_path`), `01_Profile_Base/` (`vault_error`),
+  `.landed/apply|intel/`, `99_Attachments/Receipts/`.
+- **One PDF per job**: `build --job` never writes onto a PDF that another job note's `resume_pdf`
+  points at — an explicit `--out` there is `vault_error` (`details.owner`), a default name already
+  owned by another job gets `_v2`, `_v3` …. `--replace` is still needed for a job past Tailored
+  (exit 5 otherwise); the old PDF is kept and the new one gets `_v2` …. A shortest-path link
+  `[[name.pdf]]` (Obsidian's default) counts as `99_Attachments/Resumes/name.pdf` unless a
+  `name.pdf` sits at the vault root; `#…` and `|alias` are ignored.
+- **Coverage**: the build table, the note's ATS block and `resume ats` all print
+  `AtsReport.coverage_text`, and `resume ats` uses the keyword set of `build` (the JD plus the stored
+  draft's `target_keywords`: `.landed/tailored/<job_id>.final.json`, else `<job_id>.json`). A drop is a
+  `!` warning (and in `warnings` of `--json`).
+- **Failed audit (exit 4)**: human output is the `✗` error first, then on stderr「无法追溯的内容」and one
+  numbered block per violation: Chinese label (`KIND_LABELS`) + location, the full explanation wrapped
+  (never cut) and the cited fact IDs. `--json` keeps the error object with each violation's `kind`.
+- **Wrapping**: the 下一步 line and paths are wrapped with `ui.print_hanging` (a path or command is
+  never split). An over-one-page build prints the warning, the PDF path, then the 修复 line. The
+  `landed resume preview <pdf>` of 下一步 is a path that works from the current folder (relative
+  when the PDF is under it, else absolute, shell-quoted).
+- **Error titles**: `resume preview <missing>` is titled 「找不到要预览的 PDF」, `resume ats` without
+  a `resume_pdf` 「还没有可对比的简历 PDF」 and with a missing PDF 「找不到要检查的简历 PDF」 (all
+  `ResumeRenderError`, exit 1).
+- **`resume ats` keyword set**: an `i 关键词来源：…` line (and `keyword_draft` in `--json`, the draft
+  path or null) says whether the stored draft's `target_keywords` were used (same set as `build`)
+  or only the JD's. That line and `i 仍未覆盖：…` wrap under their text (two-space hanging indent).
+  `pdf` and `keyword_draft` in `--json` are both absolute, resolved paths.
+- **`resume ats --pdf <missing>`**: the error says the typed path is wrong (why: relative to the
+  current folder, which it names; fix: 「检查 --pdf 的路径：从当前文件夹写相对路径，或者写绝对路径。」);
+  only a missing `resume_pdf` file asks to rerun `resume build`.
+- **`resume templates`**: 「（默认）」 marks the configured template's name only (no longer also in its
+  description).
+- **Over one page** (`--no-fit`, or still too long after fitting): the result line is a `!` warning
+  ("简历已生成，但超过一页：2 页 · …") with the fix, never `✓`; `fits: false` + a warning in `--json`.
+- **`resume templates`**: 示例图 shows the project-relative path (`docs/assets/resume_<name>.png`,
+  `sample_rel` in `--json`; `sample` stays absolute), never cut; the description wraps, and on a
+  narrow terminal the paths move under the table.
 
 ## 5. Stage 4 — `/scout`
 
@@ -1001,6 +1122,15 @@ def build_queries(*, companies: Sequence[str], domains: Sequence[str], lookback_
                   max_len: int = 1400) -> list[str]   # newer_than:Nd + (from:ats OR from:domain OR "Company" …), split by length
 def get_reader(settings: Settings) -> GmailReader
 ```
+`sender_domain` is the lower-cased ASCII host of the sender address (one trailing dot dropped) or `""`
+when it is not a plain host name (review round s9): nothing is deleted or normalised, so a
+zero-width character, a Cyrillic homoglyph, a full-width letter, a soft hyphen, an underscore or an
+empty label makes it `""` (never a look-alike of a company domain, which only leads to 待人工确认).
+`EmailMessage.text` (subject + snippet, what every classifier rule reads) folds curly apostrophes
+and quotes (’ ‘ ʼ ′ ‛ → ', “ ” „ ″ ‟ → ") one character for one; `subject` / `snippet` keep what
+Gmail sent. `fold_quotes(text) -> str` is the same fold for the other side of a comparison:
+`email_sync` hands the pre-filter the vault company names and the sender with straight quotes too,
+and matches names to mail with straight quotes on both sides ("O’Reilly" = "O'Reilly" either way).
 
 ### `email_rules.py` / `email_classifier.py`
 ```python
@@ -1010,9 +1140,12 @@ EmailCategory = Literal["confirmation", "oa_invite", "interview_invite", "reject
 class EmailClassification(BaseModel): category: EmailCategory; confidence: float; deadline: date | None
     interview_date: date | None; platform: str | None; duration_minutes: int | None; onsite: bool = False
     company_guess: str | None; role_guess: str | None; reasons: list[str]; method: Literal["rules", "llm"]
-def classify_rules(msg: EmailMessage, *, today: date) -> EmailClassification
+    conflict: EmailCategory | None = None   # the other category when rejection/offer and OA/interview rules both matched
+CONFLICT_REASON = "rule_conflict"           # in reasons when conflict is set
+def local_day(moment: datetime, tz: tzinfo | None = None) -> date   # calendar day in tz (default settings.tz); naive = UTC
+def classify_rules(msg: EmailMessage, *, today: date, tz: tzinfo | None = None) -> EmailClassification
 def classify(msg, *, llm: LLMClient | None = None, today: date | None = None,
-             threshold: float = 0.75) -> EmailClassification   # rules first; LLM only below threshold (subject+snippet only)
+             threshold: float = 0.75, tz: tzinfo | None = None) -> EmailClassification   # rules first; LLM only below threshold (subject+snippet only)
 def extract_deadline(text: str, *, reference: date) -> date | None
 def extract_duration_minutes(text: str) -> int | None
 def detect_platform(text: str, sender_domain: str) -> str | None
@@ -1021,7 +1154,8 @@ def detect_platform(text: str, sender_domain: str) -> str | None
 ### `email_sync.py`
 ```python
 CATEGORY_TO_STATUS: Mapping[EmailCategory, JobStatus | None]  # confirmation→Applied, oa_invite→OA,
-    # interview_invite→Screen (Onsite when cls.onsite), rejection→Rejected, offer→Offer, others→None
+    # interview_invite→Screen (Onsite when cls.onsite), rejection→Rejected, offer→Offer (only
+    # suggested: an offer always goes to 待人工确认 with that command), others→None
 class MatchResult(BaseModel): job_id: str | None; confidence: float; method: Literal["thread", "company+role", "company", "none"]; candidates: list[str]
 def match_email(msg, cls, jobs: Sequence[JobRecord], companies: Sequence[CompanyNote]) -> MatchResult
 class SyncAction(BaseModel): message_id; job_id; category; from_status; to_status | None; changed: bool; summary: str; deadline: date | None
@@ -1038,6 +1172,104 @@ email updates `status` (only legal transitions — otherwise just the timeline),
 `next_deadline`/`next_deadline_label`, `gmail_thread_id`, and appends a one-line timeline summary
 (never the body). Low confidence / unmatched → pending, status untouched. OA / interview invites are
 listed in `new_interviews` so `/sync-gmail` can run `/prep`.
+
+As built (review round s9):
+- **Rejection / offer never override an OA or interview invitation.** Only forward-looking rules
+  count against them (`interview_invite.invite|invitation|schedule|availability`,
+  `oa_invite.complete|invite`), and only where they look ahead: not right after "thank(s / you)
+  for (taking the time to)", not in a sentence about "future roles / opportunities / openings /
+  positions", and `schedule` not in a sentence with "feedback". A mention of an earlier round
+  ("after your final round / onsite / phone screen", "the online assessment you completed") never
+  blocks a rejection or offer. A
+  rejection phrase inside a real condition (`if`, `unless`, `should you`, "who / that do not | fail
+  to complete | submit | finish | respond") is not counted (reason `conditional:<rule>`); "the many
+  candidates who applied … other candidates" is a plain rejection. When a strong rejection / offer
+  and an invitation both match, the rejection / offer is kept (the invitation only when it scores
+  clearly higher) with `conflict` = the other; when the only rejection evidence is conditional and no
+  OA / interview rule matched, `category` is the best other category (else `other`) with `conflict` =
+  `rejection`. Either way confidence ≤ 0.5, below the threshold, `rule_confirmed` false,
+  `CONFLICT_REASON` in `reasons`; it is never sent to the LLM, and `email_sync` makes it 待人工确认
+  with no single command ("规则冲突：这封邮件既像「拒信」又像「面试邀请」，没有改状态；打开邮件确认是哪一种，再用
+  `landed vault set-status` 改成 Rejected 或 Screen"). `offer.pleased` ("pleased to offer you …") no
+  longer matches "pleased to offer you an interview / onsite / call …"; "extend(ing) (you) an / our /
+  this / the offer" is an offer; "extend an invitation to (an) interview" is an interview invite.
+  No offer rule matches when "to another / other / a different / an internal / someone" follows
+  within five words, and `rejection.offer_elsewhere` (0.9) catches "extended an offer / offer this
+  role / the position has been offered … to another candidate / applicant / an internal
+  candidate", "made / make / making an offer to another finalist", "the offer has gone to another
+  candidate") and
+  `rejection.zh_other` (已录用其他候选人, 已将 offer 发给其他候选人); an Onsite job becomes Rejected,
+  never Offer. No offer rule counts when a negation (not, cannot, unable to, no longer, n't, not
+  in a position to, decided against; not "never") sits at most two words before it in its
+  sentence, and `rejection.no_offer` (0.9) catches "decided not to / will not be / unable to / not
+  in a position to extend (you) an / a formal offer", "aren't able to extend you an offer",
+  "decided against extending / making an offer" (Onsite → Rejected); "can't / cannot / couldn't
+  wait to" and "can't help but" are no negation ("We can't wait to extend you an offer!" is an
+  offer), nor is "not" before often / every / only / just / always / many ("it's not often we
+  extend an offer").
+  **A mail with an offer signal and a rejection signal goes to 待人工确认 with the status
+  unchanged**; no side wins on wording or distance. Offer signal: any offer rule (or, next to
+  `offer_elsewhere` / `no_offer`, a direct offer to the reader: "extend you an offer", "offer you
+  the position", "your offer letter", "the offer letter is attached", "Congratulations" with a
+  later offer that is neither negated nor to someone else). Rejection signal: a strong rejection
+  rule, any other rejection rule (even "unfortunately"), `offer_elsewhere`, `no_offer`, the
+  indefinite "to a(n) [words] candidate / applicant / finalist", one named other person anywhere
+  ("another / the other / our other / the successful / the selected / our new … candidate /
+  applicant / finalist / hire": "which the other finalist accepted", "congratulations to our new
+  hire"; not "you are / as our new hire", not the plural "other candidates"), or an offer rule
+  followed within five words of its clause by "elsewhere" or by "to" / "by" + a person ("to
+  someone whose experience more closely aligns", "to the other finalist", "to one of the other
+  candidates", "a verbal offer to the person who …", "the offer letter has gone out to the
+  finalist we selected", "to a colleague from …", "signed yesterday by the successful
+  applicant", "accepted by another candidate", "to Jordan, our other finalist": the person words
+  are candidate, finalist, applicant, someone, somebody, person, individual, colleague, another,
+  other(s), one of, internal / external, or a capitalised name before ", our … finalist / hire" /
+  ", who"; never "to you / your …", "to join …", a team, office, account, org, committee or date:
+  "send the signed copy to our HR team", "relocation to the Seattle office", "to the DocuSign
+  account", "extend the offer deadline to this Friday", "reporting to the Director"). These may
+  be the reader or someone else ("an offer to a candidate who aced every round. That candidate
+  is you!") and so never block an offer rule or count as a rejection on their own.
+  **Sync never sets Offer on its own.** Every e-mail classified as `offer` (rules or the LLM;
+  "We're delighted to extend you an offer…" included) goes to 待人工确认 with the status unchanged
+  and the reason `OFFER_REASON`
+  「看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认」; its
+  `action` is the command that sets it (`landed vault set-status <job_id> Offer --date <day>`),
+  shown in the briefing as 「确认后 `…`」. Every set-status `action` of a pending item has no
+  `--note` (a placeholder would land in the timeline verbatim), a `shlex.quote`d job_id when
+  there is one candidate (else the `<job_id>` placeholder; `<状态>` when the category implies no
+  status), and `--date` = the mail's day in LANDED_TIMEZONE, left out when that day is after the
+  sync's `today` (clock skew). A rule conflict or a suspicious e-mail has no `action`. The rules
+  cannot tell whose offer it is ("the formal offer went to a teammate; we'll keep you in mind",
+  "we decided to extend the offer to Morgan instead: you were a very close second"). The offer
+  signal still feeds the conflict rule, so an offer signal or "Congratulations" / 恭喜 next to a
+  rejection signal is never auto-Rejected; a rejection with neither is still applied.
+  `rejection.zh_other` also reads 向 / 给(了) + 另一位 / 其他 / 别的 … 候选人 / 人 and 别人
+  (「已向另一位候选人发出录用通知」, 「录用通知已经发给了别人」).
+  "Congratulations" / 恭喜 next to a rejection signal is a conflict too (also "Congratulations on
+  reaching the final round. Unfortunately, we have extended an offer to another candidate"), and
+  so is "Congratulations" next to "we won't be moving forward with other candidates" when no
+  offer rule matched. The result is a conflict at ≤ 0.5 (`CONFLICT_REASON`): `category` is the
+  side with the stronger rule, the offer on a tie (so an offer rule next to "to someone whose …"
+  reads `offer` with `conflict` = `rejection`, "Congratulations … unfortunately …" reads
+  `rejection` with `conflict` = `offer`). The named forms (another / other / a different / an
+  internal candidate, someone else) stay plain rejections, as does "decided not to extend an
+  offer" with no offer rule in the mail. "Not / won't be moving forward / proceeding with (any /
+  the) other candidates" and "decided not to move forward with other candidates" are no
+  rejection (the others are out, not the reader). A forward-looking rule hit that does
+  not look ahead anywhere in the mail scores nothing (reason `not_ahead:<rule>`), so a weak
+  rejection plus "we may invite you to interview for future roles" or "schedule a call to share
+  feedback" stays a rejection (only a call / chat / meeting to share / discuss / give feedback, or
+  a "feedback call", hides `schedule`: "the panel's feedback was strong, so we'd like to schedule
+  your final interview" is an interview invite); rejection rules also cover "won't / cannot be moving forward",
+  "pursue / pursuing other candidates / applicants", "chosen / selected another candidate", "not
+  successful", "go in a different direction", "decided not to advance". The conditional-only
+  conflict reads
+  「规则冲突：这封邮件可能是拒信（这种说法只出现在条件句里，例如「如果…，我们将不再推进」；offer 的例子是
+  「如果你通过终面，我们会发 offer」），没有改状态；打开邮件确认是不是拒信；如果是，再用
+  `landed vault set-status` 改成 Rejected」, and the 待人工确认 callout says 「需要改状态时，运行该条给出的
+  命令，或按该条的说明自己改」 (conflict items have no command).
+- **Deadlines use the configured time zone.** Relative dates ("by Friday", "within 3 days") count
+  from `local_day(msg.date, settings.tz)`, not the UTC day; `email_sync` passes `settings.tz`.
 
 ### CLI (Stage 5)
 `landed setup gmail` (guided OAuth) · `landed gmail status` · `landed gmail sync [--days N] [--dry-run] [--fixture PATH]`
@@ -2226,8 +2458,8 @@ wherever the command runs: nested shells, substitutions, a here-doc or text fed 
 - iron rule 7: force pushes (`--force`, `--force-with-lease`, `-f`, `+ref`) and pushes that delete
   or prune remote refs (`--delete`, `-d`, `:ref`, `--mirror`, `--prune`);
 - the privacy gate: `--no-verify` (commit, push, merge, rebase, am, cherry-pick) and `commit -n`;
-- `git reset --hard`, `git clean -x` / `-X`, and `git commit` while the current branch is `main`
-  or `develop` (with `git -C <dir>`, the branch checked out in that folder; other commands such as
+- `git reset --hard`, `git clean -x` / `-X`, and `git commit` while the current branch is `main`,
+  `develop` or `version/*`, in any letter case (with `git -C <dir>`, the branch checked out in that folder; other commands such as
   `git -C <develop-worktree> merge` are not affected);
 - `gh api` with `-X` / `--method` DELETE, PUT or PATCH, and `gh repo|release|secret|variable|ruleset
   delete`;

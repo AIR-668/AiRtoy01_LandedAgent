@@ -207,3 +207,11 @@ def test_chromium_render_stays_offline(tmp_path: Path, monkeypatch: pytest.Monke
     assert "https://tracker.example.com/x.css" in blocked
     assert "https://tracker.example.com/pixel.png" in blocked
     assert all(verdict == "blocked" for verdict, _ in seen)
+
+
+def test_job_pdf_name_follows_the_job_note() -> None:
+    """Same-day jobs have notes ``…_SWE.md`` and ``…_SWE-2.md``: their PDFs never collide."""
+    first = engine.job_pdf_name(Path("02_Jobs/2026-12-19_Contoso_Software-Engineer.md"))
+    second = engine.job_pdf_name(Path("02_Jobs/2026-12-19_Contoso_Software-Engineer-2.md"))
+    assert first == "2026-12-19_Contoso_Software-Engineer.pdf"
+    assert second == "2026-12-19_Contoso_Software-Engineer-2.pdf"

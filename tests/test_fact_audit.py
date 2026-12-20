@@ -206,11 +206,31 @@ def test_summary_may_combine_any_facts(bank: FactBank) -> None:
     resume = faithful(bank)
     resume.summary = [
         bullet(
+            "Backend engineer with six years in Go and Java; scaled a ledger to 18,000 TPS.",
+            "summary.1",
+            f"{NW}.3",
+        )
+    ]
+    assert audit(resume, bank).passed
+
+
+def test_summary_naming_an_employer_is_checked_as_a_whole_line(bank: FactBank) -> None:
+    """The whole line reads as being about the employer it names, whatever the punctuation."""
+    resume = faithful(bank)
+    resume.summary = [
+        bullet(
             "Backend engineer with six years in Go and Java; scaled a ledger to 18,000 TPS at "
             "Northwind Payments.",
             "summary.1",
             f"{NW}.3",
         )
+    ]
+    v = only(audit(resume, bank), "cross_entry_source")
+    assert "「Go」" in v.detail and "「Java」" in v.detail and "18,000" not in v.detail
+    # the same content as two lines passes: only the second one names Northwind
+    resume.summary = [
+        bullet("Backend engineer with six years in Go and Java.", "summary.1"),
+        bullet("Scaled a ledger to 18,000 TPS at Northwind Payments.", f"{NW}.3"),
     ]
     assert audit(resume, bank).passed
 
@@ -1044,3 +1064,1351 @@ def test_added_precision_is_rejected(bank: FactBank, text: str, fact: str, kind:
 def test_violation_lists_each_unsupported_name_once() -> None:
     """「Rust」 and 「rust」 are one problem, so the reviewer sees it once."""
     assert fact_audit._unique_casefold(["Rust", "rust", "Kafka", "RUST"]) == ["Rust", "Kafka"]
+
+
+# ── review round s9: summary scope, word numbers, claims, first-word names, swapped numbers ──
+
+
+def test_summary_colon_cannot_move_numbers_to_the_named_employer(bank: FactBank) -> None:
+    """Repro: the colon used to cut the employer off from the numbers it was given."""
+    text = (
+        "At Contoso Cloud: led a 6-engineer squad that moved a settlement ledger to 18,000 TPS "
+        "and cut p99 latency by 38%."
+    )
+    for line in (text, text.replace(":", ","), text.replace(":", ";"), text.replace(":", ".")):
+        v = only(audit(summary_only(bank, line, "summary.2", C3), bank), CROSS)
+        assert "exp.contoso.2020" in v.detail
+        assert "「6」" in v.detail and "「18,000」" in v.detail and "「38%」" in v.detail
+
+
+def test_summary_name_in_a_cited_fact_of_another_entry_does_not_hide_it(bank: FactBank) -> None:
+    """proj.ledgerlint.2022.2 mentions Contoso Cloud; its numbers may be put under Contoso,
+    the Northwind numbers of summary.2 may not."""
+    honest = (
+        "Ran LedgerLint on 3 internal services at Contoso Cloud and found 17 race-condition risks."
+    )
+    report = audit(summary_only(bank, honest, "proj.ledgerlint.2022.2"), bank)
+    assert report.passed, report.violations
+    moved = "At Contoso Cloud, led a 6-engineer squad that moved a ledger to 18,000 TPS."
+    v = only(audit(summary_only(bank, moved, "summary.2", "proj.ledgerlint.2022.2"), bank), CROSS)
+    assert "「6」" in v.detail and "「18,000」" in v.detail
+
+
+def test_summary_citing_only_the_named_entry_passes(bank: FactBank) -> None:
+    text = "At Contoso Cloud: cut p95 billing API latency from 480 ms to 190 ms with Redis caching."
+    report = audit(summary_only(bank, text, C3), bank)
+    assert report.passed, report.violations
+
+
+def test_skills_item_tied_to_years_across_a_colon_fails(bank: FactBank) -> None:
+    text = "Built Terraform and AWS infrastructure: 6 years."
+    v = only(audit(summary_only(bank, text, "skills.infra", "summary.1"), bank), CROSS)
+    assert "Terraform" in v.detail
+
+
+WORD_NUMBERS = [
+    pytest.param("Backend engineer with over a decade in Go and Java.", "a decade", id="decade"),
+    pytest.param("Backend engineer with two decades in Go and Java.", "two decades", id="decades"),
+    pytest.param(
+        "Led a 6-engineer squad that cut p99 latency by a third.", "by a third", id="third"
+    ),
+    pytest.param(
+        "Led a 6-engineer squad that moved two thirds of a settlement ledger.",
+        "two thirds",
+        id="two-thirds",
+    ),
+    pytest.param(
+        "Led a 6-engineer squad that moved a quarter of a settlement ledger.",
+        "a quarter",
+        id="quarter",
+    ),
+    pytest.param("Led a 6-engineer squad that halved p99 latency.", "halved", id="halved"),
+    pytest.param("Led a squad that cut half of the p99 latency.", "half", id="half-of"),
+    pytest.param("Led a squad that moved half our ledger traffic.", "half", id="half"),
+    pytest.param("Led a squad that would double ledger throughput.", "double", id="double"),
+    pytest.param("Led a squad that kept doubling ledger throughput.", "doubling", id="doubling"),
+    pytest.param("Led a squad that tripled ledger throughput.", "tripled", id="tripled"),
+    pytest.param("Led a squad that moved a ledger twice as fast.", "twice", id="twice"),
+    pytest.param("Led dozens of engineers on a settlement ledger.", "dozens", id="dozens"),
+    pytest.param("Led hundreds of engineers on a settlement ledger.", "hundreds", id="hundreds"),
+    pytest.param("Led tens of engineers on a settlement ledger.", "tens", id="tens-of"),
+]
+
+
+@pytest.mark.parametrize(("text", "shown"), WORD_NUMBERS)
+def test_spelled_out_quantities_need_a_source(bank: FactBank, text: str, shown: str) -> None:
+    ids = ["summary.1"] if "Java" in text else ["summary.2"]
+    v = only(audit(summary_only(bank, text, *ids), bank), NUM)
+    assert f"「{shown}」" in v.detail
+
+
+SPELLED_MD = """---
+name: "Pat Doe"
+email: "pat@example.com"
+---
+## Experience
+### [exp.a] Software Engineer | Contoso Labs
+> Remote | 2010-01 – 2022-12
+- [exp.a.1] Owned the billing service for over a decade and cut its p99 latency by a third.
+- [exp.a.2] Doubled deploy frequency and moved half of the fleet to a double-entry ledger.
+- [exp.a.3] Graduated with a GPA of 3.7/4.0 from the night programme.
+"""
+
+
+@pytest.fixture(scope="module")
+def spelled() -> FactBank:
+    return parse_master_resume(SPELLED_MD)
+
+
+@pytest.mark.parametrize(
+    ("text", "fact"),
+    [
+        ("Ran the billing service for over a decade.", "exp.a.1"),
+        ("Cut billing p99 latency by a third.", "exp.a.1"),
+        ("Moved half of the fleet to a double-entry ledger.", "exp.a.2"),
+        ("Doubled deploy frequency.", "exp.a.2"),
+        ("Built a double-entry ledger.", "exp.a.2"),  # a compound, not "two times"
+        ("Graduated from the night programme with a 3.7/4.0 GPA.", "exp.a.3"),
+    ],
+)
+def test_spelled_out_quantities_from_the_fact_pass(spelled: FactBank, text: str, fact: str) -> None:
+    report = audit(one_bullet(spelled, text, fact, entry_id="exp.a"), spelled)
+    assert report.passed, report.violations
+
+
+CLAIMS = [
+    pytest.param("Founding engineer with 6 years in Go and Java.", "Founding", id="founding"),
+    pytest.param("Founded a payments guild; 6 years in Go and Java.", "Founded", id="founded"),
+    pytest.param("Published a paper on payment systems in Go and Java.", "Published", id="paper"),
+    pytest.param("Principal engineer with 6 years in Go and Java.", "Principal", id="principal"),
+    pytest.param("Staff engineer with 6 years in Go and Java.", "Staff", id="staff"),
+    pytest.param("Tech lead with 6 years in Go and Java.", "lead", id="lead"),
+    pytest.param("Head of payments with 6 years in Go and Java.", "Head", id="head-of"),
+    pytest.param("Patent holder with 6 years in Go and Java.", "Patent", id="patent"),
+    pytest.param("Award-winning engineer with 6 years in Go and Java.", "Award", id="award"),
+]
+
+
+@pytest.mark.parametrize(("text", "word"), CLAIMS)
+def test_title_and_seniority_claims_need_a_source(bank: FactBank, text: str, word: str) -> None:
+    v = only(audit(summary_only(bank, text, "summary.1"), bank), NAME)
+    assert word.lower() in v.detail.lower()
+
+
+def test_claim_words_from_the_fact_pass() -> None:
+    master = """---
+name: "Pat Doe"
+email: "pat@example.com"
+---
+## Experience
+### [exp.a] Founding Engineer | Contoso Labs
+> Remote | 2019-01 – 2022-12
+- [exp.a.1] Published a paper on ledger consistency and led the payments guild.
+"""
+    bank = parse_master_resume(master)
+    text = "Published a paper on ledger consistency as a founding engineer."
+    report = audit(one_bullet(bank, text, "exp.a.1", entry_id="exp.a"), bank)
+    assert report.passed, report.violations
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Globex alum: backend engineer with 6 years in Go and Java.", "Globex"),
+        ("Zanzibar-style backend engineer with 6 years in Go and Java.", "Zanzibar"),
+        ("Ex-Fabrikam backend engineer with 6 years in Go and Java.", "Ex-Fabrikam"),
+        ("Backend engineer with 6 years in Go and Java. Tailspin veteran.", "Tailspin"),
+    ],
+)
+def test_unknown_capitalised_first_word_is_a_name(bank: FactBank, text: str, name: str) -> None:
+    v = only(audit(summary_only(bank, text, "summary.1"), bank), NAME)
+    assert f"「{name}」" in v.detail
+    assert "在句首" in v.detail  # tells the agent how to fix an ordinary word, too
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Led the redesign of the settlement ledger, cutting p99 latency 38%.",
+        "Built an event-sourced settlement ledger on Go, PostgreSQL and Kafka.",
+        "Designed an event-sourced settlement ledger on Go, PostgreSQL and Kafka.",
+        "Reduced p99 latency 38% by redesigning the settlement ledger.",
+        "Orchestrated the settlement ledger redesign, cutting p99 latency 38%.",
+        "Spearheaded the settlement ledger redesign, cutting p99 latency 38%.",
+        "Pioneered an event-sourced settlement ledger on Go, PostgreSQL and Kafka.",
+        "Revamped the settlement ledger, cutting p99 latency 38%.",
+        "Taught the team event sourcing while redesigning the settlement ledger.",
+        "Spoke for the settlement ledger redesign, cutting p99 latency 38%.",
+        "Previously led the settlement ledger redesign, cutting p99 latency 38%.",
+        "Together with the team, redesigned the settlement ledger (p99 latency 38% lower).",
+        "Owner of the settlement ledger redesign, cutting p99 latency 38%.",
+    ],
+)
+def test_ordinary_first_words_stay_clean(bank: FactBank, text: str) -> None:
+    report = audit(one_bullet(bank, text, N1), bank)
+    assert report.passed, report.violations
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Backend engineer with 6 years in Go and Java.",
+        "Backend developer with 6 years building payment and ledger systems in Go and Java.",
+        "Platform engineer with 6 years of Go and Java.",
+        "Former backend engineer with 6 years in Go and Java.",
+        "Full-stack engineer with 6 years in Go and Java.",
+        "Distributed-systems engineer with 6 years in Go and Java.",
+        "Seattle backend engineer with 6 years in Go and Java.",
+    ],
+)
+def test_ordinary_summary_openers_stay_clean(bank: FactBank, text: str) -> None:
+    report = audit(summary_only(bank, text, "summary.1"), bank)
+    assert report.passed, report.violations
+
+
+GPA = "edu.lakeside.2019.2"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Teaching assistant for Distributed Systems (120 students); GPA 4.0/4.0.",
+        "Teaching assistant for Distributed Systems; GPA 4.0.",
+        "GPA 4.0 as teaching assistant for Distributed Systems.",
+    ],
+)
+def test_number_swapped_inside_one_fact_fails(bank: FactBank, text: str) -> None:
+    """The fact says GPA 3.9/4.0: 4.0 is in the fact, but as the scale, not as the GPA."""
+    v = only(audit(one_bullet(bank, text, GPA, entry_id=EDU), bank), NUM)
+    assert "3.9/4.0" in v.detail
+
+
+def test_reversed_range_fails(bank: FactBank) -> None:
+    text = "Moved p99 latency of the ledger from 260 ms to 420 ms with an event-sourced redesign."
+    v = only(audit(one_bullet(bank, text, N1), bank), NUM)
+    assert "260 ms to 420 ms" in v.detail and "420 ms → 260 ms" in v.detail
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Teaching assistant for Distributed Systems (120 students); GPA 3.9/4.0.",
+        "3.9/4.0 GPA; teaching assistant for Distributed Systems with 120 students.",
+        "Graduated with a 3.9 GPA; teaching assistant for Distributed Systems.",
+    ],
+)
+def test_numbers_in_their_own_role_pass(bank: FactBank, text: str) -> None:
+    report = audit(one_bullet(bank, text, GPA, entry_id=EDU), bank)
+    assert report.passed, report.violations
+    assert not any("后一个数" in w for w in report.warnings)
+
+
+def test_scale_number_in_another_role_warns(bank: FactBank) -> None:
+    text = "Teaching assistant for 120 students on a 4.0 scale of Distributed Systems courses."
+    report = audit(one_bullet(bank, text, GPA, entry_id=EDU), bank)
+    assert report.passed, report.violations
+    assert any("「4.0」" in w and "3.9/4.0" in w for w in report.warnings)
+
+
+# ── review round s9 (second pass): moved numbers, mixed ranges, promotions, planted words ────
+
+EV = "edu.eastvale.2017"
+
+
+@pytest.mark.parametrize(
+    ("text", "fact", "entry"),
+    [
+        pytest.param(
+            "Led a 4-engineer squad and mentored 6 engineers.", f"{NW}.4", NW, id="squad-swap"
+        ),
+        pytest.param(
+            "Eliminated duplicate-charge incidents (0 in the two prior quarters, 11 since).",
+            f"{NW}.2",
+            NW,
+            id="quarters-swap",
+        ),
+        pytest.param("Dean's List for 8 of 8 semesters.", f"{EV}.1", EV, id="n-of-m"),
+        pytest.param(
+            "Twice cut p99 latency 38% on the settlement ledger.", f"{NW}.1", NW, id="twice"
+        ),
+    ],
+)
+def test_a_number_moved_inside_one_fact_fails(
+    bank: FactBank, text: str, fact: str, entry: str
+) -> None:
+    """Review repros: each number exists in the fact, but not where the line puts it."""
+    only(audit(one_bullet(bank, text, fact, entry_id=entry), bank), NUM)
+
+
+@pytest.mark.parametrize(
+    ("text", "ids", "shown"),
+    [
+        pytest.param(
+            "Cut API latency from 480 ms to 260 ms.",
+            (f"{NW}.1", f"{CONTOSO}.3"),
+            "480 ms to 260 ms",
+            id="range-of-two-facts",
+        ),
+        pytest.param(
+            "Mentored 40 engineers.", (f"{NW}.4", f"{CONTOSO}.5"), "40", id="org-size-as-mentees"
+        ),
+        pytest.param(
+            "Cut p99 latency by 45%.", (f"{NW}.1", f"{NW}.4"), "45%", id="pages-as-latency"
+        ),
+    ],
+)
+def test_a_number_borrowed_from_another_fact_fails(
+    bank: FactBank, text: str, ids: tuple[str, ...], shown: str
+) -> None:
+    v = only(audit(summary_only(bank, text, *ids), bank), NUM)
+    assert f"「{shown}」" in v.detail
+
+
+@pytest.mark.parametrize(
+    ("text", "fact", "entry"),
+    [
+        ("Led a squad of 6 engineers and mentored 4 of them.", f"{NW}.4", NW),
+        ("Mentored 4 engineers while leading a 6-engineer squad.", f"{NW}.4", NW),
+        ("Reduced on-call pages by 45% by redesigning the alert rules.", f"{NW}.4", NW),
+        (
+            "Built an idempotency-key framework adopted by 14 services, taking duplicate-charge "
+            "incidents from 11 to 0.",
+            f"{NW}.2",
+            NW,
+        ),
+        ("Scaled ledger writes 4.3x, from 4,200 to 18,000 TPS.", f"{NW}.3", NW),
+        (
+            "Cut CI build time from 28 to 9 minutes for a 40-engineer organization.",
+            f"{CONTOSO}.5",
+            CONTOSO,
+        ),
+        ("Cut billing API p95 latency 60% (480 ms → 190 ms).", f"{CONTOSO}.3", CONTOSO),
+        ("Dean's List for 6 of 8 semesters; graduated with honors.", f"{EV}.1", EV),
+    ],
+)
+def test_numbers_in_their_own_place_pass(bank: FactBank, text: str, fact: str, entry: str) -> None:
+    report = audit(one_bullet(bank, text, fact, entry_id=entry), bank)
+    assert report.passed, report.violations
+    assert not any("请确认这里没有" in w for w in report.warnings), report.warnings
+
+
+def test_an_org_size_used_as_another_count_warns(bank: FactBank) -> None:
+    text = "Rebuilt the CI pipeline with remote caching for 40 engineers."
+    report = audit(one_bullet(bank, text, f"{CONTOSO}.5", entry_id=CONTOSO), bank)
+    assert report.passed, report.violations
+    assert any("「40」" in w and "organization" in w for w in report.warnings), report.warnings
+
+
+def test_a_named_entry_with_uncited_facts_says_how_to_fix(bank: FactBank) -> None:
+    text = "Northwind Payments: led a 6-engineer squad."
+    report = audit(summary_only(bank, text, "summary.2"), bank)
+    v = next(v for v in report.violations if v.kind == CROSS)
+    assert "在这个条目的事实里有，但这条没有引用那些事实" in v.detail
+    assert v.detail.endswith("引用该条目自己的事实 ID，或去掉名字。")
+
+
+PROMOTED_MD = """---
+name: "Pat Doe"
+email: "pat@example.com"
+headline: "Backend Engineer"
+---
+## Summary
+- [summary.1] Backend engineer with 8 years in Go and Java.
+## Experience
+### [exp.fabrikam.2022] Staff Engineer | Fabrikam Labs
+> Remote | 2022-01 – Present
+- [exp.fabrikam.2022.1] Cut checkout p99 latency 41% (510 ms → 300 ms) on a Go service.
+### [exp.fabrikam.2019] Software Engineer | Fabrikam Labs
+> Remote | 2019-01 – 2021-12
+- [exp.fabrikam.2019.1] Built a Java billing pipeline processing 2M invoices per month.
+### [exp.tailspin.2016] Software Engineer | Tailspin Toys
+> Remote | 2016-01 – 2018-12
+- [exp.tailspin.2016.1] Migrated 12 services to Kubernetes.
+"""
+
+
+@pytest.fixture(scope="module")
+def promoted() -> FactBank:
+    return parse_master_resume(PROMOTED_MD)
+
+
+@pytest.mark.parametrize(
+    ("text", "ids"),
+    [
+        (
+            "Fabrikam Labs: cut checkout p99 latency 41% (510 ms → 300 ms).",
+            ("exp.fabrikam.2022.1",),
+        ),
+        (
+            "At Fabrikam Labs, cut checkout p99 latency 41% and built a Java billing pipeline "
+            "processing 2M invoices per month.",
+            ("exp.fabrikam.2022.1", "exp.fabrikam.2019.1"),
+        ),
+    ],
+)
+def test_one_employer_with_two_entries_is_one_name(
+    promoted: FactBank, text: str, ids: tuple[str, ...]
+) -> None:
+    """Review repro: a promotion (two entries of Fabrikam Labs) failed and named the wrong one."""
+    report = audit(summary_only(promoted, text, *ids), promoted)
+    assert report.passed, report.violations
+
+
+def test_a_promotion_group_still_keeps_other_employers_out(promoted: FactBank) -> None:
+    text = "Fabrikam Labs: migrated 12 services to Kubernetes."
+    report = audit(summary_only(promoted, text, "exp.tailspin.2016.1"), promoted)
+    v = next(v for v in report.violations if v.kind == CROSS)
+    assert "exp.fabrikam.2022" in v.detail and "exp.fabrikam.2019" in v.detail
+
+
+def test_a_title_of_one_entry_names_that_entry(promoted: FactBank) -> None:
+    """Review repro: "Staff engineer with 8 years" put the summary's 8 years under Staff."""
+    text = "Staff engineer with 8 years in Go and Java."
+    report = audit(summary_only(promoted, text, "summary.1", "exp.fabrikam.2022.1"), promoted)
+    v = next(v for v in report.violations if v.kind == CROSS)
+    assert "「Staff」" in v.detail and "8 years" in v.detail
+    plain = "Backend engineer with 8 years in Go and Java."
+    assert audit(summary_only(promoted, plain, "summary.1"), promoted).passed
+
+
+@pytest.mark.parametrize("name", ["Grammarly", "Optimizely", "Medtronic"])
+def test_a_company_with_a_word_ending_is_still_a_name(bank: FactBank, name: str) -> None:
+    """Review repro: -ly / -ic endings made these first words "ordinary" (a warning only)."""
+    text = f"{name} veteran with 6 years in Go and Java."
+    v = only(audit(summary_only(bank, text, "summary.1"), bank), NAME)
+    assert name in v.detail
+
+
+def test_a_lower_case_word_in_the_draft_does_not_clear_a_name(bank: FactBank) -> None:
+    """Review repro: "globex" written in lower case elsewhere in the draft cleared "Globex"."""
+    resume = TailoredResume(
+        job_id="j1",
+        contact=bank.contact.model_copy(deep=True),
+        summary=[
+            bullet("Globex alum with 6 years in Go and Java.", "summary.1"),
+            bullet("Backend engineer with 6 years in Go and Java, globex style.", "summary.1"),
+        ],
+        sections=[],
+    )
+    report = audit(resume, bank)
+    assert any(v.kind == NAME and "Globex" in v.detail for v in report.violations)
+
+
+@pytest.mark.parametrize(
+    "opener",
+    ["Successfully", "Consistently", "Analytical", "Strategic", "Critical", "Thorough", "Friendly"],
+)
+def test_ordinary_words_with_those_endings_stay_clean(bank: FactBank, opener: str) -> None:
+    text = f"{opener} backend engineer with 6 years building payment and ledger systems in Go."
+    report = audit(summary_only(bank, text, "summary.1"), bank)
+    assert report.passed, report.violations
+
+
+# ── review round s9 (third pass) ──────────────────────────────────────────────────────────────
+
+LEDGERLINT, RETRYKIT = "proj.ledgerlint.2022.1", "proj.retrykit.2024.1"
+
+
+def test_two_projects_with_one_org_label_are_two_names(bank: FactBank) -> None:
+    """Review repro: both sample projects say "Personal project"; grouping by that label let
+    RetryKit take LedgerLint's stars (develop fails it with cross_entry_source)."""
+    text = "RetryKit earned 410 GitHub stars and LedgerLint was adopted by 9 external repositories."
+    report = audit(summary_only(bank, text, LEDGERLINT, RETRYKIT), bank)
+    assert CROSS in kinds(report), report.violations
+
+
+@pytest.mark.parametrize(
+    ("text", "ids"),
+    [
+        (
+            "Built LedgerLint, a Python static-analysis tool with 410 GitHub stars.",
+            (LEDGERLINT,),
+        ),
+        (
+            "Built open-source payment tooling with 410 GitHub stars and adoption by 9 external "
+            "repositories.",
+            (LEDGERLINT, RETRYKIT),
+        ),
+    ],
+)
+def test_projects_named_by_their_own_facts_pass(
+    bank: FactBank, text: str, ids: tuple[str, ...]
+) -> None:
+    assert audit(summary_only(bank, text, *ids), bank).passed
+
+
+@pytest.mark.parametrize(
+    "org",
+    [
+        "Freelance",
+        "Self-employed",
+        "Independent",
+        "Contract",
+        "Capstone project",
+        "Course project",
+        "Hackathon",
+    ],
+)
+def test_a_generic_org_label_never_groups_entries(org: str) -> None:
+    """Two entries under one generic label are two stints, not one employer (a promotion):
+    naming the label does not let one entry's numbers pass for the other's."""
+    md = f"""---
+name: "Pat Doe"
+email: "pat@example.com"
+---
+## Experience
+### [exp.alpha.2021] Backend Developer | {org}
+> Remote | 2021-01 – 2021-12
+- [exp.alpha.2021.1] Wrote a Go job scheduler used by 12 teams.
+### [exp.beta.2022] Data Engineer | {org}
+> Remote | 2022-01 – 2022-12
+- [exp.beta.2022.1] Built a Rust log parser handling 3 TB per day.
+"""
+    bank = parse_master_resume(md)
+    text = f"{org}: a Go job scheduler used by 12 teams and a Rust parser handling 3 TB per day."
+    report = audit(summary_only(bank, text, "exp.alpha.2021.1", "exp.beta.2022.1"), bank)
+    assert CROSS in kinds(report), report.violations
+
+
+@pytest.mark.parametrize(
+    ("text", "ids", "shown"),
+    [
+        pytest.param(
+            "Shrank ledger write path from 3 days to 4 hours and scaled reconciliation from "
+            "4,200 to 18,000 TPS.",
+            (f"{NW}.3", N5),
+            "3 days to 4 hours",
+            id="two-ranges-swapped",
+        ),
+        pytest.param(
+            "Introduced quarterly failover drills for a 3-region deployment, reducing regional "
+            "failover recovery time by 45%.",
+            (N4, f"{NW}.6"),
+            "45%",
+            id="pages-as-recovery-time",
+        ),
+        pytest.param(
+            "Cut p99 latency from 25 min to 6 min and regional failover recovery 38%.",
+            (N1, f"{NW}.6"),
+            "25 min to 6 min",
+            id="latency-and-recovery-swapped",
+        ),
+        pytest.param(
+            "Cut pages and p99 latency by 38% and 45% respectively.",
+            (N1, N4),
+            "38%",
+            id="respectively",
+        ),
+    ],
+)
+def test_a_number_moved_between_two_cited_facts_fails(
+    bank: FactBank, text: str, ids: tuple[str, ...], shown: str
+) -> None:
+    v = only(audit(summary_only(bank, text, *ids), bank), NUM)
+    assert f"「{shown}」" in v.detail
+
+
+@pytest.mark.parametrize(
+    ("text", "ids"),
+    [
+        ("Cut p99 latency from 420 ms to 260 ms (38%).", (N1,)),
+        (
+            "Scaled ledger write path from 4,200 to 18,000 TPS and shrank manual reconciliation "
+            "from 3 days to 4 hours.",
+            (f"{NW}.3", N5),
+        ),
+        (
+            "Cut on-call pages by 45% and regional failover recovery time from 25 min to 6 min.",
+            (N4, f"{NW}.6"),
+        ),
+        (
+            "Cut p99 latency 38% and regional failover recovery from 25 min to 6 min.",
+            (N1, f"{NW}.6"),
+        ),
+        ("Cut p99 latency and pages by 38% and 45% respectively.", (N1, N4)),
+        (  # the next clause's words are not the range's
+            "Ran drills for a 3-region deployment, cutting failover recovery from 25 min to "
+            "6 min, and reduced pages 45%.",
+            (f"{NW}.6", N4),
+        ),
+        (
+            "Cut p99 latency 38% (420 ms → 260 ms) and scaled writes from 4,200 to 18,000 TPS.",
+            (N1, f"{NW}.3"),
+        ),
+    ],
+)
+def test_numbers_of_two_facts_in_their_own_place_pass(
+    bank: FactBank, text: str, ids: tuple[str, ...]
+) -> None:
+    report = audit(summary_only(bank, text, *ids), bank)
+    assert report.passed, report.violations
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Dean's List for 8 semesters.", "Graduated with honors; Dean's List for all 8 semesters."],
+)
+def test_the_whole_of_n_of_m_is_not_the_count(bank: FactBank, text: str) -> None:
+    """Review repro: "6 of 8 semesters" let "Dean's List for 8 semesters" pass."""
+    v = only(audit(one_bullet(bank, text, f"{EV}.1", entry_id=EV), bank), NUM)
+    assert "「8」" in v.detail and "6 of 8" in v.detail
+
+
+def test_a_changed_n_of_m_names_its_own_fact(bank: FactBank) -> None:
+    """Review nit: "4 of 8 semesters" pointed at "3.9/4.0" instead of "6 of 8"."""
+    text = "Dean's List for 4 of 8 semesters."
+    v = only(audit(summary_only(bank, text, f"{EV}.1", GPA), bank), NUM)
+    assert "（事实：「6 of 8」）" in v.detail
+
+
+@pytest.mark.parametrize(
+    ("text", "ids"),
+    [
+        ("Led 40 engineers.", (N4, C5)),
+        ("Managed 40 engineers.", (C5,)),
+        ("Managed a team of 40 engineers on the CI pipeline.", (C5,)),
+    ],
+)
+def test_leading_an_org_size_is_a_violation(
+    bank: FactBank, text: str, ids: tuple[str, ...]
+) -> None:
+    """Review repro: "Managed 40 engineers" from "a 40-engineer organization" only warned."""
+    v = only(audit(summary_only(bank, text, *ids), bank), NUM)
+    assert "「40」" in v.detail
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Boeing",
+        "Indeed",
+        "Rippling",
+        "Confluent",
+        "Betterment",
+        "Airtable",
+        "Intuitive",
+        "Cognizant",
+        "Notion",
+    ],
+)
+def test_a_company_with_a_verb_ending_warns(bank: FactBank, name: str) -> None:
+    report = audit(
+        summary_only(bank, f"{name} veteran with 6 years in Go and Java.", "summary.1"), bank
+    )
+    assert report.passed, report.violations
+    assert any(f"句首的「{name}」可能是公司名，master 里没有" in w for w in report.warnings)
+
+
+@pytest.mark.parametrize(
+    "opener",
+    [
+        "Orchestrated",
+        "Orchestrating",
+        "Spearheaded",
+        "Pioneered",
+        "Spearheading",
+        "Streamlining",
+        "Mitigated",
+        "Remediated",
+        "Centralized",
+        "Headed",
+    ],
+)
+def test_ordinary_action_verbs_get_no_company_warning(bank: FactBank, opener: str) -> None:
+    text = f"{opener} the settlement ledger redesign, cutting p99 latency 38%."
+    report = audit(one_bullet(bank, text, N1), bank)
+    assert report.passed, report.violations
+    assert not any("可能是公司名" in w for w in report.warnings), report.warnings
+
+
+@pytest.mark.parametrize(
+    ("opener", "name"),
+    [
+        ("Professional", "Distributed Systems Professional Certificate"),
+        ("Cloud-native", "Contoso Cloud"),
+    ],
+)
+def test_a_word_of_a_longer_name_opening_a_line_only_warns(
+    bank: FactBank, opener: str, name: str
+) -> None:
+    """Review repro: an honest opener blocked the PDF with exit 4."""
+    text = f"{opener} backend engineer with 6 years in Go and Java."
+    report = audit(summary_only(bank, text, "summary.1"), bank)
+    assert report.passed, report.violations
+    assert any("在句首" in w and f"「{name}」" in w for w in report.warnings), report.warnings
+
+
+@pytest.mark.parametrize("opener", ["Contoso", "Northwind", "Lakeside"])
+def test_an_employer_word_opening_a_line_is_still_a_name(bank: FactBank, opener: str) -> None:
+    text = f"{opener} alum with 6 years in Go and Java."
+    report = audit(summary_only(bank, text, "summary.1"), bank)
+    assert any(v.kind == NAME and opener in v.detail for v in report.violations)
+
+
+# ── review round s9 (fourth pass) ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "ids", "fact_entry"),
+    [
+        pytest.param(
+            "Improved regional failover recovery time from 25 min to 260 ms.",
+            (N1, f"{NW}.6"),
+            None,
+            id="min-to-ms-of-two-facts",
+        ),
+        pytest.param(
+            "Shrank manual reconciliation from 3 days to 6 minutes.",
+            (N5, f"{NW}.6"),
+            None,
+            id="days-to-minutes-of-two-facts",
+        ),
+        pytest.param("Cut manual reconciliation from 4 hours to 3 days.", (N5,), NW, id="reversed"),
+    ],
+)
+def test_a_range_of_two_units_is_checked_like_any_range(
+    bank: FactBank, text: str, ids: tuple[str, ...], fact_entry: str | None
+) -> None:
+    """Review repro: "from 25 min to 260 ms" joined two facts (only same-unit ranges paired)."""
+    resume = (
+        one_bullet(bank, text, *ids, entry_id=fact_entry)
+        if fact_entry
+        else summary_only(bank, text, *ids)
+    )
+    only(audit(resume, bank), NUM)
+
+
+def test_a_range_of_two_units_in_its_own_order_passes(bank: FactBank) -> None:
+    text = "Shrank manual reconciliation from 3 days to 4 hours."
+    report = audit(one_bullet(bank, text, N5), bank)
+    assert report.passed, report.violations
+
+
+@pytest.mark.parametrize(
+    ("text", "ids", "entry", "pair"),
+    [
+        (
+            "Built a Python tool adopted by 9 external repositories.",
+            (LEDGERLINT, RETRYKIT),
+            None,
+            "「Python」和「9」",
+        ),
+        (
+            "Wrote a Go library for retries that earned 410 GitHub stars.",
+            (LEDGERLINT, RETRYKIT),
+            None,
+            "「Go」和「410」",
+        ),
+        (
+            "Built a Java metering service protecting 200+ endpoints.",
+            (f"{CONTOSO}.1", f"{CONTOSO}.4"),
+            CONTOSO,
+            "「Java」和「200+」",
+        ),
+    ],
+)
+def test_a_technology_and_a_number_of_two_facts_warn(
+    bank: FactBank, text: str, ids: tuple[str, ...], entry: str | None, pair: str
+) -> None:
+    resume = (
+        one_bullet(bank, text, *ids, entry_id=entry) if entry else summary_only(bank, text, *ids)
+    )
+    report = audit(resume, bank)
+    assert report.passed, report.violations
+    assert any(pair in w and "出自不同的事实" in w for w in report.warnings), report.warnings
+
+
+def test_a_technology_and_its_own_number_do_not_warn(bank: FactBank) -> None:
+    text = "Cut p99 latency 38% on a Go ledger and scaled Kafka consumers to 18,000 TPS."
+    report = audit(summary_only(bank, text, N1, f"{NW}.3"), bank)
+    assert report.passed, report.violations
+    assert not any("出自不同的事实" in w for w in report.warnings), report.warnings
+
+
+@pytest.mark.parametrize(
+    ("text", "ids", "entry"),
+    [
+        (
+            "Designed an idempotency-key framework for payment APIs across 14 services (11 in "
+            "the two prior quarters, 0 since).",
+            (N2,),
+            NW,
+        ),
+        (
+            "Eliminated duplicate-charge incidents across 14 services (11 in the two prior "
+            "quarters, 0 since).",
+            (N2,),
+            NW,
+        ),
+        (
+            "Rebuilt CI with remote caching (28 → 9 minutes) and cut billing API p95 latency "
+            "(480 → 190 ms).",
+            (C5, C3),
+            CONTOSO,
+        ),
+        ("Scaled the ledger write path to 18,000 TPS with zero downtime.", (f"{NW}.3",), NW),
+    ],
+)
+def test_review_honest_lines_pass(
+    bank: FactBank, text: str, ids: tuple[str, ...], entry: str
+) -> None:
+    """Review: honest lines that the third pass failed."""
+    report = audit(one_bullet(bank, text, *ids, entry_id=entry), bank)
+    assert report.passed, report.violations
+
+
+@pytest.mark.parametrize("verb", ["Directed", "Hired", "Headed a team of"])
+def test_other_leadership_words_need_a_led_source(bank: FactBank, verb: str) -> None:
+    v = only(audit(summary_only(bank, f"{verb} 40 engineers.", C5), bank), NUM)
+    assert "「40」" in v.detail
+
+
+# ── review round s9 (fifth pass) ──────────────────────────────────────────────────────────────
+
+N6 = f"{NW}.6"
+
+
+@pytest.mark.parametrize(
+    ("text", "ids", "fact_entry"),
+    [
+        pytest.param(
+            f"Cut failover recovery time from 25 min {gap} 260 ms.", (N1, N6), None, id=gap
+        )
+        for gap in (
+            "down to",
+            "to just",
+            "to only",
+            "to about",
+            "to roughly",
+            "to a mere",
+            "all the way down to",
+            "to less than",
+        )
+    ]
+    + [
+        pytest.param(
+            "Cut failover recovery time from 25 min, to 260 ms.", (N1, N6), None, id="comma"
+        ),
+        pytest.param(
+            "Cut reconciliation time from 3 days to just 6 minutes.",
+            (N5, N6),
+            None,
+            id="days-to-just-minutes",
+        ),
+        pytest.param(
+            "Shrank manual reconciliation from 4 hours down to 3 days.",
+            (N5,),
+            NW,
+            id="reversed-two-units",
+        ),
+        pytest.param(
+            "Cut p99 latency from 260 ms down to 420 ms.", (N1,), NW, id="reversed-one-unit"
+        ),
+        pytest.param(
+            "Cut API latency from 480 ms down to 260 ms.",
+            (N1, f"{CONTOSO}.3"),
+            None,
+            id="two-facts-one-unit",
+        ),
+    ],
+)
+def test_a_range_with_a_filler_word_is_checked_like_any_range(
+    bank: FactBank, text: str, ids: tuple[str, ...], fact_entry: str | None
+) -> None:
+    """Review repros: a filler inside the range ("down to", "to just") skipped every range check."""
+    resume = (
+        one_bullet(bank, text, *ids, entry_id=fact_entry)
+        if fact_entry
+        else summary_only(bank, text, *ids)
+    )
+    report = audit(resume, bank)
+    assert not report.passed
+    assert set(kinds(report)) == {NUM}, report.violations  # "less than" is also a bound
+
+
+@pytest.mark.parametrize(
+    ("text", "ids", "entry"),
+    [
+        ("Cut p99 latency from 420 ms down to 260 ms.", (N1,), NW),
+        ("Cut p99 latency from 420 ms to just 260 ms.", (N1,), NW),
+        ("Shrank manual reconciliation from 3 days down to 4 hours.", (N5,), NW),
+        ("Improved regional failover recovery time from 25 min down to 6 min.", (N6,), NW),
+        ("Scaled the ledger write path from 4,200 up to 18,000 TPS.", (N3,), NW),
+        ("Reduced build time from 28 down to 9 minutes.", (f"{CONTOSO}.5",), CONTOSO),
+        ("Cut billing API p95 latency from 480 ms down to 190 ms.", (f"{CONTOSO}.3",), CONTOSO),
+    ],
+)
+def test_a_range_with_a_filler_word_in_its_own_order_passes(
+    bank: FactBank, text: str, ids: tuple[str, ...], entry: str
+) -> None:
+    report = audit(one_bullet(bank, text, *ids, entry_id=entry), bank)
+    assert report.passed, report.violations
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Recruited 40 engineers.",
+        "Built a team of 40 engineers.",
+        "Assembled a team of 40 engineers.",
+        "Scaled the team to 40 engineers.",
+        "Staffed a 40-engineer platform group.",
+    ],
+)
+def test_team_building_claims_need_a_led_source(bank: FactBank, text: str) -> None:
+    """Review repros: built from "a 40-engineer organization", these only warned."""
+    v = only(audit(summary_only(bank, text, f"{CONTOSO}.5"), bank), NUM)
+    assert "「40」" in v.detail
+
+
+@pytest.mark.parametrize(
+    ("text", "fact"),
+    [
+        ("Rebuilt the CI pipeline with remote caching for a 40-engineer organization.", C5),
+        (
+            "Built a multi-tenant usage-metering service in Java processing 1.2B events per day.",
+            f"{CONTOSO}.1",
+        ),
+        ("Scaled the ledger write path to 18,000 TPS.", N3),
+    ],
+)
+def test_building_a_system_is_no_team_claim(bank: FactBank, text: str, fact: str) -> None:
+    report = audit(summary_only(bank, text, fact), bank)
+    assert report.passed, report.violations
+
+
+def test_one_project_line_gets_no_split_source_warning(bank: FactBank) -> None:
+    """Review repro: six warnings on one honest line about one project (LedgerLint .1 + .2)."""
+    text = (
+        "Built a Python static-analysis tool (410 GitHub stars) that found 17 real "
+        "race-condition risks in 3 internal services."
+    )
+    report = audit(summary_only(bank, text, LEDGERLINT, "proj.ledgerlint.2022.2"), bank)
+    assert report.passed, report.violations
+    assert not any("出自不同的事实" in w for w in report.warnings), report.warnings
+
+
+def test_a_line_gets_one_split_source_warning(bank: FactBank) -> None:
+    text = "Built a Python static-analysis tool adopted by 9 external repositories."
+    report = audit(summary_only(bank, text, LEDGERLINT, RETRYKIT), bank)
+    found = [w for w in report.warnings if "出自不同的事实" in w]
+    assert len(found) == 1, report.warnings
+    assert "「Python」和「9」" in found[0] and "「static-analysis」和「9」" in found[0]
+
+
+@pytest.mark.parametrize("grade", ["highest honors", "high honors", "high honours"])
+def test_a_higher_grade_of_honours_must_be_in_source(bank: FactBank, grade: str) -> None:
+    """Review: "with honors" in the master supported "with highest honors"."""
+    text = f"Graduated with {grade}; Dean's List for 6 of 8 semesters."
+    v = only(audit(one_bullet(bank, text, f"{EV}.1", entry_id=EV), bank), NAME)
+    assert grade in v.detail
+
+
+def test_the_honours_of_the_master_pass(bank: FactBank) -> None:
+    text = "Graduated with honors; Dean's List for 6 of 8 semesters."
+    report = audit(one_bullet(bank, text, f"{EV}.1", entry_id=EV), bank)
+    assert report.passed, report.violations
+
+
+# ── review round s9 (sixth pass) ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "bound", ["under", "less than", "below", "<", "≤", "more than", "at least", ">", "≥"]
+)
+def test_a_bound_the_fact_does_not_have_fails(bank: FactBank, bound: str) -> None:
+    """Review: "from 25 min to under 6 min" passed (the gap took the word, the pair was the
+    fact's own). A '<' or '>' bound over a bare fact number is a claim the fact does not make."""
+    text = f"Improved regional failover recovery time from 25 min to {bound} 6 min."
+    v = only(audit(one_bullet(bank, text, N6), bank), NUM)
+    assert f"「{bound} 6 min」" in v.detail
+
+
+@pytest.mark.parametrize(
+    "bound", ["nearly", "almost", "about", "around", "roughly", "approximately", "~", "≈"]
+)
+def test_an_approximate_bound_over_a_bare_fact_is_a_warning(bank: FactBank, bound: str) -> None:
+    """Policy: a '~' word over a bare fact softens the fact, it does not invent one."""
+    text = f"Improved regional failover recovery time from 25 min to {bound} 6 min."
+    report = audit(one_bullet(bank, text, N6), bank)
+    assert report.passed, report.violations
+    assert len(report.warnings) == 1, report.warnings  # not also "「nearly」没有出现"
+    assert f"「{bound} 6 min」是约数的说法" in report.warnings[0]
+
+
+@pytest.mark.parametrize("bound", ["over", "up to", "Over"])
+def test_over_or_up_to_over_a_bare_fact_is_a_warning(bank: FactBank, bound: str) -> None:
+    """Policy: "over N" / "up to N" can mean "across N" / "as many as N", so they warn."""
+    text = f"Improved regional failover recovery time from 25 min to {bound} 6 min."
+    report = audit(one_bullet(bank, text, N6), bank)
+    assert report.passed, report.violations
+    assert len(report.warnings) == 1, report.warnings
+    assert f"「{bound} 6 min」可能被读成" in report.warnings[0]
+    assert "事实写的是「6 min」" in report.warnings[0]
+
+
+def test_a_plus_suffix_over_a_bare_fact_fails(bank: FactBank) -> None:
+    text = "Improved regional failover recovery time from 25 min to 6+ min."
+    v = only(audit(one_bullet(bank, text, N6), bank), NUM)
+    assert "6+" in v.detail
+
+
+def test_a_bound_outside_a_range_fails_too(bank: FactBank) -> None:
+    v = only(audit(one_bullet(bank, "Recovered a failed region in under 6 min.", N6), bank), NUM)
+    assert "「under 6 min」" in v.detail
+
+
+@pytest.mark.parametrize("filler", ["just", "only", "a mere"])
+def test_a_filler_before_the_fact_number_passes(bank: FactBank, filler: str) -> None:
+    text = f"Improved regional failover recovery time from 25 min to {filler} 6 min."
+    report = audit(one_bullet(bank, text, N6), bank)
+    assert report.passed, report.violations
+
+
+# ── review round s9 (seventh pass) ────────────────────────────────────────────────────────────
+
+BOUNDS_MD = """---
+name: "Pat Doe"
+email: "pat@example.com"
+headline: "Backend Engineer"
+---
+## Summary
+- [summary.1] Backend engineer with 8 years in Go and Java.
+## Experience
+### [exp.fabrikam.2022] Staff Engineer | Fabrikam Labs
+> Remote | 2022-01 – Present
+- [exp.fabrikam.2022.1] Cut regional failover recovery time to < 6 min with quarterly drills.
+- [exp.fabrikam.2022.2] Scaled the ledger write path to ~18,000 TPS with Kafka consumers.
+- [exp.fabrikam.2022.3] Kept the checkout error rate <1% during peak traffic.
+- [exp.fabrikam.2022.4] Delivered sub-200 ms p99 latency for the payments API.
+- [exp.fabrikam.2022.5] Cut build time to 9 minutes for a 40-engineer organization.
+- [exp.fabrikam.2022.6] Protected 200+ endpoints with a Redis rate limiter.
+- [exp.fabrikam.2022.7] Scaled the ingest path from 4,200 to 18,000 events per second.
+"""
+FAB = "exp.fabrikam.2022"
+
+
+@pytest.fixture(scope="module")
+def bounded() -> FactBank:
+    return parse_master_resume(BOUNDS_MD)
+
+
+@pytest.mark.parametrize(
+    ("text", "fact"),
+    [
+        ("Cut regional failover recovery time to under 6 minutes with quarterly drills.", 1),
+        ("Cut regional failover recovery time to 6 min with quarterly drills.", 1),
+        ("Scaled the ledger write path to nearly 18,000 TPS with Kafka consumers.", 2),
+        ("Scaled the ledger write path to about 18,000 TPS with Kafka consumers.", 2),
+        ("Kept the checkout error rate less than 1% during peak traffic.", 3),
+        ("Kept the checkout error rate below 1% during peak traffic.", 3),
+        ("Delivered under 200 ms p99 latency for the payments API.", 4),
+        ("Delivered sub-200 ms p99 latency for the payments API.", 4),
+        ("Protected over 200 endpoints with a Redis rate limiter.", 6),
+        ("Scaled the ingest path from 4,200 up to 18,000 events per second.", 7),
+    ],
+)
+def test_a_bound_of_the_facts_class_passes(bounded: FactBank, text: str, fact: int) -> None:
+    """Review repros: "under 6 minutes" from "< 6 min", "nearly 18,000 TPS" from "~18,000
+    TPS", "less than 1%" from "<1%", "under 200 ms" from "sub-200 ms" were violations."""
+    report = audit(one_bullet(bounded, text, f"{FAB}.{fact}", entry_id=FAB), bounded)
+    assert report.passed, report.violations
+    assert not report.warnings
+
+
+@pytest.mark.parametrize(
+    ("text", "fact", "shown"),
+    [
+        ("Cut build time to < 9 minutes for a 40-engineer organization.", 5, "< 9 minutes"),
+        ("Cut build time to well under 9 minutes for a 40-engineer organization.", 5, "under"),
+        ("Cut build time to at least 9 minutes for a 40-engineer organization.", 5, "at least"),
+        ("Scaled the ingest path from 4,200 to more than 18,000 events per second.", 7, "more"),
+        ("Cut regional failover recovery time to over 6 min with quarterly drills.", 1, "over"),
+        ("Cut regional failover recovery time to ~6 min with quarterly drills.", 1, "~6 min"),
+        ("Kept the checkout error rate around 1% during peak traffic.", 3, "around 1%"),
+        ("Kept the checkout error rate over 1% during peak traffic.", 3, "over 1%"),
+        (
+            "Scaled the ledger write path to more than 18,000 TPS with Kafka consumers.",
+            2,
+            "more than",
+        ),
+        (
+            "Scaled the ledger write path to over 18,000 TPS with Kafka consumers.",
+            2,
+            "over",
+        ),
+        ("Cut regional failover recovery time to nearly 6 min with quarterly drills.", 1, "nearly"),
+    ],
+)
+def test_a_bound_of_another_class_fails(
+    bounded: FactBank, text: str, fact: int, shown: str
+) -> None:
+    """Policy: when the fact has a bound, a line bound of another class always fails, the
+    ambiguous "over" and the soft "~" words included."""
+    v = only(audit(one_bullet(bounded, text, f"{FAB}.{fact}", entry_id=FAB), bounded), NUM)
+    assert shown in v.detail
+
+
+# ── review round s9 (eighth pass): the bound policy ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "fact", "warned"),
+    [
+        ("Cut build time to ~9 minutes for a 40-engineer organization.", 5, "~9 minutes"),
+        ("Cut build time to about 9 minutes for a 40-engineer organization.", 5, "about 9"),
+        ("Scaled the ingest path from 4,200 to over 18,000 events per second.", 7, "over 18,000"),
+        ("Cut build time to up to 9 minutes for a 40-engineer organization.", 5, "up to 9"),
+    ],
+)
+def test_a_soft_bound_over_a_bare_fact_passes_with_a_warning(
+    bounded: FactBank, text: str, fact: int, warned: str
+) -> None:
+    report = audit(one_bullet(bounded, text, f"{FAB}.{fact}", entry_id=FAB), bounded)
+    assert report.passed, report.violations
+    assert any(warned in w for w in report.warnings), report.warnings
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Cut build time to 9 minutes for a 40-engineer organization.",
+        "Scaled the ingest path from 4,200 to 18,000 events per second.",
+        "Scaled the ledger write path to 18,000 TPS with Kafka consumers.",
+        "Kept the checkout error rate at 1% during peak traffic.",
+    ],
+)
+def test_no_bound_in_the_line_passes_without_a_bound_warning(bounded: FactBank, text: str) -> None:
+    fact = {"Cut": 5, "Scaled the in": 7, "Scaled the le": 2, "Kept": 3}
+    key = next(k for k in fact if text.startswith(k))
+    report = audit(one_bullet(bounded, text, f"{FAB}.{fact[key]}", entry_id=FAB), bounded)
+    assert report.passed, report.violations
+    assert not any("可能被读成" in w or "约数" in w for w in report.warnings), report.warnings
+
+
+def test_the_sample_fixture_passes_with_an_over_warning(bank: FactBank) -> None:
+    """The shipped sample says "tests over 50,000 randomized failure schedules" over the
+    master's bare "50,000": it must audit clean (exit 0), with the ambiguity flagged."""
+    data = (REPO_ROOT / "tests" / "fixtures" / "resume" / "tailored_sample.json").read_text(
+        encoding="utf-8"
+    )
+    report = audit(TailoredResume.model_validate_json(data), bank)
+    assert report.passed, report.violations
+    found = [w for w in report.warnings if "「over 50,000」可能被读成" in w]
+    assert len(found) == 1, report.warnings
+
+
+# ── review round s9 (ninth pass): "-plus" is "+" ──────────────────────────────────────────────
+
+PLUS_MD = """---
+name: "Pat Doe"
+email: "pat@example.com"
+headline: "Backend Engineer"
+---
+## Summary
+- [summary.1] Backend engineer with 8 years in Go and Java.
+## Experience
+### [exp.fabrikam.2022] Staff Engineer | Fabrikam Labs
+> Remote | 2022-01 – Present
+- [exp.fabrikam.2022.1] Scaled the ledger write path to 18,000 TPS with Kafka consumers.
+- [exp.fabrikam.2022.2] Scaled the ingest path to 18,000+ TPS with Kafka consumers.
+- [exp.fabrikam.2022.3] Grew the open-source linter to 410 stars on GitHub.
+- [exp.fabrikam.2022.4] Migrated 30 services to Kubernetes.
+- [exp.fabrikam.2022.5] Mentored 4 engineers on the platform team.
+- [exp.fabrikam.2022.6] Processed 1.2B events per day through the pipeline.
+"""
+
+
+@pytest.fixture(scope="module")
+def plussed() -> FactBank:
+    return parse_master_resume(PLUS_MD)
+
+
+@pytest.mark.parametrize(
+    ("text", "fact", "shown"),
+    [
+        ("Scaled the ledger write path to 18,000-plus TPS with Kafka consumers.", 1, "18,000-plus"),
+        (
+            "Scaled the ledger write path to 18,000\u2013plus TPS with Kafka consumers.",
+            1,
+            "18,000\u2013plus",
+        ),
+        (
+            "Scaled the ledger write path to 18,000\u2010plus TPS with Kafka consumers.",
+            1,
+            "18,000\u2010plus",
+        ),
+        (
+            "Scaled the ledger write path to 18,000\u2011plus TPS with Kafka consumers.",
+            1,
+            "18,000\u2010plus",  # the bullet text is NFKC: U+2011 is U+2010 there
+        ),
+        (
+            "Scaled the ledger write path to 18,000\u2212plus TPS with Kafka consumers.",
+            1,
+            "18,000\u2212plus",
+        ),
+        ("Grew the open-source linter to 410-plus stars on GitHub.", 3, "410-plus"),
+        ("Migrated 30-plus services to Kubernetes.", 4, "30-plus"),
+        ("Mentored 4-plus engineers on the platform team.", 5, "4-plus"),
+        ("Processed 1.2B-plus events per day through the pipeline.", 6, "1.2B-plus"),
+    ],
+)
+def test_a_plus_word_over_a_bare_fact_fails(
+    plussed: FactBank, text: str, fact: int, shown: str
+) -> None:
+    """Review repros: "18,000-plus TPS" from a bare "18,000 TPS" passed with no warning; an en
+    dash, U+2010 / U+2011 or a minus sign is the same "-plus"."""
+    v = only(audit(one_bullet(plussed, text, f"{FAB}.{fact}", entry_id=FAB), plussed), NUM)
+    assert f"「{shown}」" in v.detail
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Scaled the ingest path to 18,000-plus TPS with Kafka consumers.",
+        "Scaled the ingest path to 18,000\u2013plus TPS with Kafka consumers.",
+        "Scaled the ingest path to 18,000\u2011plus TPS with Kafka consumers.",
+        "Scaled the ingest path to 18,000 plus TPS with Kafka consumers.",
+        "Scaled the ingest path to more than 18,000 TPS with Kafka consumers.",
+    ],
+)
+def test_a_plus_word_over_a_plus_fact_passes(plussed: FactBank, text: str) -> None:
+    report = audit(one_bullet(plussed, text, f"{FAB}.2", entry_id=FAB), plussed)
+    assert report.passed, report.violations
+    assert not report.warnings  # "plus" is no unknown word either
+
+
+@pytest.mark.parametrize("plus", ["-plus", "\u2013plus", " plus"])
+def test_a_plus_word_against_another_class_fails(bounded: FactBank, plus: str) -> None:
+    text = f"Scaled the ledger write path to 18,000{plus} TPS with Kafka consumers."
+    v = only(audit(one_bullet(bounded, text, f"{FAB}.2", entry_id=FAB), bounded), NUM)
+    assert f"「18,000{plus}」" in v.detail and "「~18,000」" in v.detail
+
+
+def test_plus_before_another_number_is_no_bound(plussed: FactBank) -> None:
+    text = "Mentored 4 engineers plus 30 services owners on the platform team."
+    report = audit(one_bullet(plussed, text, f"{FAB}.5", f"{FAB}.4", entry_id=FAB), plussed)
+    assert not any("plus" in v.detail for v in report.violations), report.violations
+
+
+# ── review round s9 (tenth pass): " plus" is ambiguous ────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "fact", "warned"),
+    [
+        ("Scaled the ledger write path to 18,000 plus TPS with Kafka consumers.", 1, "18,000 plus"),
+        ("Scaled the ledger write path to 18,000 TPS plus.", 1, "18,000 TPS plus"),
+        ("Migrated 30 plus services to Kubernetes.", 4, "30 plus"),
+    ],
+)
+def test_a_spaced_plus_over_a_bare_fact_is_a_warning(
+    plussed: FactBank, text: str, fact: int, warned: str
+) -> None:
+    """Policy: " plus" is often "and", so like "over" it only warns over a bare fact."""
+    report = audit(one_bullet(plussed, text, f"{FAB}.{fact}", entry_id=FAB), plussed)
+    assert report.passed, report.violations
+    assert len(report.warnings) == 1, report.warnings
+    assert f"「{warned}」可能被读成" in report.warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "fact_id"),
+    [
+        ("Led a 6-engineer squad and cut pages by 45% plus redesigned the on-call rotation.", N4),
+        ("Redesigned the ledger, cutting p99 latency 38% plus moving it to event sourcing.", N1),
+        ("Shrank manual reconciliation from 3 days to 4 hours plus removing manual steps.", N5),
+        ("Cut infrastructure cost 27% plus migrated 30 services to Kubernetes.", C2),
+    ],
+)
+def test_plus_as_and_after_an_honest_number_passes_with_a_warning(
+    bank: FactBank, text: str, fact_id: str
+) -> None:
+    """Review repros: "45% plus redesigned …" was `number_not_in_source` (exit 4). A spaced
+    "plus" only warns (it may be "and"), and the number still matches its fact."""
+    entry = fact_id.rsplit(".", 1)[0]
+    report = audit(one_bullet(bank, text, fact_id, entry_id=entry), bank)
+    assert report.passed, report.violations
+    assert any("plus」可能被读成" in w for w in report.warnings), report.warnings
+
+
+# ── review round s9 (eleventh pass): every "plus" near a number at least warns ────────────────
+
+RK2 = "proj.retrykit.2024.2"
+
+
+@pytest.mark.parametrize(
+    ("text", "warned"),
+    [
+        (
+            "Added property-based tests covering 50,000 plus randomized failure schedules per "
+            "run, catching 4 ordering bugs before release.",
+            "50,000 plus",
+        ),
+        (
+            "Added property-based tests covering 50,000 randomized failure schedules per run, "
+            "catching 4 plus ordering bugs before release.",
+            "4 plus",
+        ),
+    ],
+)
+def test_plus_before_any_word_warns(bank: FactBank, text: str, warned: str) -> None:
+    """Review repros: "covering 50,000 plus randomized …" and "catching 4 plus ordering bugs"
+    passed silently; "4 plus ordering bugs" still counts ordering bugs."""
+    report = audit(one_bullet(bank, text, RK2, entry_id=RK2.rsplit(".", 1)[0]), bank)
+    assert report.passed, report.violations
+    assert [w for w in report.warnings if "可能被读成" in w] == [
+        w for w in report.warnings if f"「{warned}」可能被读成" in w
+    ]
+    assert any(f"「{warned}」可能被读成" in w for w in report.warnings), report.warnings
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Scaled the ledger write path to 18,000 TPS plus.",
+        "Scaled the ledger write path to 18,000 TPS plus",
+        "Scaled the ledger write path to 18,000 TPS plus with Kafka consumers.",
+    ],
+)
+def test_plus_after_the_unit_warns(plussed: FactBank, text: str) -> None:
+    report = audit(one_bullet(plussed, text, f"{FAB}.1", entry_id=FAB), plussed)
+    assert report.passed, report.violations
+    assert any("「18,000 TPS plus」可能被读成" in w for w in report.warnings), report.warnings
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        (
+            "Scaled the ledger write path to 18,000 - plus TPS with Kafka consumers.",
+            "18,000 - plus",
+        ),
+        ("Scaled the ledger write path to 18,000- plus TPS with Kafka consumers.", "18,000- plus"),
+        ("Scaled the ledger write path to 18,000 -plus TPS with Kafka consumers.", "18,000 -plus"),
+        ("Scaled the ledger write path to 18,000+TPS with Kafka consumers.", "18,000+"),
+        ("Scaled the ledger write path to 18,000\uff0bTPS with Kafka consumers.", "18,000+"),
+    ],
+)
+def test_a_dash_plus_with_spaces_or_a_plus_before_a_word_fails(
+    plussed: FactBank, text: str, shown: str
+) -> None:
+    """A dash on "plus" (spaces or not) and "+" right after the number are ">" and strict. The
+    bullet text is NFKC, so the full-width "＋" shows as "+"."""
+    v = only(audit(one_bullet(plussed, text, f"{FAB}.1", entry_id=FAB), plussed), NUM)
+    assert f"「{shown}」" in v.detail
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Scaled the ingest path to 18,000+TPS with Kafka consumers.",
+        "Scaled the ingest path to 18,000 - plus TPS with Kafka consumers.",
+        "Scaled the ingest path to 18,000 TPS plus.",
+    ],
+)
+def test_every_plus_form_passes_against_a_plus_fact(plussed: FactBank, text: str) -> None:
+    report = audit(one_bullet(plussed, text, f"{FAB}.2", entry_id=FAB), plussed)
+    assert report.passed, report.violations
+    assert not report.warnings
