@@ -79,12 +79,17 @@ jobs:
         shell: bash
         run: |
           [ -f pytest-output.txt ] || exit 0
-          summary=$(grep -E '^(FAILED|ERROR) |^=+ .*(failed|error)' pytest-output.txt | head -60 \
-            | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-          echo "::error title=pytest failures::${summary}"
-          details=$(grep -E '^E  |^tests/[^ ]*:[0-9]+: |^(ERROR|FAILED) at ' pytest-output.txt \
-            | head -150 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-          echo "::error title=pytest details::${details}"
+          encode() { sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}'; }
+          # 1. the totals line, then failures grouped by file and reason (count first)
+          totals=$(grep -E '^=+ .*(passed|failed|error)' pytest-output.txt | tail -1 | encode)
+          grouped=$(grep -E '^(FAILED|ERROR) ' pytest-output.txt \
+            | sed -E 's/^(FAILED|ERROR) ([^:]+)::[^ ]+( - )?/\1 \2: /' | cut -c1-240 \
+            | sort | uniq -c | sort -rn | head -40 | encode)
+          echo "::error title=pytest failures by reason::${totals}${grouped}"
+          # 2. the assertion / error lines, de-duplicated
+          details=$(grep -E '^E  ' pytest-output.txt | cut -c1-300 | sort | uniq -c \
+            | sort -rn | head -60 | encode)
+          echo "::error title=pytest error lines::${details}"
 
   secrets:
     name: secrets
