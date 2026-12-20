@@ -1000,6 +1000,12 @@ still work) and behaviour choices the contract left open:
   `scout.ingest_command(packet)` builds it). Adds `raw_path` (absolute) and `input_digest`
   (sha256 of the sorted keys, 16 hex); `scores_path` is absolute. JDs are cut at 6,000 characters
   (`…（截断）`); ingest restores the full JD from `raw_path` (warning when it is gone).
+- **Dry-run list** (human output): the first 10 `candidates` (`cli_scout._CANDIDATES_SHOWN`); when
+  there are more, 「还有 N 个没列出；看完整列表运行 `landed --json scout run --dry-run <options>`（仍是
+  试运行：不写笔记、不标记已处理）」 with the run's own `--fixture` / `--backend` / `--limit`
+  (`cli_scout._list_command`, s10). `--json` is a `landed` option: after the subcommand it is a usage
+  error (exit 2). A dry run stores no list, so the full one is that dry run again (it scrapes again
+  unless `--fixture`; it writes and marks nothing).
 - **`scout score --out`**: must end in `.json`; inside the vault only under `.landed/`; created
   exclusively (an existing file is refused unless it is this tool's packet with the same
   `input_digest`), the sibling `<stem>_scores.json` (`x_packet.json` → `x_scores.json`) under the
@@ -1203,14 +1209,23 @@ As built (review round s9):
   for (taking the time to)", not in a sentence about "future roles / opportunities / openings /
   positions", and `schedule` not in a sentence with "feedback". A mention of an earlier round
   ("after your final round / onsite / phone screen", "the online assessment you completed") never
-  blocks a rejection or offer. `invite` / `invitation` also read a (phone) screen or screening and,
-  after an article, a call (s10: "invite you to a phone screen / phone interview / 30-minute
-  screening call", "invite you for a quick phone call", "an invitation to a phone screen"; never "we
-  invite you to call us"), so "We'd like to invite you to a phone screen … Unfortunately, … your
-  other application" is a rejection / interview conflict, while "Thank you for taking the time for
-  the phone screen … unfortunately we will not move forward" stays a plain rejection.
-  `interview_invite.phone` (a mention, never forward-looking) and `phone_screen` also read "phone
-  screening" and "screening call". A
+  blocks a rejection or offer. **An explicit phone-screen invitation** (s10,
+  `email_classifier._PHONE_INVITE`): "invite you to / for" or "an invitation to", an optional article
+  and length ("a 30-minute", "a short"), then "phone screen", "phone screening", "phone interview" or
+  "screening call". It scores nothing and is only looked for next to a strong rejection / offer
+  (no OA / interview forward rule, no offer / rejection clash): then the mail is a conflict, the
+  rejection / offer first at ≤ 0.5, reason `interview_invite.phone_invite` (+ `rule_conflict`). So
+  "We'd like to invite you to a phone screen … Unfortunately, … your other application" is a
+  rejection / interview conflict, and every mail without a rejection / offer is classified exactly as
+  before (the rules, `interview_invite.phone` and `phone_screen` are unchanged: "the first step is a
+  20-minute screening call" in a confirmation, "invite you for a quick call", "a live community
+  call", "a background screening" score nothing new). Not counted: negated ("we will not invite you
+  to a phone screen"), after "thank you for" / "accepted our" ("Thank you for accepting our
+  invitation to the phone screen"), after a condition in its sentence ("Should another role open up,
+  we'd be glad to invite you to …") or "if / once / when … role / position / opening" after it, in a
+  sentence about future roles, or with "feedback" / "offer" later in its sentence ("… a short phone
+  screen to share feedback", "… to walk through the offer details"). "Phone call" is no phone screen
+  here. A
   rejection phrase inside a real condition (`if`, `unless`, `should you`, "who / that do not | fail
   to complete | submit | finish | respond") is not counted (reason `conditional:<rule>`); "the many
   candidates who applied … other candidates" is a plain rejection. When a strong rejection / offer
@@ -1282,20 +1297,29 @@ As built (review round s9):
   the shortest legal way (`email_sync._route`, never through Rejected / Ghosted): each status to
   record first, dated by a placeholder as its last word (`<定制简历那天>` Tailored, `<投递那天>`
   Applied, `<面试那天>` Onsite: the real day is not in the mail), then the usual command:
-  「岗位现在是「Screen」，不能直接改成 Offer（Offer 只能接在 Onsite 之后）：确认后先运行
+  「岗位现在是「Screen」，不能直接改成 Offer（Offer 只能从 Onsite 或 Ghosted 改过来）：确认后先运行
   `landed vault set-status <id> Onsite --date <面试那天>` 补记 Onsite，再运行
   `landed vault set-status --date <day> <id> Offer`」 (several steps: 「确认后先依次运行 `…`、`…` 补记
-  Tailored、Applied，再运行 `…`」; the parenthesis only when that status is the one way in). No legal
-  way: no command — 「岗位现在是「Onsite」，已经过了 OA 这一步，状态不用改」 for a status the job is
-  already past, else 「岗位现在是「Rejected」，不能再改成 Screen（状态检查不允许）」. Several
-  candidates: 「确认是哪个岗位后运行 `landed vault set-status --date <day> '<job_id>' Offer`；如果是
-  `<id>`（现在是「Screen」），要先运行 `…` 补记 Onsite」 for each candidate that needs steps,
-  「`<id>`（现在是「Rejected」）不能再改成 Offer（状态检查不允许）」 for one that cannot get there,
-  and 「候选岗位都不能改成 Offer：…」 (no command) when none can; the bare command when all can.
-  **A confident match is that job** (s10): when `match.job_id` is set (company + role, the
-  company's only job, or its only live application), the item's `candidates`, `candidate_notes`
-  (briefing links) and command name that job only; the company's other jobs and `'<job_id>'` only
-  when no single job matched. A rule conflict or a suspicious e-mail has no `action`. The rules
+  Tailored、Applied，再运行 `…`」). The parenthesis lists every status the target may follow, from
+  `ALLOWED_TRANSITIONS` (`email_sync._only_from`): 「（Applied 只能从 Tailored 改过来）」, 「（OA 只能从
+  Applied、Screen 或 Ghosted 改过来）」. Nothing to change: no command — 「岗位已经是「Applied」，状态
+  不用改」 when the job is at that status already (a confirmation for an Applied job), 「岗位现在是
+  「Onsite」，已经过了 OA 这一步，状态不用改」 for a status the job is already past, else 「岗位现在是
+  「Rejected」，不能再改成 Screen（状态检查不允许）」. Several candidates: 「确认是哪个岗位后运行
+  `landed vault set-status --date <day> '<job_id>' Offer`；如果是 `<id>`（现在是「Screen」），要先运行
+  `…` 补记 Onsite」 for each candidate that needs steps, 「`<id>`（现在是「Rejected」）不能再改成 Offer
+  （状态检查不允许）」 for one that cannot get there, 「`<id>` 已经是「Applied」，状态不用改」 for one
+  there already; 「候选岗位都已经是「Applied」，状态不用改」 when all are, 「候选岗位都不能改成 Offer：…」
+  (no command) when none can get there otherwise; the bare command when all can.
+  **A job identified by strong evidence is that job** (s10, `email_sync._identified`): the Gmail
+  thread, or the role named in a mail from the company's domain or from a recruiting system that
+  names the company (`evidence` `thread`, or `role_match` with `domain` / `ats`) — then the item's
+  `candidates`, `candidate_notes` (briefing links) and command name that job only (an offer from
+  the company's domain naming the role, two jobs at that company). A guess never narrows: the
+  only live application (0.8), a company name alone (0.6, a lookalike domain, a forwarded HackerRank
+  OA from a personal address), a recruiting system naming no role (the item
+  「改为 Rejected 需要原邮件线程、公司域名或岗位名称佐证」) keep every job of the company, every link
+  and `'<job_id>'`. A rule conflict or a suspicious e-mail has no `action`. The rules
   cannot tell whose offer it is ("the formal offer went to a teammate; we'll keep you in mind",
   "we decided to extend the offer to Morgan instead: you were a very close second"). The offer
   signal still feeds the conflict rule, so an offer signal or "Congratulations" / 恭喜 next to a
