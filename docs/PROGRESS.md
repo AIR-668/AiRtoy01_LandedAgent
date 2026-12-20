@@ -7,9 +7,9 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 10（使用说明 + 发布 v1.0.0）；Stage 0–9 已合入 develop |
-| 当前分支 | `develop`；发布线 `version/v1`（Stage 10 创建） |
-| 最新 tag | `v1.0.0-beta.2`（Stage 7；Stage 8、9 按 ROADMAP 不打 tag） |
+| 当前 Stage | Stage 10：`v1.0.0-rc.1` 已在 `version/v1` 上，等你测试；说 OK 之后才合入 `main` 并打 `v1.0.0` |
+| 当前分支 | `develop`；发布线 `version/v1`（2026-12-20 从 develop 切出） |
+| 最新 tag | `v1.0.0-rc.1`（`version/v1`）；之前 `v1.0.0-beta.2`（Stage 7；Stage 8、9 按 ROADMAP 不打 tag） |
 | 远程同步 | GitHub `AIR-668/AiRtoy01_LandedAgent`：推送权限已恢复，首次推送见「关键决策」2026-12-20；`main` 等你测试 `version/v1` 后再合并 |
 
 ## Stage 简报
@@ -26,6 +26,7 @@
 | 7 | ✅ 完成 | 2026-12-19 | 半自动投递（默认 assist 模式；auto 只能在你自己的 `.env` 里打开，仍会对验证码、登录和开放题暂停）：专用 Chrome 只监听 127.0.0.1、拒绝日常浏览器配置；投递前检查（简历已过审计、个人资料、Chrome、是否投过）；Playwright 确定性填表，个人或含糊的问题一律留给你；完整核对清单和截图路径；最终提交要你在对话里说「提交」并在权限弹窗里批准，口令一次性、30 分钟过期；提交被打断或没确认时保持「提交未确认」，直到你用 `apply resolve` 说明结果，状态文件损坏也按这个处理；browser-use 在 v1.0 关闭（它会在你电脑上执行 AI 生成的代码）；代码 / 安全 / UI 审查 4 轮全部修复；本地假表单用无头 Chromium 端到端通过。真实网站待你亲自体验 |
 | 8 | ✅ 完成 | 2026-12-19 | 体验层：总控台（KPI、今日待办、7 天内截止与面试倒计时、按级别分组的岗位表，窄屏不溢出）、自动生成的投递进度看板（手动加的内容刷新前先备份）、每日晨报（结论标题 + 3–5 条要点、待人工确认、运行记录，保留你的勾选和笔记）、`landed brief run`；通知（macOS、Slack、飞书、Discord、Telegram，纯文本、防 @ 注入、不显示路径）、`landed doctor` 自检、`landed schedule` 管理每天 08:00 的只读定时任务；离线晨报在临时 vault 上通过。真实 Obsidian 截图、试跑定时任务和通知渠道待你确认 |
 | 9 | ✅ 完成 | 2026-12-20 | 全仓加固：安全审计（gitleaks 全历史无泄露、pip-audit 无已知漏洞、权限收紧建议见「需要我手动做」）、代码审查、UI/UX 走查后拆成 3 个修复分支（vault/apply 5 轮、体验一致性 6 轮、简历/Gmail 12 轮，每轮由独立复核员对抗性实测）+ 清理分支；关键改动：`/sync-gmail` 永不自动设 Offer、事实审计的上下限规则、简历输出只写 vault、`--jd-file` 只读 `vault/.landed/jd/`、时区默认跟随系统、auto 投递只认源码目录自己的 `.env`；端到端演练测试；README / COMMANDS / TROUBLESHOOTING / CLAUDE.md 定稿；版本分支 `version/vN` 模型 |
+| 10 | 🟡 待你测试 | 2026-12-20 | 使用说明 `USER_GUIDE.md`（中文，按真实操作顺序）、`FEEDBACK.md`、`ROADMAP_v1.1.0.md` 草稿；文档终审发现并修好 7 处命令行行为（Offer 建议不再给被状态机拒绝的命令、证据不足时不只点名一个岗位、电话面试邀请 + 拒信改为规则冲突等，代码复核 3 轮、安全复核 2 轮）和只装部分可选组件时启动就崩的问题；测试浏览器不再残留；端到端演练不再依赖日期；`version/v1` 上打 `v1.0.0-rc.1`，`main` 等你说 OK |
 
 ## 关键决策
 
@@ -323,7 +324,7 @@
 ### Stage 10：详细使用说明 + 正式发布 v1.0.0 + 交付报告
 
 **分支**：`feature/user-guide` → `release/v1.0.0` → `main`
-- [ ] `docs/USER_GUIDE.md`（**中文**，面向第一次使用的我，按真实操作顺序编排，每步有命令、预期结果、截图、常见错误）：
+- [x] `docs/USER_GUIDE.md`（**中文**，面向第一次使用的我，按真实操作顺序编排，每步有命令、预期结果、截图、常见错误）：（2026-12-20 完成：2072 行，样例都来自离线临时 vault 的真实运行；独立复核员重跑 45+ 条命令后修正）
   1. 这个工具能帮你做什么（5 大工作流一图看懂）
   2. 一次性准备：安装依赖（`scripts/setup.sh`）、Homebrew 依赖、`landed doctor` 自检
   3. 打开 Obsidian Vault、安装并启用 Dataview / Kanban / Tasks、启用 CSS snippet
@@ -336,9 +337,9 @@
   10. 成本控制：Claude 订阅额度与 OpenAI 额度各花在哪里、怎么看 `llm_usage` 花费、省额度技巧
   11. 常见问题与排错（链接 TROUBLESHOOTING.md）
   12. 如何给我（开发者）反馈：用 `ux-feedback` Issue 模板，或在 `docs/FEEDBACK.md` 按「场景 / 期望 / 实际 / 截图」记录
-- [ ] `docs/FEEDBACK.md` 模板 + `docs/ROADMAP_v1.1.0.md` 草稿（列出 v1.0.0 已知限制、「待凭证验证」未完成项、候选改进）
-- [ ] 把 `feature/user-guide` 合入 develop，然后 `git switch -c release/v1.0.0 develop`；只修 bug；版本改 `1.0.0`；`CHANGELOG.md` 写 `[1.0.0]`；tag `v1.0.0-rc.1`；在 rc 上再跑一遍全量测试与 e2e
-- [ ] 全部通过后：`release/v1.0.0` → `main`（`--no-ff`）→ tag **`v1.0.0`** → 回合并 `develop` → push 分支与 tag → 用 `gh api` 创建 GitHub Release（正文为 CHANGELOG `[1.0.0]`）
+- [x] `docs/FEEDBACK.md` 模板 + `docs/ROADMAP_v1.1.0.md` 草稿（列出 v1.0.0 已知限制、「待凭证验证」未完成项、候选改进）（2026-12-20 完成；`ROADMAP_v1.1.0.md` 列出已知问题 #1–#25 中仍未关闭的项）
+- [x] 把 `feature/user-guide` 合入 develop，然后 `git switch -c release/v1.0.0 develop`；只修 bug；版本改 `1.0.0`；`CHANGELOG.md` 写 `[1.0.0]`；tag `v1.0.0-rc.1`；在 rc 上再跑一遍全量测试与 e2e（**偏离**：按你的版本分支要求，发布线是长期的 `version/v1`，不建 `release/v1.0.0`；版本先改 `1.0.0rc1`，CHANGELOG 写 `[1.0.0-rc.1]`，正式的 `1.0.0` 在你测试通过、合入 main 之前再改）
+- [ ] 全部通过后：`release/v1.0.0` → `main`（`--no-ff`）→ tag **`v1.0.0`** → 回合并 `develop` → push 分支与 tag → 用 `gh api` 创建 GitHub Release（正文为 CHANGELOG `[1.0.0]`）（**等你测试 `v1.0.0-rc.1` 并说 OK**：之后改版本为 `1.0.0` → `version/v1` 合入 `main` → 在合并提交上打 `v1.0.0` → 回合并 `develop` → 推送 → 创建 Release）
 - [ ] 在对话中给我**最终交付报告**：
   - 版本与 Release 链接、各 Stage 完成情况
   - 「需要我手动做」清单（按顺序）

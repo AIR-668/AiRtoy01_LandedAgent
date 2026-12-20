@@ -16,7 +16,7 @@
 
 ### 1.1 来自 PROGRESS「已知问题」（仍未关闭的）
 
-- [ ] **#1 无法推送到 GitHub（403）**：没有 PR、远程 CI、分支保护和 Release，合并门禁只能靠本地 `scripts/ci_local.sh`。
+- [ ] **#1 GitHub 上的门禁**：推送已恢复（2026-12-20）；分支保护规则和 GitHub Release 要你在 GitHub 上设置，合并门禁仍是本地 `scripts/ci_worktree.sh`。
 - [ ] **#2 事实审计的边界**：母版里没有的小写普通词、和日常词同形的品牌名只给 warning；「计数名词」按词重叠判断；
   派生比例（4200 → 18000 写成「4×」）会被接受。这些目前全靠 `resume-auditor` 复审兜底。
 - [ ] **#3 Guard hook 防母版被改只是「绊线」**：Bash 里用 glob、编码过的路径可以绕过；真正的防线是文件工具禁写和 CLI 拒写。
@@ -30,6 +30,13 @@
 - [ ] **#16（已接受）`APPLY_MODE=auto` 可以不经逐次确认提交**：设计如此，但需要持续确认边界。v1.0 只认源码文件夹里你自己的普通 `.env`
   （命令前的环境变量、指向别处的 `LANDED_ENV_FILE` / `LANDED_HOME`、符号链接或硬链接的 `.env`、`uv tool install` 安装都按 assist 处理）。
 - [ ] **#17（已接受）权限弹窗的保护作用依赖你认真看**：习惯性点「允许」会让最终确认失去意义。
+- [ ] **#19 邮件分类：「Offer 给了别人」**：有些拒信也显示「看起来和 Offer 有关」并附带 Offer 命令；少数拒信没有命中规则，进「其他」。不会改错状态，只是确认时要看一眼邮件。
+- [ ] **#20 事实审计的剩余上下限**：数字后 4 个词以上的「plus」不提示；「north of」「in excess of」「upwards of」「beyond」只给生词警告。
+- [ ] **#21 网页自身的后续重定向不经过 Playwright route**（见 #14）。
+- [ ] **#22 电话面试邀请 + 拒信 / Offer 的识别边界**：「When / Once … we'll invite you to a phone screen」「…if the role interests you」、同一句里前面有否定，仍按纯拒信处理；非英文引用头不会被截掉；Offer 里顺带邀请和福利团队通电话会变成规则冲突。
+- [ ] **#23 `blocked` 里的 `--force` 建议**：证据充分但状态机不允许的变化给的是 `landed vault set-status --force <id> <状态>`，与待人工确认项的补记步骤不一致。
+- [ ] **#24 `gmail sync` 的两处措辞**：试运行时「! 0 封邮件待你确认」；写入待确认项后总有一条通用的 `set-status <job_id> <状态>` 下一步。
+- [ ] **#25 回复标题的处理不一致**：「Re: Invitation to a phone interview」配拒信是规则冲突，「Re: … phone screen」配拒信按拒信处理（都不会改错状态）。
 
 ### 1.2 Guard hook 的已知边界（INTERFACES「Guard hook limits (v1.0)」）
 

@@ -21,8 +21,10 @@ This file is the binding engineering contract for humans **and** Claude Code ses
 1. A major version starts by cutting `version/vN` from `develop` and tagging the first release
    candidate on it (`v1.0.0-rc.1`). It is pushed so the maintainer can test it.
 2. **`main` is not touched until the maintainer has tested the candidate and said OK.** Then
-   `git switch main && git merge --no-ff version/v1`, tag `v1.0.0` on that merge commit, push
-   both, then merge `version/v1` back into `develop` so fixes made during testing are not lost.
+   set the final `version` (`1.0.0`) on a `chore/release-1.0.0` branch cut from `version/v1` and
+   merge it back with `--no-ff`, `git switch main && git merge --no-ff version/v1`, tag `v1.0.0`
+   on that merge commit, push both, then merge `version/v1` back into `develop` so fixes made
+   during testing are not lost.
 3. Smaller versions of the same line (`v1.0.1`, `v1.1.0`) are made on `version/v1`: cut
    `fix/<issue>` or `feature/<name>` from it, merge back with `--no-ff`, and tag a candidate on
    `version/v1` (`v1.0.1-rc.1`). After the maintainer tests it and says OK, merge `version/v1`
@@ -82,7 +84,8 @@ Refs: #12
 
 - Target: `v1.0.0`. Pre-releases: `v1.0.0-alpha.N` / `v1.0.0-beta.N` on `develop`, `v1.0.0-rc.N` on `version/v1`, then `v1.0.0` on `main` once the maintainer has tested the candidate.
 - After 1.0: feedback-driven features → `v1.1.0`; bug fixes → `v1.0.1` (both made on `version/v1`, candidates tagged there, final tags on `main`); breaking changes → `v2.0.0` (a new `version/v2` from `develop`).
-- `pyproject.toml` `version` matches the tag (PEP 440 form, e.g. `1.0.0a1` for `v1.0.0-alpha.1`).
+- `pyproject.toml` `version` matches the tag (PEP 440 form, e.g. `1.0.0a1` for `v1.0.0-alpha.1`,
+  `1.0.0rc1` for `v1.0.0-rc.1`); the alpha and beta tags of v1.0.0 were made at `1.0.0a0`.
 - `CHANGELOG.md` follows *Keep a Changelog*; update `[Unreleased]` at the end of every stage.
 - Annotated tags only: `git tag -a v1.0.0-alpha.1 -m "Milestone 1: tailor + excel export"`.
 
