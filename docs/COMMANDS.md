@@ -223,8 +223,8 @@ uv run landed --json vault list
 2. Claude 写草稿 `vault/.landed/tailored/<job_id>.json`：每一行引用 1–3 个同一段经历的事实 ID。
 3. `resume audit` 做确定性审计，只读的 `resume-auditor` 复审，最多 3 轮。审计不通过就不生成 PDF：
    母版简历里没有的数字、日期、名称和工具都会被拦下。
-4. `resume build --job <job_id>` 生成 1 页 PDF，存到 `99_Attachments/Resumes/`，状态 Discovered → Tailored，
-   ATS 覆盖率写进「匹配度诊断」，并重新导出 Excel。
+4. `resume build --job <job_id>` 生成 1 页 PDF，存到 `99_Attachments/Resumes/`（文件名和岗位笔记相同），
+   状态 Discovered → Tailored，ATS 覆盖率写进「匹配度诊断」，并重新导出 Excel。
 5. 回复 PDF 路径、页数、ATS 覆盖率前后对比、真实存在的缺口（不会写进简历），下一步 `/apply <job_id>`。
 
 - 不联网，不修改 `Master_Resume.md`。
@@ -279,7 +279,7 @@ uv run landed --json vault list
 2. `gmail sync`：本机规则先分类；只有规则拿不准的邮件把主题和摘要发给 OpenAI（设置了 Key 时）。
    看不准的邮件不会自动改状态，会列在今日晨报「待人工确认」一节的「邮件待确认」里，由你决定。
    拒信、OA 和面试邀请在规则明确时会自动更新状态；Offer 从不自动更新：像 Offer 的邮件一律进「邮件待确认」，
-   你确认后运行 `uv run landed vault set-status <job_id> Offer`。
+   这一项写着「确认后」要运行的 `vault set-status … Offer` 命令；你看过邮件后才运行（见 [`gmail sync`](#landed-gmail-sync)）。
 3. `export excel`。
 4. 对新的 OA / 面试邀请，按日期最近的顺序最多运行 3 次 `/prep`，其余列为下一步。
 
@@ -635,7 +635,11 @@ uv run landed export excel
 - `--out` 的扩展名要和命令一致（`.json` / `.pdf` / `.png`），否则 `invalid_output_path`（1）。
 - `resume build` 和 `resume preview` 的 `--out` 只能在 `vault/99_Attachments/Resumes/` 或 `vault/.landed/` 里，
   否则 `path_not_allowed`（2）。默认位置在输入文件旁边：输入文件在 vault 外时（例如 `~/Downloads/x.pdf`），要用 `--out` 指定。
+- `resume facts` 的 `--out` 只能在 `vault/.landed/resume/` 里，或是 `vault/.landed/` 下以 `facts` 开头的 `.json`
+  （例如 `vault/.landed/facts.json`），否则 `path_not_allowed`（2）：不会覆盖 `.landed/` 里的其他工作流文件。
 - 永远不写 `01_Profile_Base/`（`vault_error`），也不写 `vault/.landed/apply/`、`vault/.landed/intel/`、`99_Attachments/Receipts/`（`path_not_allowed`，2）。
+- 被拒绝时，`fix` 列出允许的文件夹并给一个例子，例如「换成 vault/99_Attachments/Resumes/ 或 vault/.landed/，例如
+  `--out vault/.landed/x.pdf`；或去掉 --out 用默认位置。」
 
 ### `landed resume facts`
 
@@ -645,7 +649,7 @@ uv run landed export excel
 
 | 选项 | 说明 |
 | :--- | :--- |
-| `--out` | 把事实库写成 JSON，例如 `vault/.landed/facts.json` |
+| `--out` | 把事实库写成 JSON：`vault/.landed/facts.json`（`vault/.landed/facts*.json`）或 `vault/.landed/resume/` 里的文件。不写时只在终端列出 |
 
 ```bash
 uv run landed resume facts --out vault/.landed/facts.json
@@ -655,7 +659,8 @@ uv run landed resume facts --out vault/.landed/facts.json
 ✓ 母版简历解析完成：6 段经历，25 条事实
 ```
 
-- 常见错误：`vault_error`（没有 `Master_Resume.md`）、`schema_invalid`（格式不对，退出码 4）、`path_not_allowed`（`--out` 指向 `vault/.landed/apply/` 等受保护的目录，退出码 2）。
+- 常见错误：`vault_error`（没有 `Master_Resume.md`，或 `--out` 在 `01_Profile_Base/` 里）、`schema_invalid`（格式不对，退出码 4）、
+  `path_not_allowed`（`--out` 不在上面两个位置，或在 `vault/.landed/apply/` 等受保护的目录，退出码 2）。
 
 ### `landed resume audit`
 
@@ -672,11 +677,18 @@ uv run landed resume audit vault/.landed/tailored/litware-cloud-software-enginee
 ```
 
 ```text
-✓ 事实审计通过：15 条内容都能追溯到母版简历
+✓ 事实审计通过：16 条内容都能追溯到母版简历
+! Projects › proj.retrykit.2024 #2：「over 50,000」可能被读成「超过 / 最多 50,000」；事实写的是「50,000」，如果不是这个
+  意思就按事实原样写。
 ```
 
-- 不通过：退出码 `4`，错误码 `fact_audit_failed`。母版简历里没有的数字、日期、名称和工具都会被拦下，每一条都列出来。
-- `warnings`：确定性审计拿不准的地方。它们不挡 PDF，`/tailor` 会交给只读的 `resume-auditor` 复审。
+- 不通过：退出码 `4`，错误码 `fact_audit_failed`。母版简历里没有的数字、日期、名称和工具都会被拦下，每一处都编号列出
+  （问题、位置、说明、引用的事实）。
+- 点名某家公司、项目或学校的 Summary 句子只能用这个条目自己的事实（`cross_entry_source`）；「a decade」「half」也算数字。
+- 数字前的限定词：事实是不带限定词的数字时，`under` / `less than` / `<` 和 `more than` / `at least` / `>` / `18,000+` /
+  `18,000-plus` 会被拦下；`over`、`up to`、`18,000 plus`、`~`、`nearly`、`about` 只是提示。完整的表见
+  [USER_GUIDE §6.3](USER_GUIDE.md#63-挑岗位定制简历tailor-job_id)。
+- `warnings`（上面以 `!` 开头的行）：确定性审计拿不准的地方。它们不挡 PDF，`/tailor` 会交给只读的 `resume-auditor` 复审。
 - 其他错误：`file_not_found`、`schema_invalid`（4）。
 
 ### `landed resume build`
@@ -691,7 +703,7 @@ uv run landed resume audit vault/.landed/tailored/litware-cloud-software-enginee
 | `--template` | 模板名，见 `landed resume templates`。默认用草稿里的 `template`（没写时 `modern_clean`） |
 | `--renderer` | `auto` / `weasyprint` / `chromium`。`auto` 在没有 pango 时改用 Chromium |
 | `--fit` / `--no-fit` | 超出一页时自动收紧版式、删去低优先级要点，默认 `--fit` |
-| `--job` | 岗位 `job_id`：PDF 存进 `99_Attachments/Resumes/`，状态改为 Tailored，ATS 表写进「匹配度诊断」，重新导出 Excel |
+| `--job` | 岗位 `job_id`：PDF 存进 `99_Attachments/Resumes/`，文件名和岗位笔记相同（`<笔记名>.pdf`）；状态改为 Tailored，ATS 表写进「匹配度诊断」，重新导出 Excel |
 | `--out` | PDF 输出路径（见本节开头；带 `--job` 时必须在 `99_Attachments/Resumes/` 里） |
 | `--replace` | 岗位已经投递时也换成新简历；旧 PDF 保留，新文件另存为 `_v2` |
 
@@ -699,8 +711,22 @@ uv run landed resume audit vault/.landed/tailored/litware-cloud-software-enginee
 uv run landed resume build vault/.landed/tailored/litware-cloud-software-engineer-ii-storage-services-20261219.json --job litware-cloud-software-engineer-ii-storage-services-20261219
 ```
 
-- 成功时第一行是「✓ 简历已生成：1 页 · 模板 modern_clean · chromium · 事实审计通过（15 条）」，下面是 PDF 路径。
-  `/tailor` 会把收紧后的草稿另存为 `<job_id>.final.json`。
+```text
+✓ 简历已生成：1 页 · 模板 modern_clean · chromium · 事实审计通过（16 条）
+  vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf
+  调整  版式收紧：标准 → 稍紧
+  ATS 关键词覆盖  45% → 45%
+  …
+  岗位  ✎ Tailored
+  下一步：landed resume preview vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf
+          生成预览图
+```
+
+- PDF 的文件名就是岗位笔记的文件名：`02_Jobs/<笔记名>.md` → `99_Attachments/Resumes/<笔记名>.pdf`。不带 `--job` 时放在草稿旁边。
+- 「调整」行说明为了放进一页做了什么：「版式收紧：标准 → 稍紧」（最多到「最紧凑」），或「省略了 Contoso Cloud 的一条要点
+  （优先级 3，来源 exp.contoso.2020.5）」。先省略优先级 3，再省略 2；优先级 1 永远保留。`--no-fit` 超过一页时第一行是 `!`。
+- 带 `--job` 时，放进 PDF 的那一版草稿另存为 `vault/.landed/tailored/<job_id>.final.json`，原草稿不变。
+- `--replace` 时旧 PDF 保留，新文件名加 `_v2`（`_v3` …）。
 - 常见错误：`fact_audit_failed`（4）、`render_failed`（没有可用的渲染器、模板不存在）、
   `confirmation_required`（5，岗位已经是 Applied 或之后的状态）、`job_mismatch`（JSON 的 `job_id` 和 `--job` 对不上）、
   `path_not_allowed`（2）。
@@ -722,6 +748,8 @@ ATS 关键词覆盖率：母版简历 → 定制简历。
 uv run landed resume ats --job litware-cloud-software-engineer-ii-storage-services-20261219 --keywords "Go,Kubernetes"
 ```
 
+- 关键词和 `resume build` 相同：JD 里识别出的，加上草稿（`<job_id>.final.json`，没有时 `<job_id>.json`）的 `target_keywords`。
+  `vault/.landed/tailored/` 里没有这个岗位的草稿时只用 JD，输出的「关键词来源」一行会注明。
 - 常见错误：`render_failed`（「这个岗位还没有定制简历 PDF」，或笔记里的 `resume_pdf` 指向的文件不存在）、`job_not_found`。
 
 ### `landed resume preview`
@@ -737,9 +765,16 @@ uv run landed resume ats --job litware-cloud-software-engineer-ii-storage-servic
 | `--page` | 页码，从 1 开始，默认 `1` |
 
 ```bash
-uv run landed resume preview vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II.pdf
+uv run landed resume preview vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.pdf
 uv run landed resume preview ~/Downloads/old_resume.pdf --out vault/.landed/old_resume.png
 ```
+
+```text
+✓ 预览图已生成（第 1 / 1 页）
+  vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.png
+```
+
+- 常见错误：`render_failed`（「找不到 PDF」）、`path_not_allowed`（2，PDF 在 vault 外又没有 `--out`，或 `--out` 不在允许的位置）。
 
 ### `landed resume templates`
 
@@ -919,29 +954,45 @@ uv run landed gmail sync --fixture tests/fixtures/gmail/messages.json
 用示例邮件离线预览的输出（节选）：
 
 ```text
-! 试运行：将更新 2 个岗位 · 8 封邮件待你确认（没有写入任何文件）
+! 试运行：将更新 4 个岗位 · 5 封邮件待你确认（没有写入任何文件）
   扫描 13 封 · 预过滤 1 · 已处理过 0 · 查询 2 条 · 回溯 14 天
-  公司             岗位                 状态                截止 / 面试日                     说明
-  ──────────────────────────────────────────────────────────────────────────────────────────────────
-  Woodgrove Bank   Senior Software E…   ✎ Tailored ▸ # OA   OA 截止 2026-12-28（还剩 8 天）   收到 OA 邀请（H…
+  公司               岗位                 状态                   截止 / 面试日                          说明
+  ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Globex Logistics   Backend Engineer,…   → Applied ▸ ◉ Onsite   Onsite 面试 2027-01-06（还剩 17 天）   收到 Onsite 面 …
+  Adatum Health      Senior Backend En…   × Rejected                                                    已记录过，无需 …
+  Woodgrove Bank     Senior Software E…   ✎ Tailored ▸ # OA      OA 截止 2026-12-28（还剩 8 天）        收到 OA 邀请（H…
   …
-! 8 封邮件待你确认（试运行：没有写入晨报）
-  2026-12-15  globex.example        面试邀请：同一家公司有 4 个岗位，无法确定是哪一个
+! Litware Cloud：状态未改（Discovered 不能直接改为 Applied）
+    修复：如果这封邮件确实是最新进展，由你确认后运行
+          `landed vault set-status --force litware-cloud-software-engineer-ii-storage-services-20261219 <状态>`
+! 5 封邮件待你确认（试运行：没有写入晨报）
+  2026-12-17  proseware.example     申请确认：没有找到对应的岗位笔记
   2026-12-18  tailspin.example      疑似提示注入：内容像是写给 AI 的指令，没有交给模型，也没有改动任何岗位
   …
+  2026-12-19  fabrikam-hr.example   Offer：只凭邮件里出现的公司名匹配（发件域名 fabrikam-hr.example
+                                    不是公司或招聘系统的域名），没有改动岗位
   下一步：以上是示例邮件的预览；同步你的 Gmail 请运行 `landed gmail sync --dry-run`
 ```
 
 - 只有证据充分（同一个邮件会话、公司的域名，或招聘系统写明了公司和岗位）才改状态。
   看不准的邮件不会自动改状态，会列在今日晨报的「邮件待确认」里，由你决定。
-- 拒信、OA 和面试邀请在规则明确时会自动更新状态。**Offer 从不自动更新**：像 Offer 的邮件一律进「邮件待确认」，状态不变，
-  你确认后运行 `uv run landed vault set-status <job_id> Offer`。同一封邮件里既有 Offer / 恭喜又有拒绝的，一律不处理。
+- 拒信、OA 和面试邀请在规则明确时会自动更新状态。**Offer 从不自动更新**：看起来和 Offer 有关的邮件一律进「邮件待确认」，
+  状态不变，原因是「看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认」。
+- 晨报里每一项最后的「确认后 `…`」是你看过邮件之后要运行的命令（前面加 `uv run`；JSON 里是 `pending[].action`），例如
+  `landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`。
+  `--date` 是收到邮件的那一天。同一家公司有几个岗位、看不出是哪一个时，命令里是 `'<job_id>'`，换成对的那个；
+  没有对应岗位的邮件给的是 `landed vault new-job --company <公司> --role <岗位>`。还带占位符的命令原样粘贴时什么都不会做
+  （shell 报语法错误，或「找不到这个岗位」）。这条命令照样要过状态机：只有 Onsite（或 Ghosted）能直接改成 Offer
+  （[`vault set-status`](#landed-vault-set-status)）。
+- 「规则冲突」：同一封邮件里既有 Offer 或 Congratulations / 恭喜、又有拒绝，或者既像面试 / OA 邀请、又像拒信或 Offer。
+  这种邮件一律不处理，也不附命令，原因里写着两种读法分别对应的状态（例如「改成 Rejected 或 Offer」）。
 - 状态机不允许的变化（例如 Discovered 直接到 Applied）不会写入，终端给出 `!` 和一条由你决定是否运行的 `--force` 命令。
 - JSON 关键字段：`jobs[]`（`company, role, from_status, to_status, changed, deadline, blocked[], stage, invite_date`）、
   `pending[]`、`new_interviews`、`prep_commands`、`updated_jobs`、`new_pending`、`open_pending`、`briefing_path`、`capped_queries`、`warnings`、`cost_usd`。
 - 已处理的邮件不会重复处理，可以放心重跑。
 - `capped_queries` 大于 0：某条查询达到 200 封上限，更早的邮件没读到；用 `--days` 缩短回溯期。
-- 常见错误：`missing_credential`、`external_service`、`config_error`、`headless_not_allowed`（5，无人值守时用了 `--apply-fixture`）。
+- 常见错误：`missing_credential`、`external_service`、`config_error`、`headless_not_allowed`（5，无人值守时用了 `--apply-fixture`；
+  `fix` 给出在你自己的终端里重跑的同一条命令，例如 `landed gmail sync --fixture tests/fixtures/gmail/messages.json --apply-fixture`）。
 
 ### `landed gmail classify`
 
@@ -959,7 +1010,11 @@ uv run landed gmail classify tests/fixtures/gmail/messages.json
 
 ```text
 ✓ 已分类 13 封邮件（只用本地规则）：12 封通过预过滤
+  日期         发件域名                主题         分类                   置信度   证据 · 岗位
+  ──────────────────────────────────────────────────────────────────────────────────────────────────
+  2026-12-18   hackerrankforwork.com   Woodgrove…   OA 邀请                   97%   ats · woodgrove…
   …
+  下一步：`landed gmail sync --fixture <file>` 预览这些邮件会怎样更新岗位
 ```
 
 ---

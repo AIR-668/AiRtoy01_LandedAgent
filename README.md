@@ -178,7 +178,7 @@ claude
 `/tailor` 会读取岗位 JD 和母版简历的事实库，写出草稿，跑事实审计和只读的 `resume-auditor` 复审，
 再生成 1 页 PDF。完成后：
 
-- PDF 在 `vault/99_Attachments/Resumes/`；
+- PDF 在 `vault/99_Attachments/Resumes/`，文件名和岗位笔记相同；
 - 这个岗位的状态从 Discovered 变成 Tailored，ATS 关键词覆盖率写进岗位笔记的「匹配度诊断」；
 - Excel 报表 `vault/99_Attachments/Exports/tracker.xlsx` 已更新。
 
@@ -217,7 +217,7 @@ claude
 | 自检 | `uv run landed doctor` |
 | 列出岗位 | `uv run landed vault list --status OA --tier A` |
 | 看一个岗位和时间线 | `uv run landed vault show <job_id>` |
-| 手动加一个岗位（JD 先放进 `vault/.landed/jd/`） | `uv run landed vault new-job --company "…" --role "…" --jd-file vault/.landed/jd/<文件>` |
+| 手动加一个岗位（JD 先放进 `vault/.landed/jd/`） | `uv run landed vault new-job --company "Contoso Robotics" --role "Backend Engineer" --jd-file vault/.landed/jd/contoso-backend.md` |
 | 手动改状态 | `uv run landed vault set-status <job_id> Onsite --note "约在 12-30"` |
 | 重新生成看板 | `uv run landed vault board` |
 | 导出 Excel | `uv run landed export excel` |
@@ -252,7 +252,8 @@ claude
   加 `--no-llm` 就完全不发。
 - 看不准的邮件不会自动改状态，会列在今日晨报的「邮件待确认」里，由你决定。
 - 拒信、OA 和面试邀请在规则明确时会自动更新状态。Offer 从不自动更新：像 Offer 的邮件一律留在「邮件待确认」里，
-  你确认后自己运行 `uv run landed vault set-status <job_id> Offer`。
+  你看过邮件后，运行这一项「确认后」给出的 `vault set-status … Offer` 命令（前面加 `uv run`）。
+  同一封邮件里既有 Offer / 恭喜又有拒绝的，一律不处理。
 
 **辅助投递（assist 模式）**
 
@@ -543,7 +544,7 @@ Then type these in Claude Code, one after the other:
 `/tailor` reads the job description and the fact bank of the master résumé, writes a draft, runs the
 fact audit and the read-only `resume-auditor` review, and builds a one-page PDF. Afterwards:
 
-- the PDF is in `vault/99_Attachments/Resumes/`;
+- the PDF is in `vault/99_Attachments/Resumes/`, with the same file name as the job note;
 - the job moved from Discovered to Tailored, and the ATS keyword coverage is in the note's
   「匹配度诊断」 section;
 - the Excel tracker `vault/99_Attachments/Exports/tracker.xlsx` is updated.
@@ -585,7 +586,7 @@ sub-command for JSON output)
 | Self-check | `uv run landed doctor` |
 | List jobs | `uv run landed vault list --status OA --tier A` |
 | One job and its timeline | `uv run landed vault show <job_id>` |
-| Add a job by hand (put the JD in `vault/.landed/jd/` first) | `uv run landed vault new-job --company "…" --role "…" --jd-file vault/.landed/jd/<file>` |
+| Add a job by hand (put the JD in `vault/.landed/jd/` first) | `uv run landed vault new-job --company "Contoso Robotics" --role "Backend Engineer" --jd-file vault/.landed/jd/contoso-backend.md` |
 | Change a status by hand | `uv run landed vault set-status <job_id> Onsite --note "Scheduled for 12-30"` |
 | Regenerate the board | `uv run landed vault board` |
 | Export Excel | `uv run landed export excel` |
@@ -625,8 +626,9 @@ the safe choice.
 - E-mails Landed is unsure about never change a status; they are listed under 「邮件待确认」
   (e-mails to confirm) in today's briefing, for you to decide.
 - Rejections, OA and interview invites update the status automatically when the rules are clear. An
-  offer never does: offer-like e-mails always wait in 「邮件待确认」, and you confirm with
-  `uv run landed vault set-status <job_id> Offer`.
+  offer never does: offer-like e-mails always wait in 「邮件待确认」. Once you have read the e-mail, run
+  the `vault set-status … Offer` command given after 「确认后」 in that item (with `uv run` in front).
+  An e-mail that mixes an offer or "Congratulations" with a rejection is never applied.
 
 **Assisted applications (assist mode)**
 

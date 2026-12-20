@@ -225,7 +225,7 @@ uv run landed vault list --help
 **处理**：用命令改状态，看板会自动刷新：
 
 ```bash
-uv run landed vault set-status <job_id> <状态> --note "…"
+uv run landed vault set-status <job_id> <状态>
 ```
 
 想手动刷新看板：`uv run landed vault board`。
@@ -258,18 +258,27 @@ uv run landed vault board
 
 **原因**：草稿里有母版简历里没有的内容，例如数字、日期、公司、职位或工具。审计会拦下这些内容，这时不会生成 PDF。
 
-**处理**：`/tailor` 会自己按表格逐条改写或删除，最多 3 轮。手动处理时：
+**处理**：`/tailor` 会自己按列出的每一处改写或删除，最多 3 轮。手动处理时：
 
 ```bash
 uv run landed resume audit vault/.landed/tailored/<job_id>.json
 ```
 
-按列出的每一条，从引用的事实改写，或者删掉这一行。如果缺的是你**真实做过**的事，先把它写进
+按列出的每一处（编号、问题、位置、说明、引用的事实），从引用的事实改写，或者删掉这一行。容易漏看的几种：
+
+- 点名某家公司、项目或学校的 Summary 句子，只能用这个条目自己的事实（「跨条目引用」）。两家公司的成绩要分开写，或者不点名。
+- 「a decade」「half」也是数字，要和事实一致。
+- 事实里是不带限定词的数字时，`under` / `less than` / `more than` / `at least` / `18,000+` / `18,000-plus` 会被拦下；
+  `over`、`up to`、`~`、`nearly` 只是 `!` 提示，不挡 PDF。完整的表见 [USER_GUIDE §6.3](USER_GUIDE.md#63-挑岗位定制简历tailor-job_id)。
+
+如果缺的是你**真实做过**的事，先把它写进
 `vault/01_Profile_Base/Master_Resume.md`（只有你能改这个文件，Agent 不能），再重跑 `/tailor`。
 
 ### PDF 超过一页
 
-**原因**：内容太多。`resume build` 默认 `--fit`：先收紧间距，再依次删掉优先级 3、2 的要点；仍然放不下时会提示溢出。
+**原因**：内容太多。`resume build` 默认 `--fit`：先收紧版式，再依次省略优先级 3、2 的要点（优先级 1 永远保留），
+每一步都在「调整」行里写明，例如「版式收紧：标准 → 稍紧」「省略了 Contoso Cloud 的一条要点（优先级 3，来源 exp.contoso.2020.5）」。
+仍然放不下时，第一行是「! 简历已生成，但超过一页」，下面给出修复方法。
 
 **处理**：让 `/tailor` 缩短最长的几条要点后重新生成，或者换信息密度更高的模板：
 
@@ -315,7 +324,18 @@ uv run landed resume build vault/.landed/tailored/<job_id>.json --job <job_id> -
 - 扩展名要和命令一致（`resume facts` 是 `.json`，`build` 是 `.pdf`，`preview` 是 `.png`），否则 `invalid_output_path`。
 - `resume build` / `resume preview` 的 `--out` 只能在 `vault/99_Attachments/Resumes/` 或 `vault/.landed/` 里；
   `vault/.landed/apply/`、`vault/.landed/intel/`、`99_Attachments/Receipts/` 不行；`01_Profile_Base/` 永远不行（`vault_error`）。
+- `resume facts` 的 `--out` 只能在 `vault/.landed/resume/` 里，或是 `vault/.landed/facts*.json`（例如 `vault/.landed/facts.json`）。
 - 预览 vault 外的 PDF 时默认位置（PDF 旁边）也在允许的目录之外，所以要用 `--out` 指定。
+
+错误里会写明允许的位置，并给一个例子：
+
+```text
+✗ 输出路径不可用
+  发生了什么  输出文件只能放在 vault/99_Attachments/Resumes/ 或 vault/.landed/ 里：old_resume.png
+  …
+  下一步      默认位置在输入文件旁边，不在 vault/99_Attachments/Resumes/ 或 vault/.landed/ 里：用
+              `--out vault/.landed/x.png` 指定输出位置。
+```
 
 **处理**：去掉 `--out` 用默认位置，或按 `fix` 换到允许的目录，例如：
 
@@ -428,7 +448,7 @@ uv run landed gmail status
 | 无法写入 Gmail 授权文件 | `config_error` | 确认 `token.json` 所在的目录存在并且可写，然后重新运行 `uv run landed setup gmail` |
 | 某条查询达到 200 封上限 | — | 用 `--days` 缩短回溯天数，分几次同步 |
 | 定时任务里提示不能授权 | `headless_not_allowed` | 授权必须你本人在浏览器里完成。在你自己的终端运行 `uv run landed setup gmail` |
-| 定时任务里用了 `--apply-fixture` | `headless_not_allowed` | 示例邮件只能在你自己的终端里写进演示 vault：在自己的终端运行同一条 `gmail sync --fixture … --apply-fixture`（不设置 `LANDED_HEADLESS`） |
+| 定时任务里用了 `--apply-fixture` | `headless_not_allowed` | 示例邮件只能在你自己的终端里写进演示 vault：在自己的终端运行错误「下一步」里给出的同一条命令，例如 `uv run landed gmail sync --fixture tests/fixtures/gmail/messages.json --apply-fixture`（不设置 `LANDED_HEADLESS`） |
 
 ### 邮件说状态变了，岗位状态却没变
 
@@ -436,18 +456,25 @@ uv run landed gmail status
 （同一个邮件会话、公司自己的域名，或写明公司和岗位的招聘系统）才会改。状态机不允许的变化
 （例如岗位还是 Discovered 就收到确认信）也不会写入，同步结果里会有一条 `!` 说明。
 
-**处理**：在晨报里核对这封邮件。确认无误后，自己运行晨报里给出的 `landed vault set-status …` 命令。
+**处理**：在晨报里核对这封邮件。确认无误后，运行这一项「确认后」给出的命令（前面加 `uv run`）。命令里还有
+`<状态>`、`'<job_id>'` 这样的占位符时，先换成实际的值：原样粘贴时它不会运行。「规则冲突」的邮件不附命令，
+原因里写着两种读法对应的状态，你确认是哪一种后自己运行 `uv run landed vault set-status`。
 
 ### 收到 Offer，岗位状态没有变成 Offer
 
-**原因**：这是设计如此。`gmail sync` 和 `/sync-gmail` 从不自动把状态改成 Offer：像 Offer 的邮件一律列进「邮件待确认」，
-状态不变。同一封邮件里既有 Offer / 恭喜（Congratulations）又有拒绝的内容时，一律不处理。拒信、OA 和面试邀请在规则明确时仍会自动更新。
+**原因**：这是设计如此。`gmail sync` 和 `/sync-gmail` 从不自动把状态改成 Offer（提到 offer 的邮件也可能是在说 Offer 给了别人）：
+这种邮件一律列进「邮件待确认」，原因是「看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认」，
+状态不变。同一封邮件里既有 Offer / 恭喜（Congratulations）又有拒绝的内容时，是「规则冲突」，一律不处理。
+拒信、OA 和面试邀请在规则明确时仍会自动更新。
 
-**处理**：在晨报里看过这封邮件、确认是 Offer 后，自己运行：
+**处理**：在晨报里看过这封邮件、确认是给你的 Offer 后，运行这一项「确认后」给出的命令，前面加 `uv run`，例如：
 
 ```bash
-uv run landed vault set-status <job_id> Offer --note "收到 Offer 邮件"
+uv run landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer
 ```
+
+`--date` 是收到邮件的那一天。同一家公司有几个岗位时命令里是 `'<job_id>'`，换成对的那个岗位的 `job_id`。
+岗位还停在 Applied、OA 或 Screen 时会被拒绝（`invalid_transition`）：只有 Onsite（或 Ghosted）能直接改成 Offer，先把漏记的终面补成 Onsite。
 
 ---
 
@@ -697,7 +724,8 @@ bash scripts/run_daily.sh --dry-run
 显示一行「! 时区」：
 
 - 设置了 `LANDED_TIMEZONE`，但和系统时区不同：「晨报日期按 LANDED_TIMEZONE（…），系统时区是 …」。
-- 没有设置，而本机时区读不准（不是整小时，或者找不到时区名，夏令时切换后会差一小时）。
+- 没有设置，而本机时区读不准：不是整小时（例如 UTC+05:30）时，暂按最近的整小时算，这一行写明「今天」在午夜前后
+  可能差多少分钟；找不到时区名时，暂按当前偏移算，夏令时切换后会差一小时。
 
 **处理**：按这一行的修复，在 `.env` 里写上你所在的时区（IANA 名称），例如：
 
@@ -747,7 +775,7 @@ uv run landed vault validate
 **处理**：如果这些步骤确实发生过，按顺序逐个设置，每一步都会写进时间线：
 
 ```bash
-uv run landed vault set-status <job_id> Applied --note "…"
+uv run landed vault set-status contoso-robotics-backend-engineer-20261219 Tailored
 ```
 
 只有手动纠错时才用 `--force`：时间线会注明「手动改，跳过了状态检查」。
@@ -912,7 +940,7 @@ uv run landed llm budget
 | `notify_no_channels` | 1 | 通知已关闭，没有可测试的渠道 | 设置 `NOTIFY_CHANNELS=macos`，或加 `--channel macos` |
 | `page_changed` | 5 | 你确认之后标签页换了页面，没有提交 | 重新运行 `apply start` |
 | `page_not_found` | 5 | 找不到你确认过的标签页，没有提交 | 重新运行 `apply start` |
-| `path_not_allowed` | 2 | 路径不在允许的目录里（例如 `--summary` 必须在 `vault/.landed/`；`resume` 的 `--out` 只能在 `99_Attachments/Resumes/` 或 `.landed/`；任何 `--out` 都不能写进 `.landed/apply/`、`.landed/intel/`、`Receipts/`） | 按 `fix` 换到允许的位置，或去掉 `--out` |
+| `path_not_allowed` | 2 | 路径不在允许的目录里（例如 `--summary` 必须在 `vault/.landed/`；`resume build` / `preview` 的 `--out` 只能在 `99_Attachments/Resumes/` 或 `.landed/`，`resume facts` 的只能在 `.landed/resume/` 或 `.landed/facts*.json`；任何 `--out` 都不能写进 `.landed/apply/`、`.landed/intel/`、`Receipts/`） | 按 `fix` 换到允许的位置，或去掉 `--out` |
 | `preflight_failed` | 1 | 投递前检查没有通过 | 按 `error.details.checks` 每一项的 `fix` 处理 |
 | `prep_target_missing` | 1 | 没有指定岗位或公司 | 写上 `job_id`，或加 `--company "公司名"` |
 | `profile_example` | 5 | 申请资料还是示例数据，没有提交 | 把 `Applicant_Profile.json` 换成你自己的信息 |
