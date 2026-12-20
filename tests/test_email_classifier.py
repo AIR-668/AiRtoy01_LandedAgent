@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -16,6 +17,7 @@ from landed_agent.config import today as config_today
 from landed_agent.email_classifier import (
     CATEGORY_LABELS,
     CLASSIFY_PURPOSE,
+    CONFLICT_REASON,
     LLM_MAX_CONFIDENCE,
     LLM_UNCONFIRMED_REASON,
     SUSPICIOUS_REASON,
@@ -24,6 +26,7 @@ from landed_agent.email_classifier import (
     build_prompt,
     classify,
     classify_rules,
+    local_day,
 )
 from landed_agent.errors import BudgetExceededError, ExternalServiceError, LLMUnavailableError
 from landed_agent.gmail_client import EmailMessage, load_messages
@@ -384,3 +387,785 @@ def test_real_client_books_the_cost(ledger_settings: Settings) -> None:
     summary = ledger.summary(config_today(ledger_settings))
     assert summary["by_purpose"][CLASSIFY_PURPOSE]["calls"] == 1
     assert summary["cost_usd"] == pytest.approx(result.cost_usd)
+
+
+# ── review round s9: invitations that mention a rejection / offer, local deadline days ─────
+
+OA_WITH_WARNING = (
+    "Online assessment for the Backend Engineer role",
+    "Please complete the online assessment within 5 days. Candidates who do not complete it "
+    "will not be moving forward.",
+)
+
+
+def test_oa_with_a_conditional_rejection_is_an_oa() -> None:
+    """Repro: the OA used to become `rejection 0.9` (Applied → Rejected, OA never shown)."""
+    result = classify_rules(msg(*OA_WITH_WARNING), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("oa_invite", None, True)
+    assert result.confidence >= 0.75
+    assert result.deadline == date(2026, 12, 22)
+    assert "conditional:rejection.not_moving_forward" in result.reasons
+    assert not any(r.startswith("rejection.") for r in result.reasons)
+
+
+@pytest.mark.parametrize(
+    ("snippet", "category"),
+    [
+        (
+            "We are excited to offer you an onsite interview with the platform team on January 6.",
+            "interview_invite",
+        ),
+        ("We are pleased to offer you a phone screen with our recruiter.", "interview_invite"),
+        (
+            "We're happy to extend an invitation to interview for the Backend Engineer role.",
+            "interview_invite",
+        ),
+        ("We are delighted to offer you the opportunity to interview with us.", "other"),
+    ],
+)
+def test_offering_an_interview_is_not_an_offer(snippet: str, category: str) -> None:
+    """Repro: "excited to offer you an onsite interview" used to be `offer 0.9`."""
+    result = classify_rules(msg("Next steps", snippet), today=TODAY)
+    assert result.category == category
+    assert result.conflict is None
+    assert not any(r.startswith("offer.") for r in result.reasons)
+
+
+@pytest.mark.parametrize(
+    ("subject", "snippet"),
+    [
+        ("Your offer", "We are thrilled to extend you an offer for the Backend Engineer role."),
+        (
+            "Offer letter",
+            "We are pleased to offer you the position. Your offer letter is attached.",
+        ),
+        ("Good news", "We're delighted to extend an offer of employment to you."),
+    ],
+)
+def test_a_real_offer_is_still_an_offer(subject: str, snippet: str) -> None:
+    result = classify_rules(msg(subject, snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("offer", None, True)
+    assert result.confidence >= 0.75
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "Thank you for applying. Unfortunately, we will not be moving forward with your "
+        "application at this time.",
+        "After careful consideration we have decided to move forward with other candidates.",
+        "We regret to inform you that the position has been filled.",
+    ],
+)
+def test_a_real_rejection_is_still_a_rejection(snippet: str) -> None:
+    result = classify_rules(msg("Update on your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+    assert result.confidence >= 0.75
+
+
+@pytest.mark.parametrize(
+    ("snippet", "first", "other"),
+    [
+        (
+            "Unfortunately we will not be moving forward with the Staff role, but we would like "
+            "to invite you to interview for the Senior Backend Engineer opening.",
+            "rejection",
+            "interview_invite",
+        ),
+        (  # a tie: the rejection is named first (its command must never be the interview's)
+            "Please complete the online assessment by December 22. Unfortunately, we will not "
+            "be moving forward with your other application.",
+            "rejection",
+            "oa_invite",
+        ),
+        (
+            "We are thrilled to extend you an offer. Please share your availability for a call "
+            "with the team before you sign.",
+            "offer",
+            "interview_invite",
+        ),
+    ],
+)
+def test_rejection_or_offer_next_to_an_invitation_needs_a_human(
+    snippet: str, first: str, other: str
+) -> None:
+    result = classify_rules(msg("Update", snippet), today=TODAY)
+    assert (result.category, result.conflict) == (first, other)
+    assert result.confidence <= 0.5
+    assert result.rule_confirmed is False
+    assert CONFLICT_REASON in result.reasons
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "Thank you for applying. After reviewing the many candidates who applied for this role, "
+        "we have decided to move forward with other candidates.",
+        "We heard from many people who are highly qualified, and unfortunately we will not be "
+        "moving forward with your application.",
+        "We were impressed by the many applicants that applied, and we regret to inform you that "
+        "we will not proceed.",
+    ],
+)
+def test_who_applied_is_no_condition(snippet: str) -> None:
+    """Review repro: "the many candidates who applied …" hid the rejection (confirmation 0.9)."""
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+    assert result.confidence >= 0.75
+    assert not any(r.startswith("conditional:") for r in result.reasons)
+
+
+def test_a_rejection_only_inside_a_condition_needs_a_human() -> None:
+    """With no OA / interview rule, a conditional rejection never lets another category win."""
+    snippet = (
+        "Thank you for applying to Contoso. If your background matches the role, we will contact "
+        "you; if not, we will not be moving forward with your application."
+    )
+    result = classify_rules(msg("Application received", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("confirmation", "rejection")
+    assert result.confidence <= 0.5 and result.rule_confirmed is False
+    assert CONFLICT_REASON in result.reasons
+    only_condition = msg("Update", "If you do not reply, we will not be moving forward.")
+    result = classify_rules(only_condition, today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == (
+        "other",
+        "rejection",
+        False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("snippet", "category"),
+    [
+        (
+            "Thank you for taking the time to do the onsite interview with our team. After careful "
+            "consideration, we have decided to move forward with other candidates.",
+            "rejection",
+        ),
+        (
+            "Thank you for completing the online assessment. Unfortunately, we are not proceeding "
+            "with your application.",
+            "rejection",
+        ),
+        (
+            "Thank you for the phone screen last week. We regret to inform you that we will not "
+            "continue with your application.",
+            "rejection",
+        ),
+        (
+            "Thank you for participating in our final round. We wanted to let you know the "
+            "position has been filled.",
+            "rejection",
+        ),
+        (
+            "Thank you for the technical interview. You have not been selected for the next stage.",
+            "rejection",
+        ),
+        (
+            "Following your onsite, we are pleased to offer you the position of Backend Engineer.",
+            "offer",
+        ),
+        (
+            "We are excited to extend this offer to you following the call with our hiring "
+            "manager.",
+            "offer",
+        ),
+    ],
+)
+def test_a_mention_of_an_earlier_round_never_blocks_a_decision(snippet: str, category: str) -> None:
+    """Review repros: an onsite / OA / screen that already happened is no invitation."""
+    result = classify_rules(msg("Update on your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == (category, None, True)
+    assert result.confidence >= 0.75
+    assert CONFLICT_REASON not in result.reasons
+
+
+def test_a_conflict_is_never_sent_to_the_llm_and_stays_below_the_threshold() -> None:
+    m = msg(
+        "Update",
+        "Unfortunately we will not be moving forward, but we would like to invite you to "
+        "interview for another role.",
+    )
+    llm = FakeLLM(verdict(category="rejection", confidence=0.99))
+    result = classify(m, llm=llm, today=TODAY, threshold=0.4)  # type: ignore[arg-type]
+    assert llm.calls == []
+    assert result.conflict == "interview_invite"
+    assert result.confidence < 0.4 and result.rule_confirmed is False
+
+
+# 18:30 PT on 2026-12-17 is 02:30 UTC on 2026-12-18
+LATE_PT = "2026-12-18T02:30:00Z"
+
+
+def late_oa(**kwargs: Any) -> EmailMessage:
+    fields: dict[str, Any] = {
+        "message_id": "m-late",
+        "subject": "Coding assessment",
+        "snippet": "Please complete the HackerRank coding assessment by tomorrow.",
+        "sender": "Recruiting <jobs@fabrikam.example>",
+        "date": LATE_PT,
+    }
+    return EmailMessage(**(fields | kwargs))
+
+
+def test_relative_deadline_counts_from_the_local_day() -> None:
+    """Repro: "by tomorrow" sent 18:30 PT on 12-17 used to be due 12-19 (the UTC day + 1)."""
+    pacific = ZoneInfo("America/Los_Angeles")
+    assert classify_rules(late_oa(), today=TODAY, tz=pacific).deadline == date(2026, 12, 18)
+    assert classify_rules(late_oa(), today=TODAY, tz=UTC).deadline == date(2026, 12, 19)
+    # default: the configured zone (LANDED_TIMEZONE, America/Los_Angeles by default)
+    assert classify_rules(late_oa(), today=TODAY).deadline == date(2026, 12, 18)
+    assert classify(late_oa(), today=TODAY, tz=pacific).deadline == date(2026, 12, 18)
+
+
+def test_relative_deadline_uses_the_configured_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANDED_TIMEZONE", "Asia/Shanghai")
+    reset_settings_cache()
+    early = late_oa(date="2026-12-17T20:00:00Z")  # 04:00 on 12-18 in Shanghai, 12-17 in UTC
+    assert classify_rules(early, today=TODAY).deadline == date(2026, 12, 19)
+
+
+def test_llm_dates_count_from_the_local_day() -> None:
+    m = EmailMessage(
+        message_id="m-late-llm",
+        subject="Next steps",
+        snippet="Are you free on Friday? It would take 30 minutes on Zoom.",
+        sender="Recruiting <jobs@fabrikam.example>",
+        date=LATE_PT,
+    )
+    pacific = ZoneInfo("America/Los_Angeles")
+    result = classify(m, llm=FakeLLM(verdict()), today=TODAY, tz=pacific)  # type: ignore[arg-type]
+    assert result.method == "llm"
+    assert result.interview_date == date(2026, 12, 18)
+
+
+def test_local_day_treats_a_naive_time_as_utc() -> None:
+    pacific = ZoneInfo("America/Los_Angeles")
+    assert local_day(datetime(2026, 12, 18, 2, 30), pacific) == date(2026, 12, 17)
+    assert local_day(datetime(2026, 12, 18, 2, 30, tzinfo=UTC), pacific) == date(2026, 12, 17)
+
+
+# ── review round s9 (third pass) ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "We are extending the offer to another candidate.",
+        "After careful thought we decided to extend this offer to an internal candidate.",
+        "We extend an offer to another candidate who more closely matched the role.",
+        "We were excited to offer this role to another applicant.",
+        "We extended an offer to another candidate.",
+        "The position has been offered to an internal candidate.",
+    ],
+)
+def test_an_offer_to_someone_else_is_a_rejection(snippet: str) -> None:
+    """Review repro: these were offer 0.90 (or other 0.30)."""
+    result = classify_rules(msg("Update on your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+    assert "rejection.offer_elsewhere" in result.reasons
+    assert not any(r.startswith("offer.") for r in result.reasons)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "We are pleased to extend an offer to you for the Senior Engineer role.",
+        "We're excited to extend you this offer following the call.",
+        "Congratulations! We are delighted to offer you the position of Backend Engineer.",
+    ],
+)
+def test_an_offer_to_you_is_still_an_offer(snippet: str) -> None:
+    result = classify_rules(msg("Your offer", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("offer", None)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "Thank you for taking the time to complete the coding assessment. Unfortunately we will "
+        "not be moving forward.",
+        "Unfortunately we will not be moving forward. We will keep your profile and may invite "
+        "you to interview for future roles.",
+        "Unfortunately we will not be moving forward. We'd be happy to schedule a call to share "
+        "feedback.",
+    ],
+)
+def test_a_look_back_or_future_roles_never_block_a_rejection(snippet: str) -> None:
+    """Review repro: common post-OA rejections went to 待人工确认 (develop: Rejected 0.94)."""
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("rejection", None)
+    assert result.confidence >= 0.75
+
+
+def test_a_real_invitation_still_conflicts_with_a_rejection() -> None:
+    snippet = (
+        "Unfortunately we will not be moving forward for this role. Please complete the coding "
+        "assessment for our Platform team by Friday."
+    )
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("rejection", "oa_invite")
+
+
+# ── review round s9 (fourth pass) ─────────────────────────────────────────────────────────────
+
+NO_OFFER = [
+    "After careful consideration, we have decided not to extend an offer.",
+    "Unfortunately we will not be extending an offer.",
+    "We are unable to extend an offer at this time.",
+    "We are not in a position to extend an offer.",
+    "We cannot extend a formal offer.",
+]
+
+
+@pytest.mark.parametrize("snippet", NO_OFFER)
+def test_no_offer_is_a_rejection(snippet: str) -> None:
+    """Review repro: "decided not to extend an offer" was offer 0.9, confirmed."""
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+    assert "rejection.no_offer" in result.reasons
+    assert not any(r.startswith("offer.") for r in result.reasons)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "Congratulations! Please sign the attached offer letter and return it to someone in "
+        "People Ops by Friday.",
+        "We could not be happier to extend you an offer!",
+        "Don't forget to sign your offer letter by Friday.",
+    ],
+)
+def test_an_offer_with_a_negation_nearby_is_still_an_offer(snippet: str) -> None:
+    result = classify_rules(msg("Your offer", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("offer", None)
+
+
+WEAK_REJECTIONS = [
+    "We have decided to pursue other applicants.",
+    "We won't be moving forward with your application.",
+    "We have chosen another candidate.",
+    "Your application was not successful.",
+    "We have decided to go in a different direction.",
+    "We have decided not to advance your application.",
+    "We have made an offer to another finalist.",
+    "The offer has gone to another candidate.",
+    "我们已录用其他候选人。",
+    "我们已将offer发给其他候选人。",
+]
+LATER = [
+    " We may invite you to interview for future roles.",
+    " We'd be happy to schedule a call to share feedback.",
+]
+
+
+@pytest.mark.parametrize("tail", LATER)
+@pytest.mark.parametrize("rejection", WEAK_REJECTIONS)
+def test_a_rejection_with_a_later_maybe_is_a_rejection(rejection: str, tail: str) -> None:
+    """Review repro: "… pursue other applicants. We may invite you to interview for future
+    roles." was a confirmed interview invite (Applied → Screen)."""
+    snippet = "Thank you for your interest in Globex Logistics. " + rejection + tail
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+    assert not any(r.startswith("interview_invite.") for r in result.reasons)
+    assert any(r.startswith("not_ahead:") for r in result.reasons)
+
+
+# ── review round s9 (fifth pass) ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "We can't wait to extend you an offer!",
+        "We can’t wait to extend you an offer!",
+        "We cannot wait to extend you an offer.",
+        "We couldn't wait to extend you an offer, congratulations!",
+        "We can't help but extend you an offer after that onsite.",
+    ],
+)
+def test_cant_wait_to_extend_an_offer_is_an_offer(snippet: str) -> None:
+    """Review repro: "can't wait to extend you an offer" was negated, then `no_offer` fired."""
+    result = classify_rules(msg("Your offer", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("offer", None, True)
+    assert "rejection.no_offer" not in result.reasons
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "We have decided against extending an offer.",
+        "We have decided against making an offer at this time.",
+        "We won’t be extending an offer.",
+        "Unfortunately we can’t extend an offer.",
+        "We aren’t able to extend you an offer at this time.",
+    ],
+)
+def test_more_no_offer_wordings_are_rejections(snippet: str) -> None:
+    """Review repros: these were offers (curly apostrophes never matched `won't`)."""
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+    assert not any(r.startswith("offer.") for r in result.reasons)
+
+
+def test_feedback_earlier_in_the_sentence_still_schedules_an_interview() -> None:
+    """Review repro: any "feedback" in the sentence hid the invitation (category `other`)."""
+    snippet = (
+        "The panel's feedback was strong, so we'd like to schedule your final interview next week."
+    )
+    result = classify_rules(msg("Next steps", snippet), today=TODAY)
+    assert result.category == "interview_invite"
+    assert "interview_invite.schedule" in result.reasons
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "We'd be happy to schedule a call to share feedback.",
+        "Happy to schedule a quick feedback call if useful.",
+        "We can set up a chat to go over the panel's feedback.",
+    ],
+)
+def test_a_feedback_call_after_a_rejection_is_no_interview(tail: str) -> None:
+    snippet = f"Unfortunately we won't be moving forward with your application. {tail}"
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("rejection", None)
+
+
+# ── review round s9 (sixth pass) ──────────────────────────────────────────────────────────────
+
+OFFERS_TO_A_CANDIDATE = [
+    "Congratulations! We’re thrilled to extend an offer to a candidate as talented as you.",
+    "Congratulations! The team is excited to offer the position to a candidate with your "
+    "background.",
+    "Hi Avery, it’s not often we extend an offer to a candidate after a single round … Your "
+    "offer letter is attached.",
+    "We are delighted to extend this offer to a candidate of your caliber.",
+    "We're proud to offer this role to a finalist who impressed every interviewer: you!",
+    "Congratulations! Your offer letter is attached. Note that all offers extended to a "
+    "candidate are contingent on a background check.",
+]
+
+
+@pytest.mark.parametrize("snippet", OFFERS_TO_A_CANDIDATE)
+def test_an_offer_to_a_candidate_like_you_is_never_a_rejection(snippet: str) -> None:
+    """Review repros: "to a candidate as talented as you" fed `offer_elsewhere` (Rejected).
+    "Offer this role to …" matches no offer rule: `other`, unconfirmed (待人工确认)."""
+    result = classify_rules(msg("Your offer", snippet), today=TODAY)
+    assert result.category == "offer" or not result.rule_confirmed, result
+    assert result.category != "rejection"
+    assert "rejection.offer_elsewhere" not in result.reasons
+    assert "rejection.no_offer" not in result.reasons
+
+
+def test_all_offers_extended_to_a_candidate_is_no_rejection() -> None:
+    snippet = "All offers extended to a candidate are contingent on a background check."
+    result = classify_rules(msg("Next steps", snippet), today=TODAY)
+    assert result.category != "rejection"
+    assert not result.rule_confirmed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "We have extended an offer to another candidate. Your offer letter is attached.",
+        "Congratulations! We decided to extend an offer to a candidate whose experience matched "
+        "our needs. Your offer letter is attached.",
+    ],
+)
+def test_an_offer_elsewhere_next_to_a_direct_offer_is_a_conflict(snippet: str) -> None:
+    """Review: a rejection that only says "the offer went elsewhere" beside "your offer letter
+    is attached" must go to a human, never Rejected."""
+    result = classify_rules(msg("Your offer", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("offer", "rejection")
+    assert result.confidence <= 0.5 and CONFLICT_REASON in result.reasons
+    assert not result.rule_confirmed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "The position has been offered to an internal candidate.",
+        "The offer has gone to someone else.",
+        "We aren't able to extend you an offer at this time.",
+        "We will make an offer to another candidate.",
+        "We are going to make the offer to another candidate.",
+    ],
+)
+def test_an_offer_to_someone_else_is_still_a_rejection(snippet: str) -> None:
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+
+
+@pytest.mark.parametrize("word", ["often", "every day", "only", "just", "always", "many times"])
+def test_not_often_is_no_negation(word: str) -> None:
+    snippet = f"It's not {word} that we extend an offer after one round. Welcome aboard!"
+    result = classify_rules(msg("Your offer", snippet), today=TODAY)
+    assert result.category == "offer"
+    assert "rejection.no_offer" not in result.reasons
+
+
+# ── review round s9 (seventh pass) ────────────────────────────────────────────────────────────
+
+#: An offer signal and a rejection signal in one mail: 待人工确认, whichever reading is right.
+BOTH_SIGNALS = [
+    (
+        "Your offer from Contoso Robotics",
+        "We're thrilled to extend an offer to a candidate who aced every round. That candidate "
+        "is you!",
+    ),
+    (
+        "Your application",
+        "We're thrilled to extend an offer to a candidate who brings exactly the skills our whole "
+        "team needs right now — and that candidate is you, Avery!",
+    ),
+    (
+        "Your application",
+        "We have decided to extend an offer to a candidate whose experience more closely matches "
+        "the role you applied for.",
+    ),
+    (
+        "Your application",
+        "We are extending the offer to a candidate whose background, like yours, is in robotics, "
+        "but who has more industry experience.",
+    ),
+    (
+        "Your application",
+        "We have decided to extend an offer to a candidate who, like you, did very well in the "
+        "final round, but whose background is a closer fit.",
+    ),
+    (
+        "Your application",
+        "After much deliberation, we have decided to extend an offer to a candidate whose "
+        "experience more closely matches our needs.",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "We will not be able to extend an offer.",
+        "We won't be able to extend you an offer at this time.",
+        "We are not able to extend an offer.",
+    ],
+)
+def test_not_able_to_extend_an_offer_is_a_plain_rejection(snippet: str) -> None:
+    """The offer rule must see this negation too, or the mail has both signals (pending)."""
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+
+
+@pytest.mark.parametrize(("subject", "snippet"), BOTH_SIGNALS)
+def test_an_offer_to_a_candidate_is_a_conflict(subject: str, snippet: str) -> None:
+    """Review repros: an 8-word "you" window decided both ways (offers Rejected, rejections
+    Offer). "To a candidate …" next to an offer rule now always goes to a human."""
+    result = classify_rules(msg(subject, snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("offer", "rejection")
+    assert result.confidence <= 0.5 and CONFLICT_REASON in result.reasons
+    assert not result.rule_confirmed
+
+
+def test_never_is_no_negation_of_an_offer() -> None:
+    """Review repro: "We never extend an offer lightly" fired `no_offer` (an offer → Rejected)."""
+    snippet = "We never extend an offer lightly, Avery, and we are delighted to extend one to you."
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("offer", None)
+    assert "rejection.no_offer" not in result.reasons
+
+
+def test_a_strong_rejection_and_an_offer_rule_are_a_conflict() -> None:
+    """The stronger side comes first: two rejection rules (0.94) beat one offer rule (0.9)."""
+    snippet = (
+        "We regret to inform you that we will not be moving forward. Your offer letter from our "
+        "sister team still stands."
+    )
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("rejection", "offer")
+    assert not result.rule_confirmed
+
+
+# ── review round s9 (ninth pass) ──────────────────────────────────────────────────────────────
+
+#: Review repros: an offer rule, then "to" + someone who is not "you": these were a confirmed
+#: Offer (Onsite → Offer through sync).
+OFFERS_TO_SOMEONE = [
+    "After careful consideration, we have decided to extend an offer to someone whose experience "
+    "more closely aligns with the role.",
+    "Thank you for your time. We have decided to extend the offer to the other finalist.",
+    "We are extending an offer to the candidate who most closely matches our needs.",
+    "We have decided to extend an offer to one of the other candidates.",
+    "We have decided to extend an offer to an individual whose background is a closer fit.",
+    "We have made a verbal offer to the person who joined us for the final onsite last week.",
+    "The offer letter has gone out to the finalist we selected.",
+    "We have decided to extend an offer to a colleague from our Seattle office.",
+]
+
+
+@pytest.mark.parametrize("snippet", OFFERS_TO_SOMEONE)
+def test_an_offer_to_someone_who_is_not_you_is_a_conflict(snippet: str) -> None:
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert {result.category, result.conflict} == {"offer", "rejection"}, result
+    assert result.confidence <= 0.5 and CONFLICT_REASON in result.reasons
+    assert not result.rule_confirmed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "We'd love to extend an offer to you for the Senior Engineer role.",
+        "We are thrilled to extend you an offer to join the team as a Senior Engineer.",
+        "We'd love to extend an offer to you, Avery. Welcome to the team!",
+        "We're delighted to extend you an offer to the Staff Engineer role.",
+        "We are pleased to offer you the position reporting to the Director of Engineering.",
+        "Please find your offer letter attached and return the signed copy to the People team.",
+        "Your formal offer will be sent to the email address on file.",
+        "We can extend the offer to the end of next week if you need more time.",
+        "Congratulations! We're thrilled to extend you an offer, and we won't be moving forward "
+        "with other candidates.",
+    ],
+)
+def test_an_offer_to_you_or_to_join_stays_an_offer(snippet: str) -> None:
+    result = classify_rules(msg("Your offer", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("offer", None, True)
+
+
+@pytest.mark.parametrize(
+    ("snippet", "first"),
+    [
+        (
+            "Congratulations, Avery! The team has chosen you, and we won't be moving forward "
+            "with other candidates.",
+            "offer",
+        ),
+        (
+            "Congratulations on reaching the final round. Unfortunately, we have extended an "
+            "offer to another candidate.",
+            "rejection",
+        ),
+        ("恭喜你进入终面。很遗憾，我们最终选择了其他候选人。", "rejection"),
+    ],
+)
+def test_congratulations_next_to_a_rejection_signal_is_a_conflict(snippet: str, first: str) -> None:
+    """Review repro: "Congratulations … we won't be moving forward with other candidates" went
+    to Rejected through sync. Congratulations plus a rejection signal goes to a human."""
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert result.category == first
+    assert {result.category, result.conflict} == {"offer", "rejection"}, result
+    assert result.confidence <= 0.5 and CONFLICT_REASON in result.reasons
+    assert not result.rule_confirmed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "The team has chosen you, and we won't be moving forward with other candidates.",
+        "We will not be proceeding with other candidates for this role.",
+        "We have decided not to move forward with any other candidates.",
+    ],
+)
+def test_not_moving_forward_with_the_others_is_no_rejection(snippet: str) -> None:
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert result.category != "rejection", result
+    assert not any(r.startswith("rejection.") for r in result.reasons), result.reasons
+
+
+def test_moving_forward_with_others_after_a_no_is_still_a_rejection() -> None:
+    snippet = (
+        "We won't be moving forward with your application; we will move forward with other "
+        "candidates."
+    )
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+
+
+# ── review round s9 (tenth pass): an offer moves a status only when it is the reader's ─────────
+
+#: Review repros: rejections that reached a confirmed Offer. Each has a rejection signal next to
+#: the offer rule: a conflict (and ``email_sync`` never sets Offer on its own anyway).
+NOT_THE_READERS_OFFER = [
+    "Our verbal offer was accepted by another candidate this week, so the role is now closed.",
+    "Thank you for your patience, Avery. Unfortunately the offer letter was signed yesterday by "
+    "the successful applicant.",
+    "Thank you for interviewing with us. After much thought we have decided to extend an offer "
+    "elsewhere.",
+    "We made a formal offer last week, which the other finalist accepted.",
+    "Thank you for your time. We have decided to extend the offer to Jordan, our other finalist.",
+    "We wanted to let you know the written offer has been signed by the finalist we selected.",
+    "Hi Avery, congratulations to our new hire, who accepted our offer letter this week.",
+    "Congratulations on reaching the final round. Our verbal offer was accepted by another "
+    "candidate.",
+]
+
+
+@pytest.mark.parametrize("snippet", NOT_THE_READERS_OFFER)
+def test_an_offer_with_someone_else_in_it_is_a_conflict(snippet: str) -> None:
+    result = classify_rules(msg("Your application", snippet), today=TODAY)
+    assert not result.rule_confirmed, result
+    assert result.category == "rejection" or result.conflict == "rejection", result
+    assert result.confidence <= 0.5
+
+
+#: Genuine offers: the rules read them as offers (``email_sync`` still only suggests Offer).
+OFFERS_FOR_THE_READER = [
+    "We're delighted to extend you an offer. We can extend the offer deadline to this Friday if "
+    "you need more time.",
+    "We're delighted to offer you the role. Your offer letter includes relocation to the Seattle "
+    "office.",
+    "Your offer letter has been sent to the personal Gmail account you gave us.",
+    "Your offer letter has been sent to the DocuSign account linked to your email.",
+    "We have submitted your formal offer to the compensation committee for final sign-off.",
+    "We're excited to extend you an offer to the ML Platform org.",
+    "We're thrilled to extend this offer to the strongest engineer we interviewed this year: you!",
+    "We are delighted to extend this offer to you.",
+    "Your offer letter is attached. Please send the signed copy to our HR team.",
+    "We are pleased to offer you the position, contingent on a background check.",
+    "We are pleased to offer you the position reporting to the Director of Engineering.",
+    "We are pleased to offer you the position subject to the background check.",
+    "恭喜你！这是你的录用通知，请在周五前回复。",
+    "恭喜！附件是您的正式offer。",
+    "Congratulations! We're thrilled to extend you an offer, and we won't be moving forward with "
+    "other candidates.",
+]
+
+
+@pytest.mark.parametrize("snippet", OFFERS_FOR_THE_READER)
+def test_a_genuine_offer_is_classified_as_an_offer(snippet: str) -> None:
+    result = classify_rules(msg("Next steps", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("offer", None, True)
+
+
+def test_any_rejection_rule_next_to_the_readers_offer_is_a_conflict() -> None:
+    snippet = "We're thrilled to extend you an offer. Unfortunately, the start date moved to March."
+    result = classify_rules(msg("Your offer", snippet), today=TODAY)
+    assert {result.category, result.conflict} == {"offer", "rejection"}
+    assert not result.rule_confirmed
+
+
+# ── review round s9 (eleventh pass) ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "恭喜你进入终面。经过慎重考虑，我们已向另一位候选人发出录用通知。",
+        "恭喜你进入终面。很遗憾，录用通知已经发给了别人。",
+    ],
+)
+def test_a_chinese_offer_to_someone_else_next_to_congratulations_is_a_conflict(
+    snippet: str,
+) -> None:
+    """Review repro: 恭喜你进入终面…已向另一位候选人发出录用通知 reached Offer."""
+    result = classify_rules(msg("面试结果", snippet), today=TODAY)
+    assert "rejection.zh_other" in result.reasons
+    assert {result.category, result.conflict} == {"offer", "rejection"}, result
+    assert not result.rule_confirmed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    ["很遗憾，这个职位我们已经给了别人。", "我们已向其他候选人发出了邀请，感谢你的时间。"],
+)
+def test_a_chinese_role_given_to_someone_else_is_a_rejection(snippet: str) -> None:
+    result = classify_rules(msg("面试结果", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)

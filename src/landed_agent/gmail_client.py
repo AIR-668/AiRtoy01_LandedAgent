@@ -79,6 +79,7 @@ __all__ = [
     "check_client_secrets",
     "credential_status",
     "domain_matches",
+    "fold_quotes",
     "get_reader",
     "load_credentials",
     "load_messages",
@@ -155,7 +156,16 @@ _SUBJECT_MAX = 300
 _SNIPPET_MAX = 600
 _SENDER_MAX = 200
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-_DOMAIN_CHARS = re.compile(r"[^a-z0-9.-]")
+#: ’ ‘ ʼ ′ ‛ → ' and “ ” „ ″ ‟ → " (see :attr:`EmailMessage.text`)
+_QUOTE_FOLD = str.maketrans(
+    {
+        **dict.fromkeys("\u2019\u2018\u02bc\u2032\u201b", "'"),
+        **dict.fromkeys("\u201c\u201d\u201e\u2033\u201f", '"'),
+    }
+)
+_DOMAIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_DOMAIN_RE = re.compile(rf"(?:{_DOMAIN_LABEL}\.)*{_DOMAIN_LABEL}")
+_DOMAIN_MAX = 253
 _QUERY_UNSAFE = re.compile(r'["(){}\[\]\\]')
 _EXPIRY_SKEW = timedelta(minutes=5)
 #: Where the OAuth set-up is explained (DESIGN_SYSTEM §7.3 calls the chapter「配置凭证」).
@@ -212,7 +222,24 @@ def _decode_header(value: str) -> str:
 
 
 def _clean_domain(value: str) -> str:
-    return _DOMAIN_CHARS.sub("", value.strip().lower()).strip(".-")
+    """``value`` as a lower-case ASCII host name, or ``""`` when it is not one.
+
+    A domain with any character outside ``a-z 0-9 . -`` (after lower-casing) is invalid as a
+    whole, and an empty domain is no domain evidence: a zero-width space, a Cyrillic ``а`` or a
+    full-width ``ａ`` must never turn a look-alike such as ``acme<U+200B>.com`` into the
+    company's ``acme.com``. Characters are never deleted or normalised (NFKC would map
+    full-width letters to ASCII), so such a domain cannot equal a company domain. One trailing
+    root dot is dropped. The ASCII check comes before lower-casing: ``str.lower`` maps the
+    Kelvin sign ``K`` (U+212A) to an ASCII ``k``.
+    """
+    raw = value.strip()
+    if not raw.isascii():
+        return ""
+    raw = raw.lower()
+    raw = raw.removesuffix(".") if raw.endswith(".") and not raw.endswith("..") else raw
+    if not raw or len(raw) > _DOMAIN_MAX or not _DOMAIN_RE.fullmatch(raw):
+        return ""
+    return raw
 
 
 def domain_matches(domain: str, candidates: Iterable[str]) -> str | None:
@@ -318,8 +345,20 @@ class EmailMessage(BaseModel):
 
     @property
     def text(self) -> str:
-        """Subject and snippet, the only text the classifier ever looks at."""
-        return f"{self.subject}\n{self.snippet}"
+        """Subject and snippet, the only text the classifier ever looks at.
+
+        Curly apostrophes and quotes are folded to straight ones (one character for one, so
+        offsets stay valid): ``html.unescape`` turns ``&rsquo;`` into ``’`` and every rule
+        writes ``won't``.
+        """
+        return fold_quotes(f"{self.subject}\n{self.snippet}")
+
+
+def fold_quotes(text: str) -> str:
+    """``text`` with curly apostrophes and quotes made straight, one character for one
+    ("O’Reilly" → "O'Reilly"); what :attr:`EmailMessage.text` does, for the other side of a
+    comparison (company names from the vault)."""
+    return text.translate(_QUOTE_FOLD)
 
 
 def _message_date(raw: Mapping[str, Any], headers: Mapping[str, str]) -> datetime:

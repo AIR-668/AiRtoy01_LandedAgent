@@ -294,6 +294,53 @@ def test_domain_matches(domain: str, expected: str | None) -> None:
     assert domain_matches(domain, ["greenhouse.io", "greenhouse-mail.io", "lever.co"]) == expected
 
 
+ZWSP, CYRILLIC_A, FULLWIDTH_A = "\u200b", "\u0430", "\uff41"
+LOOKALIKES = [
+    pytest.param(f"acme{ZWSP}.example", id="zero-width-space"),
+    pytest.param(f"acme.exam{ZWSP}ple", id="zero-width-inside"),
+    pytest.param(f"{CYRILLIC_A}cme.example", id="cyrillic-a"),
+    pytest.param(f"{FULLWIDTH_A}cme.example", id="full-width-a"),
+    pytest.param("acme\u00ad.example", id="soft-hyphen"),
+    pytest.param("acme_.example", id="underscore"),
+    pytest.param("-acme.example", id="leading-hyphen"),
+    pytest.param(".acme.example", id="leading-dot"),
+    pytest.param("acme..example", id="empty-label"),
+    pytest.param("\u212aacme.example", id="kelvin-sign"),  # lower() would make it ASCII "k"
+]
+
+
+def test_a_kelvin_sign_never_becomes_an_ascii_k() -> None:
+    """``"\u212a".lower() == "k"``: the ASCII check must come before lower-casing."""
+    assert gmail_client._clean_domain("\u212aontoso.example") == ""
+    assert domain_matches("\u212aontoso.example", ["kontoso.example"]) is None
+
+
+@pytest.mark.parametrize("domain", LOOKALIKES)
+def test_lookalike_domains_are_no_domain_evidence(domain: str) -> None:
+    """Repro: ``acme<U+200B>.example`` used to be cleaned into ``acme.example``."""
+    assert domain_matches(domain, ["acme.example"]) is None
+    assert gmail_client._clean_domain(domain) == ""
+    message = EmailMessage(
+        message_id="m-look", sender=f"HR <hr@{domain}>", date="2026-12-01T00:00:00Z"
+    )
+    assert message.sender_domain == ""
+    assert domain_matches(message.sender_domain, ["acme.example"]) is None
+
+
+@pytest.mark.parametrize(
+    ("domain", "cleaned"),
+    [
+        ("ACME.Example", "acme.example"),
+        (" acme.example. ", "acme.example"),
+        ("a-1.b2.io", "a-1.b2.io"),
+        ("acme .example", ""),
+    ],
+)
+def test_plain_domains_are_kept(domain: str, cleaned: str) -> None:
+    assert gmail_client._clean_domain(domain) == cleaned
+    assert bool(domain_matches(domain, ["acme.example", "b2.io"])) is bool(cleaned)
+
+
 # ── EmailMessage / parse_message / load_messages ────────────────────────────────────────────
 
 
@@ -996,3 +1043,16 @@ def test_get_reader_builds_offline_service(
     assert request.method == "GET"
     assert "/gmail/v1/users/me/messages" in request.uri
     assert logging.getLogger("googleapiclient").level == logging.WARNING
+
+
+def test_message_text_folds_curly_quotes() -> None:
+    """Review repro: `&rsquo;` unescapes to ’ and no rule matched "won’t be extending an offer"."""
+    raw = {
+        "id": "m-q",
+        "snippet": "We won&rsquo;t be extending an offer. &ldquo;Thanks&rdquo; ʼ′",
+        "payload": {"headers": [{"name": "Subject", "value": "Fabrikam‘s update"}]},
+    }
+    msg = parse_message(raw)
+    assert msg.snippet.startswith("We won’t")  # the stored text keeps what Gmail sent
+    assert msg.text == "Fabrikam's update\nWe won't be extending an offer. \"Thanks\" ''"
+    assert len(msg.text) == len(f"{msg.subject}\n{msg.snippet}")  # offsets stay valid
