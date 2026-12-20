@@ -10,6 +10,7 @@ from landed_agent.ats import (
     ats_report,
     canonical_term,
     extract_keywords,
+    format_pct,
     lowercase_brand,
     match_terms,
 )
@@ -159,6 +160,41 @@ def test_markdown_output() -> None:
 def test_coverage_rounds_to_whole_percent() -> None:
     report = ats_report(["Go", "Kafka", "Redis"], "Go", "Go Kafka")
     assert "覆盖率 33% → 67%" in report.to_markdown()
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (0.0, "0%"),
+        (1.0, "100%"),
+        (5 / 8, "63%"),  # half rounds up (f"{x:.0%}" would round to even: 62%)
+        (3 / 8, "38%"),
+        (1 / 8, "13%"),
+        (0.285, "29%"),  # int(0.285 * 100 + 0.5) gave 28%: float error
+        (2 / 3, "67%"),
+        (1 / 6, "17%"),
+    ],
+)
+def test_format_pct_rounds_half_up(value: float, shown: str) -> None:
+    assert format_pct(value) == shown
+
+
+def test_coverage_text_is_shared_by_every_figure() -> None:
+    keywords = ["Go", "Kafka", "Redis", "Rust", "Java", "Raft", "Paxos", "C++"]
+    report = ats_report(keywords, "Go Kafka Redis Rust Java", "Go Kafka Redis")
+    assert report.coverage_text == "63% → 38%"
+    assert "覆盖率 63% → 38%" in report.to_markdown()
+
+
+def test_a_coverage_drop_names_the_lost_keywords() -> None:
+    report = ats_report(["Go", "Kafka", "Rust"], "Go and Kafka", "Go and Rust")
+    assert report.lost == ["Kafka"] and report.added == ["Rust"]
+    assert report.drop_warning() is None  # 67% → 67%: nothing fell
+    report = ats_report(["Go", "Kafka", "Rust"], "Go and Kafka", "Go only")
+    assert report.lost == ["Kafka"] and report.dropped
+    assert report.drop_warning() == "ATS 关键词覆盖率下降：67% → 33%（定制后少了 Kafka）"
+    assert "! ATS 关键词覆盖率下降：67% → 33%（定制后少了 Kafka）：" in report.to_markdown()
+    assert ats_report(["Go"], "Go", "Go").drop_warning() is None
 
 
 def test_empty_keywords() -> None:

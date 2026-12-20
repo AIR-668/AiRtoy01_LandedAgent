@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import html
 import re
+import shlex
 import shutil
 from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
-from landed_agent import email_sync, vault_io
+from landed_agent import cli, email_sync, vault_io
 from landed_agent.config import Settings, get_settings, reset_settings_cache
 from landed_agent.dedup_store import DedupStore
 from landed_agent.email_classifier import EmailClassification
@@ -429,7 +432,7 @@ def test_ats_mail_for_several_live_jobs_is_not_guessed(env: Settings) -> None:
     item = run(env, [vague]).pending[0]
     assert item.reason == "申请确认：招聘系统邮件没有写明是哪个岗位（2 个候选）"
     assert len(item.candidate_notes) == 2
-    assert item.action == 'landed vault set-status <job_id> Applied --note "…"'
+    assert item.action == "landed vault set-status <job_id> Applied --date 2026-12-18"
 
 
 def test_the_company_domain_may_reject(env: Settings) -> None:
@@ -726,7 +729,7 @@ def test_pending_items_form_a_callout_in_todays_briefing(env: Settings) -> None:
         "候选 [[2026-12-08_Fabrikam-AI_Senior-Software-Engineer-ML-Platform|"
         "Senior Software Engineer, ML Platform]]"
     ) in fabrikam
-    assert f'确认后 `landed vault set-status {FABRIKAM} Offer --note "…"`' in fabrikam
+    assert f"确认后 `landed vault set-status {FABRIKAM} Offer --date 2026-12-19`" in fabrikam
     assert "%" not in fabrikam
     injection = next(row for row in gmail if "m09-tailspin-injection" in row)
     assert "提示注入" in injection and "确认后" not in injection
@@ -1032,3 +1035,625 @@ def test_name_only_reason_names_the_recruiting_system() -> None:
     from landed_agent.email_sync import _RECRUITING_ATS
 
     assert "greenhouse-mail.io" in _RECRUITING_ATS
+
+
+# ── review round s9: an invitation is never swallowed by rejection / offer wording ─────────
+
+CONTOSO_MAIL = "Contoso Robotics <careers@contoso.example>"
+
+
+def contoso_job(env: Settings) -> str:
+    return add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.APPLIED, domains=["contoso.example"]
+    )
+
+
+def test_an_oa_with_a_warning_moves_the_job_to_oa(env: Settings) -> None:
+    """Repro: with domain evidence this OA used to move Applied → Rejected (terminal)."""
+    job_id = contoso_job(env)
+    oa = mail(
+        "r1",
+        "Online assessment: Backend Engineer",
+        "Please complete the online assessment by December 22. Candidates who do not complete "
+        "it will not be moving forward.",
+        CONTOSO_MAIL,
+    )
+    report = run(env, [oa])
+    record = job(env, job_id)
+    assert record.status is JobStatus.OA
+    assert (record.next_deadline, record.next_deadline_label) == (date(2026, 12, 22), "OA 截止")
+    assert report.new_interviews == [job_id] and report.pending == []
+
+
+def test_an_offered_onsite_interview_is_not_an_offer(env: Settings) -> None:
+    job_id = contoso_job(env)
+    invite = mail(
+        "r2",
+        "Next steps",
+        "We are excited to offer you an onsite interview with the robotics team on January 6. "
+        "Please share your availability.",
+        CONTOSO_MAIL,
+    )
+    report = run(env, [invite])
+    assert job(env, job_id).status is JobStatus.ONSITE
+    assert report.actions[0].category == "interview_invite"
+
+
+def test_a_rejection_next_to_an_invitation_goes_to_pending(env: Settings) -> None:
+    job_id = contoso_job(env)
+    mixed = mail(
+        "r3",
+        "Update on your application",
+        "Unfortunately we will not be moving forward with the Staff role, but we would like to "
+        "invite you to interview for the Senior Backend Engineer opening.",
+        CONTOSO_MAIL,
+    )
+    report = run(env, [mixed])
+    assert job(env, job_id).status is JobStatus.APPLIED
+    assert report.actions == []
+    item = report.pending[0]
+    assert item.reason.startswith("规则冲突")
+    assert "「拒信」" in item.reason and "「面试邀请」" in item.reason
+    assert "Rejected 或 Screen" in item.reason
+    assert item.action is None  # one ready-made command would pick a side
+    assert item.candidates == [job_id]
+
+
+def test_a_real_rejection_from_the_company_still_rejects(env: Settings) -> None:
+    job_id = contoso_job(env)
+    reject = mail(
+        "r4",
+        "Your application to Contoso Robotics",
+        "Thank you for applying. Unfortunately, we will not be moving forward with your "
+        "application at this time.",
+        CONTOSO_MAIL,
+    )
+    run(env, [reject])
+    assert job(env, job_id).status is JobStatus.REJECTED
+
+
+def test_an_evening_oa_deadline_counts_from_the_local_day(env: Settings) -> None:
+    """18:30 PT on 12-17 is 12-18 in UTC: "by tomorrow" is 12-18, the sync's own day."""
+    job_id = contoso_job(env)
+    oa = EmailMessage(
+        message_id="r5",
+        thread_id="t-r5",
+        sender=CONTOSO_MAIL,
+        subject="Coding assessment: Backend Engineer",
+        snippet="Please complete the coding assessment by tomorrow.",
+        date="2026-12-18T02:30:00Z",
+    )
+    run(env, [oa])
+    record = job(env, job_id)
+    assert record.status is JobStatus.OA
+    assert record.last_email_date == date(2026, 12, 17)
+    assert record.next_deadline == date(2026, 12, 18)
+
+
+def test_a_lookalike_sender_domain_never_rejects(env: Settings) -> None:
+    """``careers@contoso<U+200B>.example`` is not contoso.example: no domain evidence."""
+    job_id = contoso_job(env)
+    reject = mail(
+        "r6",
+        "Your application to Contoso Robotics",
+        "Unfortunately, we will not be moving forward with your application at this time.",
+        "Contoso Robotics <careers@contoso\u200b.example>",
+    )
+    report = run(env, [reject])
+    assert job(env, job_id).status is JobStatus.APPLIED
+    assert report.actions == []
+    assert report.pending[0].sender_domain == ""
+
+
+def test_the_many_candidates_who_applied_still_rejects(env: Settings) -> None:
+    """Review repro: the rejection used to read as a condition and the job stayed Applied."""
+    job_id = contoso_job(env)
+    reject = mail(
+        "r7",
+        "Your application to Contoso Robotics",
+        "Thank you for applying. After reviewing the many candidates who applied for this role, "
+        "we have decided to move forward with other candidates.",
+        CONTOSO_MAIL,
+    )
+    report = run(env, [reject])
+    assert job(env, job_id).status is JobStatus.REJECTED
+    assert report.pending == []
+    assert report.actions[0].category == "rejection"
+
+
+def test_a_rejection_only_inside_a_condition_goes_to_pending(env: Settings) -> None:
+    job_id = contoso_job(env)
+    unsure = mail(
+        "r8",
+        "Application received",
+        "Thank you for applying to Contoso. If your background matches the role, we will "
+        "contact you; if not, we will not be moving forward with your application.",
+        CONTOSO_MAIL,
+    )
+    report = run(env, [unsure])
+    assert job(env, job_id).status is JobStatus.APPLIED
+    assert report.actions == []
+    item = report.pending[0]
+    assert item.reason.startswith("规则冲突：这封邮件可能是拒信（这种说法只出现在条件句里")
+    assert "既像" not in item.reason and "改成 Rejected" in item.reason
+    assert item.action is None
+
+
+def test_a_final_round_rejection_never_suggests_onsite(env: Settings) -> None:
+    """Review repro: "thank you for participating in our final round … filled" was an invite."""
+    job_id = contoso_job(env)
+    reject = mail(
+        "r9",
+        "Your application to Contoso Robotics",
+        "Thank you for participating in our final round. We wanted to let you know the "
+        "position has been filled.",
+        CONTOSO_MAIL,
+    )
+    report = run(env, [reject])
+    assert job(env, job_id).status is JobStatus.REJECTED
+    assert report.pending == [] and report.new_interviews == []
+
+
+# ── review round s9 (third pass) ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "Thank you for meeting the team. We are extending the offer to another candidate.",
+        "After the onsite we decided to extend this offer to an internal candidate.",
+        "We extended an offer to another candidate whose background is a closer match.",
+        "We were excited to offer this role to another applicant.",
+    ],
+)
+def test_an_offer_to_someone_else_never_makes_an_offer(env: Settings, snippet: str) -> None:
+    """Review repro: at Onsite these gave Onsite → Offer and 已获 Offer in the briefing."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    report = run(env, [mail("o1", "Your Contoso Robotics application", snippet, CONTOSO_MAIL)])
+    assert job(env, job_id).status is JobStatus.REJECTED
+    assert [a.category for a in report.actions] == ["rejection"]
+    assert "已获 Offer" not in briefing(env).read_text(encoding="utf-8")
+
+
+def test_a_rejection_after_the_assessment_is_still_rejected(env: Settings) -> None:
+    """Review repro: "thank you for taking the time to complete the coding assessment.
+    Unfortunately …" went to 待人工确认 (develop: Rejected 0.94)."""
+    job_id = contoso_job(env)
+    reject = mail(
+        "o2",
+        "Your Contoso Robotics application",
+        "Thank you for taking the time to complete the coding assessment. Unfortunately we will "
+        "not be moving forward.",
+        CONTOSO_MAIL,
+    )
+    report = run(env, [reject])
+    assert job(env, job_id).status is JobStatus.REJECTED
+    assert report.pending == []
+
+
+def test_the_pending_hint_fits_items_without_a_command(env: Settings) -> None:
+    contoso_job(env)
+    both = mail(
+        "o3",
+        "Your Contoso Robotics application",
+        "Unfortunately we will not be moving forward for this role, but we would like to invite "
+        "you to interview for the Platform Engineer opening.",
+        CONTOSO_MAIL,
+    )
+    run(env, [both])
+    text = briefing(env).read_text(encoding="utf-8")
+    assert "运行该条末尾的命令" not in text
+    assert "运行该条给出的命令，或按该条的说明自己改" in text
+
+
+# ── review round s9 (fourth pass) ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "After careful consideration, we have decided not to extend an offer.",
+        "Unfortunately we will not be extending an offer.",
+        "We are unable to extend an offer at this time.",
+        "We are not in a position to extend an offer.",
+        "We cannot extend a formal offer.",
+    ],
+)
+def test_no_offer_moves_an_onsite_job_to_rejected(env: Settings, snippet: str) -> None:
+    """Review repro: "decided not to extend an offer" moved an Onsite job to Offer."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    report = run(env, [mail("n1", "Your Contoso Robotics application", snippet, CONTOSO_MAIL)])
+    assert job(env, job_id).status is JobStatus.REJECTED
+    assert [a.category for a in report.actions] == ["rejection"]
+    assert "已获 Offer" not in briefing(env).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "Thank you for your interest in Contoso Robotics. We have decided to pursue other "
+        "applicants. We may invite you to interview for future roles.",
+        "Thank you for your interest. We won't be moving forward with your application. We'd "
+        "be happy to schedule a call to share feedback.",
+        "Thank you for your interest. We have decided to go in a different direction. We may "
+        "invite you to interview for future roles.",
+    ],
+)
+def test_a_rejection_with_a_later_maybe_never_schedules_an_interview(
+    env: Settings, snippet: str
+) -> None:
+    """Review repro: these went Applied → Screen and into new_interviews."""
+    job_id = contoso_job(env)
+    report = run(env, [mail("n2", "Your Contoso Robotics application", snippet, CONTOSO_MAIL)])
+    assert job(env, job_id).status is JobStatus.REJECTED
+    assert report.new_interviews == [] and report.pending == []
+
+
+def test_a_conditional_offer_uses_an_offer_example(env: Settings) -> None:
+    contoso_job(env)
+    maybe = mail(
+        "n3",
+        "Application received",
+        "Thank you for applying to Contoso. If your references check out, we will extend an offer.",
+        CONTOSO_MAIL,
+    )
+    item = run(env, [maybe]).pending[0]
+    assert item.reason.startswith("规则冲突：这封邮件可能是Offer")
+    assert "我们会发 offer" in item.reason and "不再推进" not in item.reason
+
+
+# ── review round s9 (fifth pass) ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "We can't wait to extend you an offer! Details to follow.",
+        "We can’t wait to extend you an offer!",
+        "We cannot wait to extend you an offer.",
+    ],
+)
+def test_cant_wait_to_extend_an_offer_is_suggested_as_an_offer(env: Settings, snippet: str) -> None:
+    """Review repro: "We can't wait to extend you an offer!" filed an Onsite job as Rejected.
+    It is an offer; sync only suggests Offer (status unchanged)."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    report = run(env, [mail("w1", "Your Contoso Robotics offer", snippet, CONTOSO_MAIL)])
+    assert job(env, job_id).status is JobStatus.ONSITE
+    assert [(p.category, p.reason) for p in report.pending] == [("offer", OFFER_PENDING)]
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "We have decided against extending an offer.",
+        "We won’t be extending an offer.",
+        "Unfortunately we can’t extend an offer.",
+        "We aren’t able to extend you an offer at this time.",
+        "We won&rsquo;t be extending an offer.",
+    ],
+)
+def test_more_no_offer_wordings_move_an_onsite_job_to_rejected(env: Settings, snippet: str) -> None:
+    """Review repros: these moved an Onsite job to Offer. `&rsquo;` is how Gmail's snippet
+    arrives; parsing unescapes it to ’."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    snippet = html.unescape(snippet)
+    report = run(env, [mail("w2", "Your Contoso Robotics application", snippet, CONTOSO_MAIL)])
+    assert job(env, job_id).status is JobStatus.REJECTED
+    assert [a.category for a in report.actions] == ["rejection"]
+    assert "已获 Offer" not in briefing(env).read_text(encoding="utf-8")
+
+
+# ── review round s9 (sixth pass) ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "Congratulations! We’re thrilled to extend an offer to a candidate as talented as you.",
+        "Congratulations! The team is excited to offer the position to a candidate with your "
+        "background.",
+        "Hi Avery, it’s not often we extend an offer to a candidate after a single round … Your "
+        "offer letter is attached.",
+        "We are delighted to extend this offer to a candidate of your caliber.",
+        "We're proud to offer this role to a finalist who impressed every interviewer: you!",
+        "Congratulations! Your offer letter is attached. Note that all offers extended to a "
+        "candidate are contingent on a background check.",
+        "We have extended an offer to another candidate. Your offer letter is attached.",
+    ],
+)
+def test_an_offer_to_a_candidate_like_you_never_rejects_an_onsite_job(
+    env: Settings, snippet: str
+) -> None:
+    """Review repros: develop set Offer, the branch set Rejected. Each must be Offer, or (a
+    conflict) wait in 待人工确认 with the status unchanged."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    report = run(env, [mail("o6", "Your Contoso Robotics offer", snippet, CONTOSO_MAIL)])
+    status = job(env, job_id).status
+    assert status is not JobStatus.REJECTED
+    if status is JobStatus.ONSITE:
+        assert len(report.pending) == 1, report  # a human decides
+        assert report.pending[0].category in {"offer", "other"}
+    else:
+        assert status is JobStatus.OFFER
+
+
+def test_a_company_name_with_a_curly_apostrophe_still_passes_the_prefilter(
+    env: Settings,
+) -> None:
+    """Review: the mail text is folded to straight quotes, the vault name was not, so
+    "O’Reilly Labs" no longer kept the mail."""
+    job_id = add_job(env, "O’Reilly Labs", "Backend Engineer", JobStatus.APPLIED)
+    message = mail(
+        "q1",
+        "Hello from O’Reilly Labs",
+        "Thanks for chatting with us yesterday.",
+        "Avery <avery@example.com>",
+    )
+    report = run(env, [message])
+    assert report.prefiltered_out == 0
+    assert [p.candidates for p in report.pending] == [[job_id]]
+
+
+# ── review round s9 (seventh pass) ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("subject", "snippet", "status"),
+    [
+        (
+            "Your offer from Contoso Robotics",
+            "We're thrilled to extend an offer to a candidate who aced every round. That "
+            "candidate is you!",
+            None,
+        ),
+        (
+            "Your Contoso Robotics application",
+            "We're thrilled to extend an offer to a candidate who brings exactly the skills our "
+            "whole team needs right now — and that candidate is you, Avery!",
+            None,
+        ),
+        (
+            "Your Contoso Robotics application",
+            "We never extend an offer lightly, Avery, and we are delighted to extend one to you.",
+            JobStatus.ONSITE,  # an offer: suggested, never set
+        ),
+        (
+            "Your Contoso Robotics application",
+            "We have decided to extend an offer to a candidate whose experience more closely "
+            "matches the role you applied for.",
+            None,
+        ),
+        (
+            "Your Contoso Robotics application",
+            "We are extending the offer to a candidate whose background, like yours, is in "
+            "robotics, but who has more industry experience.",
+            None,
+        ),
+        (
+            "Your Contoso Robotics application",
+            "We have decided to extend an offer to a candidate who, like you, did very well in "
+            "the final round, but whose background is a closer fit.",
+            None,
+        ),
+    ],
+)
+def test_offer_and_rejection_signals_together_leave_the_status_alone(
+    env: Settings, subject: str, snippet: str, status: JobStatus | None
+) -> None:
+    """Review repros (three offers that became Rejected, three rejections that became Offer):
+    with both signals the mail waits in 待人工确认 and the Onsite job keeps its status;
+    ``status`` is the one right answer when only one signal is left."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    report = run(env, [mail("b7", subject, snippet, CONTOSO_MAIL)])
+    if status is None:
+        assert job(env, job_id).status is JobStatus.ONSITE
+        assert [(p.category, "规则冲突" in p.reason) for p in report.pending] == [("offer", True)]
+        assert report.actions == [] or all(not a.changed for a in report.actions)
+    else:
+        assert job(env, job_id).status is status
+
+
+def test_a_curly_sender_name_matches_a_straight_vault_name(env: Settings) -> None:
+    """Review: the pre-filter compared the sender as sent ("O’Reilly Labs") with the vault's
+    "O'Reilly Labs"; only the subject and snippet had straight quotes."""
+    add_job(env, "O'Reilly Labs", "Backend Engineer", JobStatus.APPLIED)
+    message = mail(
+        "q2",
+        "Hello again",
+        "Thanks for chatting with us yesterday.",
+        "O’Reilly Labs Recruiting <hello@example.com>",
+    )
+    report = run(env, [message])
+    assert report.prefiltered_out == 0
+
+
+# ── review round s9 (ninth pass) ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "After careful consideration, we have decided to extend an offer to someone whose "
+        "experience more closely aligns with the role.",
+        "We have decided to extend the offer to the other finalist.",
+        "We are extending an offer to the candidate who most closely matches our needs.",
+        "Congratulations, Avery! The team has chosen you, and we won't be moving forward with "
+        "other candidates.",
+    ],
+)
+def test_an_offer_to_someone_or_a_cheered_no_leaves_an_onsite_job_alone(
+    env: Settings, snippet: str
+) -> None:
+    """Review repros through sync: three rejections set Onsite → Offer, one offer set
+    Rejected. Each now waits in 待人工确认 as a rule conflict, the status unchanged."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    report = run(env, [mail("b9", "Your Contoso Robotics application", snippet, CONTOSO_MAIL)])
+    assert job(env, job_id).status is JobStatus.ONSITE
+    assert [p.reason.startswith("规则冲突") for p in report.pending] == [True], report
+    assert report.actions == [] or all(not a.changed for a in report.actions)
+
+
+def test_congratulations_then_a_rejection_lists_the_rejection_first(env: Settings) -> None:
+    add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    snippet = (
+        "Congratulations on reaching the final round. Unfortunately, we have extended an offer "
+        "to another candidate."
+    )
+    report = run(env, [mail("b10", "Your Contoso Robotics application", snippet, CONTOSO_MAIL)])
+    assert [p.category for p in report.pending] == ["rejection"]
+    assert "既像「拒信」又像「Offer」" in report.pending[0].reason
+
+
+# ── review round s9 (tenth pass) ──────────────────────────────────────────────────────────────
+
+
+#: Review round 10 repros: each reached a confirmed Offer.
+SOMEONE_ELSES_OFFER = [
+    "Our verbal offer was accepted by another candidate this week, so the role is now closed.",
+    "Unfortunately the offer letter was signed yesterday by the successful applicant.",
+    "After much thought we have decided to extend an offer elsewhere.",
+    "We made a formal offer last week, which the other finalist accepted.",
+    "We have decided to extend the offer to Jordan, our other finalist.",
+    "We wanted to let you know the written offer has been signed by the finalist we selected.",
+    "Hi Avery, congratulations to our new hire, who accepted our offer letter this week.",
+]
+
+
+@pytest.mark.parametrize("snippet", SOMEONE_ELSES_OFFER)
+def test_someone_elses_offer_never_moves_an_onsite_job_to_offer(
+    env: Settings, snippet: str
+) -> None:
+    """Review repros: each reached a confirmed Offer. Sync never sets Offer on its own now."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    report = run(env, [mail("c10", "Your Contoso Robotics application", snippet, CONTOSO_MAIL)])
+    status = job(env, job_id).status
+    assert status in {JobStatus.ONSITE, JobStatus.REJECTED}, report
+    if status is JobStatus.ONSITE:
+        assert [p.reason.startswith("规则冲突") for p in report.pending] == [True], report
+
+
+# ── review round s9 (eleventh pass): sync never sets Offer on its own ─────────────────────────
+
+OFFER_PENDING = (
+    "看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认"
+)
+
+
+def test_a_genuine_offer_is_only_suggested(env: Settings) -> None:
+    """Policy: the rules cannot tell whose offer it is, so every offer waits for the user, with
+    the command that sets Offer."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    snippet = "We're delighted to extend you an offer for the Backend Engineer role!"
+    report = run(env, [mail("c12", "Your Contoso Robotics offer", snippet, CONTOSO_MAIL)])
+    assert job(env, job_id).status is JobStatus.ONSITE
+    assert all(not a.changed for a in report.actions)
+    [item] = report.pending
+    assert (item.category, item.reason) == ("offer", OFFER_PENDING)
+    assert item.action == f"landed vault set-status {job_id} Offer --date 2026-12-18"
+    section = vault_io.get_section(briefing(env).read_text(encoding="utf-8"), PENDING_SECTION)
+    assert section is not None
+    row = next(r for r in section.splitlines() if "landed:gmail:c12" in r)
+    assert row.startswith(f"> - [ ] **Contoso Robotics？** {OFFER_PENDING} · ")
+    assert f" · 确认后 `landed vault set-status {job_id} Offer --date 2026-12-18` <!--" in row
+
+
+def test_an_llm_offer_is_only_suggested_too(env: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    verdict = EmailClassification(
+        category="offer", confidence=0.9, method="llm", rule_confirmed=True, reasons=["offer.x"]
+    )
+    monkeypatch.setattr(email_sync, "classify", lambda *_a, **_k: verdict)
+    report = run(env, [mail("c13", "Contoso Robotics update", "Paperwork", CONTOSO_MAIL)])
+    assert job(env, job_id).status is JobStatus.ONSITE
+    assert [p.reason for p in report.pending] == [OFFER_PENDING]
+
+
+# ── review round s9 (twelfth pass): the suggested command runs as pasted ──────────────────────
+
+
+def test_the_suggested_offer_command_runs_as_pasted(env: Settings) -> None:
+    """No placeholder note reaches the timeline; the change is dated the day the offer came."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    snippet = "We're delighted to extend you an offer for the Backend Engineer role!"
+    [item] = run(env, [mail("c14", "Your Contoso Robotics offer", snippet, CONTOSO_MAIL)]).pending
+    assert item.action is not None
+    words = shlex.split(item.action)
+    assert words == ["landed", "vault", "set-status", job_id, "Offer", "--date", "2026-12-18"]
+    result = CliRunner().invoke(cli.app, words[1:], env={"COLUMNS": "200", "NO_COLOR": "1"})
+    assert result.exit_code == 0, result.output
+    assert job(env, job_id).status is JobStatus.OFFER
+    [entry] = [e for e in vault_io.timeline_entries(note_text(env, job_id)) if "Offer" in e.text]
+    assert (entry.day, entry.text) == (date(2026, 12, 18), "状态 Onsite → Offer")
+
+
+def test_a_mail_dated_after_today_suggests_no_date(env: Settings) -> None:
+    """Clock skew: a mail from "tomorrow" would date the change in the future, so the command
+    leaves ``--date`` out (the change is then dated the day the user runs it)."""
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    snippet = "We're delighted to extend you an offer for the Backend Engineer role!"
+    offer = mail("c15", "Your Contoso Robotics offer", snippet, CONTOSO_MAIL, day="2026-12-21")
+    [item] = run(env, [offer]).pending
+    assert item.date > TODAY
+    assert item.action == f"landed vault set-status {job_id} Offer"
+
+
+def test_no_suggested_status_command_carries_a_placeholder_note(env: Settings) -> None:
+    commands = [p.action for p in run(env).pending if p.action and "set-status" in p.action]
+    assert commands
+    assert all("--note" not in c and "…" not in c for c in commands), commands
+
+
+#: Review round 10: rejections that still reached Offer through sync.
+STILL_OFFER = [
+    "The formal offer went to a teammate; we'll keep you in mind for future roles.",
+    "We decided to extend the offer to Morgan instead: you were a very close second.",
+    "Congratulations on reaching the final round! We're excited to extend an offer to our new "
+    "teammate, who starts in March.",
+    "恭喜你进入终面。经过慎重考虑，我们已向另一位候选人发出录用通知。",
+    "Avery, your interviews went well, but our verbal offer was accepted by someone else.",
+]
+
+
+@pytest.mark.parametrize("snippet", [*STILL_OFFER, *SOMEONE_ELSES_OFFER])
+def test_no_offer_phrasing_moves_an_onsite_job_to_offer(env: Settings, snippet: str) -> None:
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    report = run(env, [mail("c14", "Your Contoso Robotics application", snippet, CONTOSO_MAIL)])
+    assert job(env, job_id).status is JobStatus.ONSITE, report
+    assert len(report.pending) == 1, report  # suggested Offer, a conflict, or simply unsure
+
+
+def test_a_plain_rejection_is_still_applied(env: Settings) -> None:
+    job_id = add_job(
+        env, "Contoso Robotics", "Backend Engineer", JobStatus.ONSITE, domains=["contoso.example"]
+    )
+    snippet = "Unfortunately, we have decided to move forward with other candidates."
+    run(env, [mail("c15", "Your Contoso Robotics application", snippet, CONTOSO_MAIL)])
+    assert job(env, job_id).status is JobStatus.REJECTED
