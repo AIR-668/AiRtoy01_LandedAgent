@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from openpyxl import load_workbook
 
-from landed_agent import doctor, scoring, scout, vault_io
+from landed_agent import board, doctor, scoring, scout, vault_io
 from landed_agent.config import Settings, get_settings
 from landed_agent.config import today as config_today
 from landed_agent.dedup_store import DedupStore
@@ -22,6 +23,7 @@ from landed_agent.errors import (
     SchemaValidationError,
     VaultError,
 )
+from landed_agent.excel_exporter import COLUMNS
 from landed_agent.llm import UsageLedger
 from landed_agent.preferences import load_preferences
 from landed_agent.protected_paths import OutputPathError
@@ -505,10 +507,54 @@ def test_tracker_failure_is_only_a_warning(
     monkeypatch.setattr(excel_exporter, "export_tracker", broken)
     report = run_scout(vault, fixture=FIXTURE, today=DAY, llm=fake_llm(vault))
     assert len(report.created) == 3
-    assert "Excel 没有更新：tracker.xlsx 被 Excel 占用。" in report.warnings
+    assert report.board_refreshed is True and report.excel_refreshed is False
+    locked = "Excel 没有更新：tracker.xlsx 被 Excel 占用。"
+    excel = [w for w in report.warnings if w.startswith(locked)]
+    assert len(excel) == 1 and "运行 `landed export excel`" in excel[0]
+
+
+def test_new_notes_refresh_the_board_and_the_tracker(vault: Settings) -> None:
+    report = run_scout(vault, fixture=FIXTURE, today=DAY, llm=fake_llm(vault))
+    assert report.created and report.board_refreshed and report.excel_refreshed
+    board_text = board.board_path(vault.paths).read_text(encoding="utf-8")
+    sheet = load_workbook(vault.paths.tracker_xlsx, read_only=True)["岗位总表"]
+    job_col = [spec.key for spec in COLUMNS].index("job_id")
+    listed = {row[job_col] for row in sheet.iter_rows(values_only=True)}
+    for job_id in report.created:
+        assert job_id in listed
+        assert board.card_line(vault_io.find_job(vault.paths, job_id)) in board_text
+
+    quiet = run_scout(vault, fixture=FIXTURE, today=DAY, llm=fake_llm(vault))
+    assert quiet.created == [] and not quiet.board_refreshed and not quiet.excel_refreshed
+
+
+def test_the_brief_refreshes_the_views_itself(vault: Settings) -> None:
+    report = run_scout(vault, fixture=FIXTURE, today=DAY, llm=fake_llm(vault), refresh_views=False)
+    assert report.created and not report.board_refreshed and not report.excel_refreshed
+    assert not vault.paths.tracker_xlsx.exists()
+    assert not board.board_path(vault.paths).exists() or all(
+        job_id not in board.board_path(vault.paths).read_text(encoding="utf-8")
+        for job_id in report.created
+    )
 
 
 # ── profile / JD / diagnosis ─────────────────────────────────────────────────────────────────
+
+
+def test_scoring_warns_while_the_master_is_the_example(vault: Settings) -> None:
+    report = run_scout(vault, fixture=FIXTURE, today=DAY, llm=fake_llm(vault))
+    assert report.example_resume is True
+    assert report.warnings[0].startswith("Master_Resume.md 仍是示例内容（虚构候选人）")
+    assert "换成你自己的经历和事实" in report.warnings[0]
+
+    master = vault.paths.master_resume
+    master.write_text(
+        master.read_text(encoding="utf-8").replace("@example.com", "@example.org"),
+        encoding="utf-8",
+    )
+    prefs = load_preferences(vault.paths.job_preferences)
+    _, warnings = build_profile_text(vault, prefs)
+    assert warnings == []
 
 
 def test_profile_text_redacts_contacts_and_comments(vault: Settings) -> None:
@@ -519,7 +565,9 @@ def test_profile_text_redacts_contacts_and_comments(vault: Settings) -> None:
         encoding="utf-8",
     )
     text, warnings = build_profile_text(vault, prefs)
-    assert warnings == []
+    # the example address is doctor's sign of an example résumé: a warning, the text is built
+    [warning] = warnings
+    assert warning.startswith("Master_Resume.md 仍含示例邮箱 @example.com")
     assert text.startswith("Headline: Payments engineer")
     assert "private note" not in text and "a@example.com" not in text
     assert "avery.lin@example.com" not in text and "555-0142" not in text

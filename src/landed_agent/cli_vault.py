@@ -12,6 +12,7 @@ import errno
 import fnmatch
 import os
 import stat
+import sys
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
@@ -26,7 +27,7 @@ from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
 
-from landed_agent import board, cli_help, ui, vault_io
+from landed_agent import board, cli_help, ui, vault_io, views
 from landed_agent.config import (
     Settings,
     VaultPaths,
@@ -45,6 +46,7 @@ from landed_agent.schemas import (
     Tier,
     clean_company_name,
     salary_display,
+    single_line,
 )
 from landed_agent.state_machine import can_transition, status_label
 from landed_agent.vault_io import ValidationIssue
@@ -189,15 +191,7 @@ def _backup_rel(backup: Path | None, vault: VaultPaths) -> str | None:
 
 def _print_board_backup(backup: Path | None, vault: VaultPaths) -> None:
     """The one warning every board refresh prints when it saved hand-written lines first."""
-    if backup is None:
-        return
-    ui.print_warning(
-        f"旧看板里有手动加的卡片或列，刷新前已另存为 `{board.display_path(backup, vault)}`",
-        fix="看板每次都会重新生成；要留的内容写进晨报的「我的笔记」。",
-    )
-    indent = 4 + cell_len(ui.FIX_LABEL)  # under the fix text: where to find the hidden folder
-    hint = Text(f"{board.HIDDEN_FOLDER_HINT}。", style="ld.muted")
-    ui.print_hanging(Text(" " * indent), hint, indent=indent, console=ui.get_console())
+    views.print_board_backup(backup, vault)
 
 
 # ── validate ────────────────────────────────────────────────────────────────────────────────
@@ -654,7 +648,9 @@ _JD_FIX = (
     "把 JD 原文另存为 `vault/.landed/jd/` 里的普通文本 / Markdown 文件（例如 `vault/.landed/jd/"
     "<公司>.md`），再用 `--jd-file` 传入；也可以不传，之后把 JD 粘贴进笔记。"
 )
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+# getattr: Windows has neither O_DIRECTORY nor O_CLOEXEC (an AttributeError at import would take
+# the whole CLI down); it does not use these flags either (:func:`_open_jd_windows`).
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
 _NO_LINK_ERRNOS = frozenset({errno.ELOOP, errno.ENOTDIR, errno.EMLINK})
 
 
@@ -732,9 +728,24 @@ def _may_copy(path: Path, settings: Settings) -> bool:
     )
 
 
+#: The characters PowerShell reads as a single quote: ``'`` and the typographic ones.
+_PS_QUOTES = frozenset("'‘’‚‛")
+
+
+def _ps_quote(value: str | Path) -> str:
+    """``value`` as a PowerShell single-quoted (verbatim) string: every quote doubled."""
+    return "'" + "".join(char * 2 if char in _PS_QUOTES else char for char in str(value)) + "'"
+
+
 def _copy_fix(path: Path, settings: Settings) -> str:
     """The exact commands that put ``path`` where ``--jd-file`` reads it, each on its own line;
-    the generic advice when a copy would be wrong (:func:`_may_copy`)."""
+    the generic advice when a copy would be wrong (:func:`_may_copy`).
+
+    The JD folder is the resolved one (a vault path with ``..`` or a relative
+    ``LANDED_VAULT_PATH`` prints as the real folder), the file keeps the name it was given
+    (its folder resolved). The copy is given twice, for a POSIX shell (macOS / Linux) and for
+    Windows PowerShell; ``--jd-file`` is quoted for the shell of this system.
+    """
     vault = settings.paths
     linked = _linked_jd_folder(vault)
     if linked is not None:
@@ -750,12 +761,29 @@ def _copy_fix(path: Path, settings: Settings) -> str:
             f"JD 文件夹里已经有一个 `{path.name}`（文件或链接），复制会覆盖它：把 JD 原文另存为 "
             "`vault/.landed/jd/` 里一个新名字的文件，再用 `--jd-file` 传入。"
         )
-    quote = vault_io.shell_quote
+    try:
+        folder = folder.resolve()
+        source = path.absolute().parent.resolve() / path.name
+    except (OSError, RuntimeError):  # a link loop: no command that cannot be pasted
+        return _JD_FIX
+    target = folder / path.name
+    shown = f"{folder}{source}"
+    if "`" in shown or vault_io.has_control_characters(shown):  # would not print as one line
+        return _JD_FIX
+    sh = vault_io.shell_quote
+    posix = f"mkdir -p {sh(folder)} && cp {sh(source)} {sh(f'{folder}/')}"
+    powershell = (
+        f"New-Item -ItemType Directory -Force -Path {_ps_quote(folder)} | Out-Null; "
+        f"Copy-Item -LiteralPath {_ps_quote(source)} -Destination {_ps_quote(target)}"
+    )
+    flag_quote = _ps_quote if os.name == "nt" else sh
     return (
-        "先复制到 vault 的 JD 文件夹：\n"
-        f"`mkdir -p {quote(folder)} && cp {quote(path.absolute())} {quote(f'{folder}/')}`\n"
+        "先复制到 vault 的 JD 文件夹（macOS / Linux 终端）：\n"
+        f"`{posix}`\n"
+        "Windows PowerShell 用这一行：\n"
+        f"`{powershell}`\n"
         "再改用复制后的文件：\n"
-        f"`--jd-file {quote(folder / path.name)}`\n"
+        f"`--jd-file {flag_quote(target)}`\n"
         "也可以不传 `--jd-file`，之后把 JD 粘贴进笔记。"
     )
 
@@ -820,9 +848,13 @@ def _open_jd(parts: tuple[str, ...], vault: VaultPaths) -> int:
     for a symlink after :func:`_jd_parts` is refused, not followed. The folder descriptors are
     closed again.
 
+    Windows has no ``dir_fd`` / ``O_NOFOLLOW``: :func:`_open_jd_windows` checks each part instead.
+
     Raises:
         OSError: ``ELOOP`` / ``ENOTDIR`` / ``EMLINK`` for a link on the way, or any open error.
     """
+    if sys.platform == "win32":
+        return _open_jd_windows(parts, vault)
     opened: list[int] = []
     try:
         opened.append(os.open(vault.root.resolve(), _DIR_FLAGS))
@@ -833,6 +865,37 @@ def _open_jd(parts: tuple[str, ...], vault: VaultPaths) -> int:
     finally:
         for fd in opened:
             os.close(fd)
+
+
+def _is_link(info: os.stat_result) -> bool:
+    """A symlink, or (Windows) any reparse point: a junction or a mount point is a link too."""
+    attributes: int = getattr(info, "st_file_attributes", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _open_jd_windows(parts: tuple[str, ...], vault: VaultPaths) -> int:
+    """:func:`_open_jd` for Windows: ``lstat`` every part, then open the file by its path.
+
+    The same rule as on macOS / Linux: only ``<vault>/.landed/jd/<parts>`` (the path is built
+    from the vault root, never taken from the caller), no symlink or junction anywhere below the
+    vault root, every part but the last a real folder. A part swapped between the check and the
+    open is not caught here (no ``dir_fd`` on Windows); the open file is still checked by
+    :func:`_jd_file_problem`.
+
+    Raises:
+        OSError: ``ELOOP`` for a link on the way, ``ENOTDIR`` for a file where a folder belongs,
+            or any ``lstat`` / open error (e.g. ``FileNotFoundError``).
+    """
+    here = vault.root.resolve()
+    names = (".landed", JD_STATE_FOLDER, *parts)
+    for depth, name in enumerate(names, start=1):
+        here /= name
+        info = here.lstat()
+        if _is_link(info):
+            raise OSError(errno.ELOOP, "a symbolic link or junction is not followed", str(here))
+        if depth < len(names) and not stat.S_ISDIR(info.st_mode):
+            raise OSError(errno.ENOTDIR, "not a folder", str(here))
+    return os.open(here, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0))
 
 
 def _secret_files(settings: Settings) -> set[tuple[int, int]]:
@@ -886,7 +949,7 @@ def _link_refused(path: Path, parts: tuple[str, ...], vault: VaultPaths) -> Vaul
         except OSError:
             break
         folder_expected = depth < len(names)
-        if stat.S_ISLNK(info.st_mode) or (folder_expected and not stat.S_ISDIR(info.st_mode)):
+        if _is_link(info) or (folder_expected and not stat.S_ISDIR(info.st_mode)):
             shown = vault.root.joinpath(*names[:depth])
             fix = (
                 f"先把 `{shown}` 换成普通文件夹，再把 JD 原文存进 `vault/.landed/jd/`。"
@@ -966,6 +1029,10 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     role: Annotated[str, typer.Option("--role", "-r", help="岗位名称。Job title.")],
     url: Annotated[str | None, typer.Option("--url", help="投递链接。Apply URL.")] = None,
     location: Annotated[str | None, typer.Option("--location", help="地点。Location.")] = None,
+    salary: Annotated[
+        str | None,
+        typer.Option("--salary", help="薪资范围，例如 $150k - $190k。Salary range."),
+    ] = None,
     source: Annotated[
         str,
         typer.Option("--source", help="来源，例如 LinkedIn / Indeed / Referral / Manual。Source."),
@@ -997,7 +1064,9 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     The company name is cleaned once (:func:`~landed_agent.schemas.clean_company_name`) and that
     one value names both the ``[[wikilink]]`` and ``03_Companies/<name>.md``. The company note is
     resolved first: when it cannot be written nothing has been created yet, so re-running the
-    command never leaves a ``-2`` duplicate job behind.
+    command never leaves a ``-2`` duplicate job behind. ``--salary`` is stored as
+    ``salary_range`` (one line, like ``--location``; blank = none). The board and
+    ``tracker.xlsx`` are refreshed afterwards (:func:`landed_agent.views.refresh_views`).
     """
     flags = ui.app_context(ctx)
     settings = get_settings()
@@ -1021,6 +1090,7 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
             company=name,
             role=role,
             location=location,
+            salary_range=(single_line(salary) or None) if salary is not None else None,
             source=source,
             apply_url=url,
             match_score=score,
@@ -1038,7 +1108,7 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     company_path = vault_io.ensure_company_note(vault, job.company)
     company_created = company_path not in companies_before
     path = vault_io.create_job_note(vault, job, jd_markdown=jd, today=when)
-    refresh = board.try_refresh_board(vault)
+    refresh = views.refresh_views(vault)
     data = {
         "job_id": job.job_id,
         "path": _rel(path, vault),
@@ -1047,15 +1117,16 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         "jd_archived": bool(jd.strip()),
         "duplicate_of": base_id if job_id != base_id else None,
         "job": vault_io.load_job(path).to_frontmatter(),  # as written (cssclasses included)
-        "board_refreshed": refresh.warning is None,
-        "board_warning": refresh.warning,
-        "board_backup_path": _backup_rel(refresh.backup_path, vault),
+        **refresh.json_fields(vault),
+        "warnings": refresh.warnings(vault),
     }
 
     def human() -> None:
         ui.print_success(f"已新建岗位笔记：{_label(job)}")
         _print_path(path, vault)
         _print_detail("job_id", Text(job.job_id, style=ui.KEEP_STYLE))
+        if job.salary_range:
+            _print_detail("薪资", Text(salary_display(job.salary_range) or job.salary_range))
         if company_created:
             _print_detail("已创建公司页", _path_text(company_path, vault))
         if job_id != base_id:
@@ -1063,15 +1134,50 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
                 f"已经有 job_id 为 `{base_id}` 的岗位，新笔记的 job_id 加了后缀。",
                 fix=f"如果是重复创建，删除 `{_rel(path, vault)}` 即可。",
             )
-        if refresh.warning:
-            ui.print_warning(refresh.warning, fix="稍后运行 `landed vault board` 重新生成看板。")
-        _print_board_backup(refresh.backup_path, vault)
+        views.print_refresh(refresh, vault)
         _next_step("", f"/tailor {job.job_id}")
 
     ui.emit(data, json_mode=flags.json, human=human)
 
 
 # ── set-status ──────────────────────────────────────────────────────────────────────────────
+
+
+def _deadline_fields(
+    settings: Settings, *, day: datetime | None, deadline: datetime | None, label: str | None
+) -> dict[str, Any]:
+    """The ``next_deadline`` / ``next_deadline_label`` fields ``set-status`` writes (empty
+    without ``--deadline``), after checking ``--date`` and the deadline options.
+
+    The pair is written together: a new date never keeps an old label.
+
+    Raises:
+        VaultUsageError: ``deadline_label_without_date`` / ``future_date`` (exit 2).
+    """
+    today = config_today()
+    if label is not None and deadline is None:
+        raise VaultUsageError(
+            "`--deadline-label` 要和 `--deadline` 一起用，状态没有修改",
+            why="截止说明是写给某一天的（例如「OA 截止」），没有日期就不知道它说的是哪天。",
+            fix="在同一条命令里加上它说的那一天 `--deadline <YYYY-MM-DD>`（可以是过去的日子），"
+            "或去掉 `--deadline-label`。",
+            code="deadline_label_without_date",
+            details={"option": "--deadline-label"},
+        )
+    if day is not None and day.date() > today:
+        raise VaultUsageError(
+            f"`--date {day.date().isoformat()}` 还没到，状态没有修改",
+            why=f"时间线日期是这次变化发生的那一天，不能晚于今天（{today.isoformat()}，"
+            f"时区 {settings.landed_timezone}）。",
+            fix="写实际发生的那一天，或去掉 `--date` 用今天；将来的面试或截止日用 "
+            "`--deadline <YYYY-MM-DD>` 写进笔记的 `next_deadline`。",
+            code="future_date",
+            details={"date": day.date().isoformat(), "today": today.isoformat()},
+        )
+    if deadline is None:
+        return {}
+    text = single_line(label) if label is not None else ""
+    return {"next_deadline": deadline.date(), "next_deadline_label": text or None}
 
 
 @app.command(
@@ -1097,26 +1203,38 @@ def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
             help="手动纠错：跳过状态检查，时间线会注明是手动改的。Manual override.",
         ),
     ] = False,
+    deadline: Annotated[
+        datetime | None,
+        typer.Option(
+            "--deadline",
+            formats=_DATE_FORMATS,
+            help="下一个截止或面试日，写进 next_deadline，可以是过去的日子。Next deadline.",
+        ),
+    ] = None,
+    deadline_label: Annotated[
+        str | None,
+        typer.Option(
+            "--deadline-label",
+            help="截止说明，例如「OA 截止」，要和 --deadline 一起用。Deadline label.",
+        ),
+    ] = None,
 ) -> None:
     """Move a job to a new status (timeline entry + status history in the local database).
 
+    ``--deadline`` / ``--deadline-label`` write ``next_deadline`` / ``next_deadline_label``
+    (always together: a date without a label clears the old label), in the same write as the
+    status; with the job already at ``status`` only the deadline is written. A past deadline is
+    allowed (recording one that went by). Whenever a note changed, the board and
+    ``tracker.xlsx`` are refreshed (:func:`landed_agent.views.refresh_views`).
+
     Raises:
-        VaultUsageError: ``future_date`` — ``--date`` after today in ``LANDED_TIMEZONE`` (exit 2).
+        VaultUsageError: ``future_date`` — ``--date`` after today in ``LANDED_TIMEZONE`` (exit 2);
+            ``deadline_label_without_date`` — ``--deadline-label`` without ``--deadline``.
     """
     flags = ui.app_context(ctx)
     settings = get_settings()
     vault = settings.paths
-    today = config_today()
-    if day is not None and day.date() > today:
-        raise VaultUsageError(
-            f"`--date {day.date().isoformat()}` 还没到，状态没有修改",
-            why=f"时间线日期是这次变化发生的那一天，不能晚于今天（{today.isoformat()}，"
-            f"时区 {settings.landed_timezone}）。",
-            fix="写实际发生的那一天，或去掉 `--date` 用今天；将来的面试或截止日写进笔记的 "
-            "`next_deadline`。",
-            code="future_date",
-            details={"date": day.date().isoformat(), "today": today.isoformat()},
-        )
+    extra = _deadline_fields(settings, day=day, deadline=deadline, label=deadline_label)
     before = vault_io.find_job(vault, ref)
     old = before.job.status
     when = _day(day)
@@ -1132,9 +1250,18 @@ def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
                 day=backdate,
                 force=force,
                 history=store,
+                extra=extra,
             )
     else:  # no-op, or an illegal transition that set_status rejects with the full explanation
-        record = vault_io.set_status(vault, str(before.path), status, note=note, day=backdate)
+        record = vault_io.set_status(
+            vault, str(before.path), status, note=note, day=backdate, extra=extra
+        )
+        if extra:  # the same status: only the deadline is written
+            record = vault_io.update_job(vault, str(record.path), **extra)
+    deadline_changed = bool(extra) and (
+        (before.job.next_deadline, before.job.next_deadline_label)
+        != (record.job.next_deadline, record.job.next_deadline_label)
+    )
     forced = changed and not can_transition(old, status)
     prefix = f"状态 {old.value} → {status.value}"
     entry = next(
@@ -1146,7 +1273,8 @@ def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         None,
     )
     job = record.job
-    refresh = board.try_refresh_board(vault) if changed else board.BoardRefresh()
+    wrote = changed or deadline_changed
+    refresh = views.refresh_views(vault) if wrote else views.NOT_REFRESHED
     data = {
         "job_id": job.job_id,
         "from": old.value,
@@ -1154,30 +1282,40 @@ def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         "changed": changed,
         "forced": forced,
         "applied_date": job.applied_date,
+        "next_deadline": job.next_deadline,
+        "next_deadline_label": job.next_deadline_label,
+        "deadline_changed": deadline_changed,
         "timeline_entry": entry.render() if (changed and entry) else None,
         "path": _rel(record.path, vault),
-        "board_refreshed": changed and refresh.warning is None,
-        "board_warning": refresh.warning,
-        "board_backup_path": _backup_rel(refresh.backup_path, vault),
+        **refresh.json_fields(vault),
+        "warnings": refresh.warnings(vault),
     }
 
     def human() -> None:
-        if not changed:
-            ui.print_info(f"「{_label(job)}」的状态已经是 {status_label(old)}，没有做任何修改。")
+        if not wrote:
+            unchanged = "截止日也没有变，" if extra else ""
+            ui.print_info(
+                f"「{_label(job)}」的状态已经是 {status_label(old)}，{unchanged}没有做任何修改。"
+            )
             return
-        ui.print_success(
-            f"已把「{_label(job)}」从 {status_label(old)} 改为 {status_label(job.status)}"
-        )
+        if changed:
+            ui.print_success(
+                f"已把「{_label(job)}」从 {status_label(old)} 改为 {status_label(job.status)}"
+            )
+        else:
+            ui.print_success(
+                f"已更新「{_label(job)}」的截止日（状态仍是 {status_label(job.status)}）"
+            )
         _print_path(record.path, vault)
         if entry is not None:
             _print_detail("时间线", Text(entry.render()))
         if job.applied_date and before.job.applied_date is None:
             _print_detail("投递日期", Text(job.applied_date.isoformat()))
+        if deadline_changed:
+            _print_detail("截止/面试日", Text(_deadline_text(job, config_today(), label=True)))
         if forced:
             ui.print_warning("这次修改跳过了状态检查，时间线里已注明是手动改的。")
-        if refresh.warning:
-            ui.print_warning(refresh.warning, fix="稍后运行 `landed vault board` 重新生成看板。")
-        _print_board_backup(refresh.backup_path, vault)
+        views.print_refresh(refresh, vault)
         _next_step("", f"landed vault show {job.job_id}", " 查看完整时间线")
 
     ui.emit(data, json_mode=flags.json, human=human)

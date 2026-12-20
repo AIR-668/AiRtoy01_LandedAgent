@@ -163,8 +163,8 @@ def test_full_sync_follows_the_fixture_story(env: Settings) -> None:
     assert len(report.actions) == 7
     assert {p.message_id for p in report.pending} == PENDING_IDS
     assert report.dry_run is False
-    assert report.changed_jobs == 2  # Woodgrove, Globex
-    assert report.updated_jobs == 4  # + Litware (timeline line), Fabrikam (last e-mail)
+    assert report.changed_jobs == 3  # Woodgrove, Globex, Litware (Discovered → Applied)
+    assert report.updated_jobs == 4  # + Fabrikam (last e-mail)
 
     woodgrove = job(env, WOODGROVE)
     assert woodgrove.status is JobStatus.OA
@@ -184,7 +184,8 @@ def test_full_sync_follows_the_fixture_story(env: Settings) -> None:
     assert fabrikam.gmail_thread_id == "18ca1d7e44b09f30"
     assert fabrikam.last_email_date == date(2026, 12, 19)
 
-    assert job(env, LITWARE).status is JobStatus.DISCOVERED
+    litware = job(env, LITWARE)  # applied with a résumé of their own: no Tailored step
+    assert (litware.status, litware.applied_date) == (JobStatus.APPLIED, TODAY)
     assert job(env, TAILSPIN).status is JobStatus.OA  # the injection changed nothing
     assert job(env, ADATUM).status is JobStatus.REJECTED
     assert report.new_interviews == [FABRIKAM, WOODGROVE, GLOBEX]  # nearest date first
@@ -198,7 +199,11 @@ def test_full_sync_follows_the_fixture_story(env: Settings) -> None:
     assert (by_job[GLOBEX].stage, by_job[GLOBEX].invite_date) == ("Onsite", date(2027, 1, 6))
     assert (by_job[FABRIKAM].stage, by_job[FABRIKAM].invite_date) == ("Screen", date(2026, 12, 22))
     assert by_job[ADATUM].updated is False
-    assert by_job[LITWARE].blocked == ["Discovered 不能直接改为 Applied"]
+    assert (by_job[LITWARE].from_status, by_job[LITWARE].to_status) == (
+        JobStatus.DISCOVERED,
+        JobStatus.APPLIED,
+    )
+    assert by_job[LITWARE].blocked == []
 
 
 def test_actions_are_processed_oldest_first(env: Settings) -> None:
@@ -238,15 +243,36 @@ def test_timeline_format_and_status_history(env: Settings) -> None:
             assert not store.is_email_processed(message_id)
 
 
-def test_illegal_transition_only_adds_a_timeline_line(env: Settings) -> None:
+def test_a_confirmation_moves_a_discovered_job_to_applied(env: Settings) -> None:
+    """The user applied on the job site with a résumé of their own (no /tailor): the
+    confirmation records it like `vault set-status <id> Applied` would."""
     report = run(env, [BY_ID["m01-litware-confirm"]])
     action = report.actions[0]
-    assert (action.changed, action.blocked) == (False, "Discovered 不能直接改为 Applied")
+    assert (action.changed, action.blocked) == (True, None)
+    assert (action.from_status, action.to_status) == (JobStatus.DISCOVERED, JobStatus.APPLIED)
     litware = job(env, LITWARE)
-    assert litware.status is JobStatus.DISCOVERED
+    assert (litware.status, litware.applied_date) == (JobStatus.APPLIED, TODAY)
+    assert litware.last_email_date == TODAY
+    assert litware.gmail_thread_id == "t01-litware-confirm"
+    entry = "- **2026-12-19**：状态 Discovered → Applied：收到申请确认邮件"
+    assert entry in note_text(env, LITWARE)
+    with DedupStore(env.db_path) as store:
+        history = store.status_history(LITWARE)
+        assert [(h.from_status, h.to_status, h.source) for h in history] == [
+            ("Discovered", "Applied", "gmail")
+        ]
+
+
+def test_illegal_transition_only_adds_a_timeline_line(env: Settings) -> None:
+    vault_io.update_job(env.paths, LITWARE, status="Screen")  # past Applied: no way back
+    report = run(env, [BY_ID["m01-litware-confirm"]])
+    action = report.actions[0]
+    assert (action.changed, action.blocked) == (False, "Screen 不能直接改为 Applied")
+    litware = job(env, LITWARE)
+    assert litware.status is JobStatus.SCREEN
     assert litware.applied_date is None
     assert litware.last_email_date == TODAY
-    assert "- **2026-12-19**：收到申请确认邮件；状态未改（Discovered 不能直接改为 Applied）" in (
+    assert "- **2026-12-19**：收到申请确认邮件；状态未改（Screen 不能直接改为 Applied）" in (
         note_text(env, LITWARE)
     )
     with DedupStore(env.db_path) as store:
@@ -1786,6 +1812,19 @@ def test_the_onsite_step_then_the_offer_runs_as_pasted(env: Settings) -> None:
     lines = [(e.day, e.text) for e in vault_io.timeline_entries(note_text(env, job_id))]
     assert (date(2026, 12, 11), "状态 Screen → Onsite") in lines
     assert (date(2026, 12, 18), "状态 Onsite → Offer") in lines
+
+
+def test_a_discovered_job_needs_no_tailored_step() -> None:
+    """Discovered → Applied is legal (the user's own résumé): every way on goes through Applied
+    only, and a confirmation needs no step at all."""
+    assert email_sync._route(JobStatus.DISCOVERED, JobStatus.APPLIED) == []
+    assert email_sync._route(JobStatus.DISCOVERED, JobStatus.OA) == [JobStatus.APPLIED]
+    assert email_sync._route(JobStatus.DISCOVERED, JobStatus.OFFER) == [
+        JobStatus.APPLIED,
+        JobStatus.ONSITE,
+    ]
+    only = email_sync._only_from(JobStatus.APPLIED)
+    assert only == "（Applied 只能从 Discovered 或 Tailored 改过来）"
 
 
 _CATEGORY_CASES = [

@@ -37,7 +37,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import BaseModel, Field, ValidationError
 
-from landed_agent import doctor, ui, vault_io
+from landed_agent import doctor, ui, vault_io, views
 from landed_agent.config import Settings, VaultPaths
 from landed_agent.config import today as config_today
 from landed_agent.dedup_store import DedupStore, fingerprint, normalize_url, url_hash
@@ -221,7 +221,11 @@ class ScoutReport(BaseModel):
     ``tracked`` the notes the user already keeps for a posting found again (job ID → note path;
     marked seen, never changed, not counted in ``by_tier`` or ``top``). ``already_seen`` counts
     the jobs the seen store knew, ``in_vault`` those it did not know whose finished ``/scout``
-    note was found in the vault (see :class:`IngestResult`).
+    note was found in the vault (see :class:`IngestResult`). ``example_resume``: the scoring
+    profile came from the example ``Master_Resume.md`` (a ``warnings`` entry says to replace
+    it). ``board_refreshed`` / ``excel_refreshed``: the Kanban board / ``tracker.xlsx`` were
+    regenerated after new notes (:func:`landed_agent.views.refresh_views`; a failure is a
+    ``warnings`` entry with its fix).
     """
 
     dry_run: bool = False
@@ -250,6 +254,9 @@ class ScoutReport(BaseModel):
     incomplete: int = 0
     errors: dict[str, str] = Field(default_factory=dict)
     scoring_error: dict[str, Any] | None = None
+    example_resume: bool = False
+    board_refreshed: bool = False
+    excel_refreshed: bool = False
     warnings: list[str] = Field(default_factory=list)
     cost_usd: float = 0.0
     model: str | None = None
@@ -322,7 +329,8 @@ def build_profile_text(settings: Settings, prefs: JobPreferences) -> tuple[str, 
     """Candidate profile for scoring: Master Résumé body (no contact frontmatter) + notes.
 
     E-mails and phone numbers are redacted (the text may be sent to OpenAI). Returns the text and
-    warnings (missing / unreadable résumé).
+    warnings (missing / unreadable résumé, or still the example:
+    :func:`landed_agent.doctor.example_resume_warning`, the first entry).
     """
     warnings: list[str] = []
     parts: list[str] = []
@@ -333,6 +341,9 @@ def build_profile_text(settings: Settings, prefs: JobPreferences) -> tuple[str, 
         note = None
         warnings.append(f"无法读取 Master_Resume.md（{err.what}），技能分只能参考搜索关键词。")
     if note is not None:
+        example = doctor.example_resume_warning(path)
+        if example is not None:
+            warnings.append(f"{example[0]}。{example[1]}")
         headline = note.metadata.get("headline")
         if headline:
             parts.append(f"Headline: {_single_line(str(headline))}")
@@ -344,6 +355,11 @@ def build_profile_text(settings: Settings, prefs: JobPreferences) -> tuple[str, 
         parts.append("Candidate notes:\n" + prefs.notes)
     text = redact("\n\n".join(part for part in parts if part))
     return text[:_PROFILE_MAX], warnings
+
+
+def _example_resume(settings: Settings) -> bool:
+    """The scoring profile comes from the example ``Master_Resume.md`` (doctor's rule)."""
+    return doctor.example_resume_warning(settings.paths.master_resume) is not None
 
 
 def _inline(text: str | None, limit: int = _INLINE_MAX) -> str:
@@ -573,14 +589,13 @@ def _write_packet(
     return packet_path, scores_path, overwritable
 
 
-def _refresh_tracker(vault: VaultPaths, warnings: list[str]) -> None:
-    """Re-export the Excel tracker after new notes (best effort, never fails the run)."""
-    try:
-        from landed_agent.excel_exporter import export_tracker  # noqa: PLC0415 - optional step
-
-        export_tracker(vault)
-    except LandedError as err:
-        warnings.append(f"Excel 没有更新：{err.what}")
+def _refresh_views(report: ScoutReport, vault: VaultPaths) -> None:
+    """Regenerate the board and ``tracker.xlsx`` after new notes (never fails the run: a
+    problem is a warning with its fix, the notes stay written)."""
+    refresh = views.refresh_views(vault)
+    report.board_refreshed = refresh.board_refreshed
+    report.excel_refreshed = refresh.excel_refreshed
+    report.warnings.extend(refresh.warnings(vault))
 
 
 def _scoring_error(err: LandedError) -> dict[str, Any]:
@@ -1080,7 +1095,11 @@ def ingest(
     ]
 
 
-def _apply_ingest(report: ScoutReport, result: IngestResult, vault: VaultPaths) -> None:
+def _apply_ingest(
+    report: ScoutReport, result: IngestResult, vault: VaultPaths, *, refresh: bool = True
+) -> None:
+    """Add ``result`` to ``report``; with ``refresh``, new notes regenerate the board and the
+    tracker (:func:`_refresh_views`)."""
     for created in result.created:
         report.created.append(created.job_id)
         report.notes[created.job_id] = _rel(created.path, vault)
@@ -1095,8 +1114,8 @@ def _apply_ingest(report: ScoutReport, result: IngestResult, vault: VaultPaths) 
     report.failed += len(result.failed)
     report.incomplete += len(result.incomplete)
     report.warnings.extend(result.warnings)
-    if result.created:
-        _refresh_tracker(vault, report.warnings)
+    if result.created and refresh:
+        _refresh_views(report, vault)
 
 
 def _summarise_scores(
@@ -1256,8 +1275,12 @@ def run_scout(
     clock: Callable[[], float] = time.monotonic,
     on_progress: ProgressFn | None = None,
     min_interval_s: float = 2.0,
+    refresh_views: bool = True,
 ) -> ScoutReport:
     """Scrape (or load ``fixture``) → filter → dedupe → score → ingest.
+
+    New notes regenerate the Kanban board and ``tracker.xlsx`` unless ``refresh_views`` is
+    False (the morning brief refreshes them as its own steps).
 
     Raises:
         VaultError / SchemaValidationError: ``Job_Preferences.md`` is missing or invalid.
@@ -1305,6 +1328,7 @@ def run_scout(
         report.raw_path = _rel(raw, vault)
         profile_text, profile_warnings = build_profile_text(settings, prefs)
         report.warnings.extend(profile_warnings)
+        report.example_resume = _example_resume(settings)
         if resolved == "openai":
             client = llm or LLMClient(settings)
             scored = _score_openai(
@@ -1318,7 +1342,7 @@ def run_scout(
                 scored, settings=settings, store=seen, today=day, weights=prefs.scoring.weights
             )
             _summarise_scores(report, scored, ingested)
-            _apply_ingest(report, ingested, vault)
+            _apply_ingest(report, ingested, vault, refresh=refresh_views)
         if pending:
             packet, scores, _ = _write_packet(
                 pending,
@@ -1433,11 +1457,13 @@ def ingest_packet(
     scores: Path | None = None,
     store: DedupStore | None = None,
     today: date | None = None,
+    refresh_views: bool = True,
 ) -> ScoutReport:
     """Apply Claude's scores to a packet and ingest the result (``landed scout ingest``).
 
     ``scores`` defaults to the packet's ``scores_path`` (only when it lies inside
-    ``vault/.landed/``). Jobs without a score stay unscored and are not marked seen.
+    ``vault/.landed/``). Jobs without a score stay unscored and are not marked seen. New notes
+    regenerate the Kanban board and ``tracker.xlsx`` unless ``refresh_views`` is False.
 
     Raises:
         SchemaValidationError: packet or scores are malformed (exit 4).
@@ -1497,7 +1523,7 @@ def ingest_packet(
             scored, settings=settings, store=seen, today=day, weights=prefs.scoring.weights
         )
     _summarise_scores(report, scored, ingested)
-    _apply_ingest(report, ingested, vault)
+    _apply_ingest(report, ingested, vault, refresh=refresh_views)
     return report
 
 
@@ -1541,6 +1567,7 @@ def score_file(
     )
     profile_text, warnings = build_profile_text(settings, prefs)
     report.warnings.extend(warnings)
+    report.example_resume = _example_resume(settings)
     packet, scores, overwritable = _write_packet(
         jobs,
         settings=settings,

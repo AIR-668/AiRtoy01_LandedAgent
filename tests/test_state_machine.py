@@ -37,10 +37,17 @@ def test_any_non_terminal_can_exit(status: S) -> None:
     assert can_transition(status, S.GHOSTED)
 
 
+def test_discovered_can_go_straight_to_applied() -> None:
+    """v1.0: the user applies on the job site with a résumé of their own (no /tailor)."""
+    assert can_transition(S.DISCOVERED, S.APPLIED)
+    check_transition(S.DISCOVERED, S.APPLIED)
+    assert allowed_targets(S.DISCOVERED) == [S.TAILORED, S.APPLIED, S.REJECTED, S.GHOSTED]
+
+
 @pytest.mark.parametrize(
     ("a", "b"),
     [
-        (S.DISCOVERED, S.APPLIED),
+        (S.DISCOVERED, S.OA),
         (S.DISCOVERED, S.OFFER),
         (S.TAILORED, S.OA),
         (S.APPLIED, S.TAILORED),
@@ -61,7 +68,7 @@ def test_illegal_transitions_raise_with_fix(a: S, b: S) -> None:
 
 
 def test_force_overrides() -> None:
-    check_transition(S.DISCOVERED, S.APPLIED, force=True)
+    check_transition(S.DISCOVERED, S.OA, force=True)
 
 
 def test_ghosted_can_revive_and_rejected_is_terminal() -> None:

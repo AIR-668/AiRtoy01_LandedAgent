@@ -31,7 +31,7 @@ from rich.padding import Padding
 from rich.table import Table
 from rich.text import Text
 
-from landed_agent import cli_help, ui, vault_io
+from landed_agent import cli_help, ui, vault_io, views
 from landed_agent.config import Settings, VaultPaths, get_settings
 from landed_agent.config import today as config_today
 from landed_agent.dedup_store import DedupStore
@@ -687,10 +687,20 @@ def _print_next(report: SyncReport, *, fixture: bool) -> None:
         for command in prep:
             _print(Text(command, style="ld.cmd"), 4 + Text(_NEXT).cell_len)
     elif report.changed_jobs and not report.open_pending:
-        _next_step("`landed export excel` 更新 Excel 进度表")
+        # the board and tracker.xlsx are already regenerated (or a warning above says how)
+        _next_step("`landed vault list` 查看更新后的岗位")
 
 
-def _print_sync(report: SyncReport, vault: VaultPaths, today: date, *, fixture: bool) -> None:
+def _print_sync(
+    report: SyncReport,
+    vault: VaultPaths,
+    today: date,
+    *,
+    fixture: bool,
+    refresh: views.ViewsRefresh = views.NOT_REFRESHED,
+) -> None:
+    """The sync result; a view that was not refreshed is a warning with its fix (``refresh``'s
+    lines in ``report.warnings`` are printed from ``refresh`` instead, with the fix below)."""
     width = ui.get_console().width
     _headline(report)
     if report.jobs:
@@ -701,8 +711,11 @@ def _print_sync(report: SyncReport, vault: VaultPaths, today: date, *, fixture: 
         _print_blocked(report)
     if report.pending or report.open_pending:
         _print_pending(report, vault)
+    from_refresh = set(refresh.warnings(vault))
     for warning in report.warnings:
-        ui.print_warning(warning)
+        if warning not in from_refresh:
+            ui.print_warning(warning)
+    views.print_refresh(refresh, vault)
     _print_next(report, fixture=fixture)
 
 
@@ -770,6 +783,10 @@ def sync_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         today=today,
         use_llm=fixture is None and not no_llm,
     )
+    # job notes changed: regenerate the board and tracker.xlsx (a failure is only a warning)
+    wrote = not preview and report.updated_jobs > 0
+    refresh = views.refresh_views(settings.paths) if wrote else views.NOT_REFRESHED
+    report.warnings.extend(refresh.warnings(settings.paths))
     data: dict[str, Any] = {
         **report.model_dump(mode="json"),
         "changed_jobs": report.changed_jobs,
@@ -778,11 +795,14 @@ def sync_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         "fixture": str(fixture) if fixture is not None else None,
         "fixture_applied": fixture is not None and not preview,
         "prep_commands": _prep_lines(report),
+        **refresh.json_fields(settings.paths),
     }
     ui.emit(
         data,
         json_mode=flags.json,
-        human=lambda: _print_sync(report, settings.paths, today, fixture=fixture is not None),
+        human=lambda: _print_sync(
+            report, settings.paths, today, fixture=fixture is not None, refresh=refresh
+        ),
     )
 
 

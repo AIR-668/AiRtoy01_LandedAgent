@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
 import stat
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, ClassVar
+from types import SimpleNamespace
+from typing import Any, ClassVar, cast
 
 import pytest
 import typer
@@ -522,6 +524,26 @@ def test_new_job_json_and_duplicate_suffix(vault: VaultPaths) -> None:
     assert "原始 JD 还没有归档" in shown.stdout
 
 
+def test_new_job_salary(vault: VaultPaths) -> None:
+    """`--salary` is stored as `salary_range`, one line like every other text input; shown as
+    `vault show` shows it; a blank one stores nothing."""
+    result, data = run_json(
+        "vault", "new-job", "-c", "Wingtip Analytics", "-r", "Data Engineer",
+        "--salary", "$150k -\n$190k\t+ equity", "--date", "2026-12-19",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert data["job"]["salary_range"] == "$150k - $190k + equity"
+    assert data["board_refreshed"] is True and data["excel_refreshed"] is True
+    assert load_job(vault.root.parent / data["path"]).salary_range == "$150k - $190k + equity"
+    human = run(
+        "vault", "new-job", "-c", "Wingtip Analytics", "-r", "SRE", "--salary", "$150k - $190k"
+    )
+    assert human.exit_code == 0, human.output
+    assert "薪资  $150k–$190k" in human.stdout
+    _, blank = run_json("vault", "new-job", "-c", "Wingtip Analytics", "-r", "QA", "--salary", " ")
+    assert blank["job"]["salary_range"] is None
+
+
 def test_new_job_usage_and_validation_errors(vault: VaultPaths, tmp_path: Path) -> None:
     assert run("vault", "new-job", "--company", "X").exit_code == 2  # --role missing
     assert run("vault", "new-job", "-c", "X", "-r", "Y", "--score", "140").exit_code == 2
@@ -634,8 +656,16 @@ _OUTSIDE_JD_FOLDER = _COPYABLE + _NEVER_COPIED
 
 
 def _copy_line(jd: Path, vault: VaultPaths) -> str:
-    folder = cli_vault.jd_folder(vault)
+    folder = cli_vault.jd_folder(vault).resolve()
     return f"mkdir -p '{folder}' && cp '{jd}' '{folder}/'"
+
+
+def _powershell_line(jd: Path, vault: VaultPaths) -> str:
+    folder = cli_vault.jd_folder(vault).resolve()
+    return (
+        f"New-Item -ItemType Directory -Force -Path '{folder}' | Out-Null; "
+        f"Copy-Item -LiteralPath '{jd}' -Destination '{folder / jd.name}'"
+    )
 
 
 @pytest.mark.parametrize(
@@ -671,8 +701,10 @@ def test_new_job_refuses_a_jd_file_it_may_not_read(  # noqa: PLR0917 - fixtures 
     assert words in error["what"] + error["why"]
     if kind in _COPYABLE:
         assert _copy_line(jd, vault) in error["fix"]
+        assert _powershell_line(jd, vault) in error["fix"]
     else:  # never a command that would copy the refused file into the JD folder
         assert "cp " not in error["fix"] and "mkdir" not in error["fix"]
+        assert "Copy-Item" not in error["fix"] and "New-Item" not in error["fix"]
         assert "vault/.landed/jd/" in error["fix"]
     assert sorted(p.name for p in vault.jobs.iterdir()) == jobs_before
     assert not (vault.companies / "Northwind.md").exists()
@@ -695,6 +727,42 @@ def test_the_copy_fix_quotes_paths_with_spaces_and_quotes(
     source = str(jd).replace("'", "'\\''")
     assert f"cp '{source}' '{cli_vault.jd_folder(vault)}/'" in fix
     assert f"--jd-file '{cli_vault.jd_folder(vault) / jd.name}'" in fix
+    ps_source = str(jd).replace("'", "''")  # PowerShell doubles a quote inside '…'
+    assert f"Copy-Item -LiteralPath '{ps_source}' -Destination " in fix
+
+
+def test_powershell_quoting_doubles_every_single_quote() -> None:
+    assert cli_vault._ps_quote("C:/Users/Avery/JD notes") == "'C:/Users/Avery/JD notes'"
+    assert cli_vault._ps_quote("Avery's JD") == "'Avery''s JD'"
+    assert cli_vault._ps_quote("Avery’s ‘JD’") == "'Avery’’s ‘‘JD’’'"  # typographic quotes too
+
+
+def test_the_copy_fix_names_the_resolved_jd_folder(
+    vault: VaultPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy destination is the resolved JD folder (`Path.resolve()`: no `..` part, no link
+    in the vault path), and the copy is given for PowerShell too, where `mkdir -p … && cp`
+    does not work (Windows PowerShell 5.1 has no `&&`)."""
+    alias = tmp_path / "vault alias"  # the vault reached through a link, with a space
+    alias.symlink_to(vault.root, target_is_directory=True)
+    monkeypatch.setenv("LANDED_VAULT_PATH", str(alias))
+    reset_settings_cache()
+    assert cli_vault.jd_folder(get_settings().paths) == alias / ".landed" / "jd"
+    jd = tmp_path / "notes" / "Northwind SRE.md"
+    jd.parent.mkdir()
+    jd.write_text("SRE\n", encoding="utf-8")
+    result, data = run_json("vault", "new-job", "-c", "N", "-r", "SRE", "--jd-file", str(jd))
+    assert result.exit_code == 2, result.output
+    fix = data["error"]["fix"]
+    real = (vault.root / ".landed" / "jd").resolve()
+    assert str(alias) not in fix
+    assert f"mkdir -p '{real}' && cp '{jd}' '{real}/'" in fix
+    assert (
+        f"New-Item -ItemType Directory -Force -Path '{real}' | Out-Null; "
+        f"Copy-Item -LiteralPath '{jd}' -Destination '{real / jd.name}'"
+    ) in fix
+    assert f"--jd-file '{real / jd.name}'" in fix
+    assert fix.index("mkdir -p") < fix.index("Windows PowerShell") < fix.index("New-Item")
 
 
 @pytest.mark.parametrize("home", ["root", "vault-is-home"])
@@ -787,6 +855,8 @@ def test_the_copy_commands_print_whole_on_their_own_lines(
     copy = [line for line in lines if "mkdir -p" in line]
     assert len(copy) == 1 and _copy_line(jd, vault) in copy[0], result.stderr
     assert copy[0].strip().startswith("`mkdir -p")
+    powershell = [line for line in lines if "Copy-Item" in line]
+    assert len(powershell) == 1 and _powershell_line(jd, vault) in powershell[0], result.stderr
     flag = [line for line in lines if "--jd-file '" in line]
     assert len(flag) == 1 and f"'{cli_vault.jd_folder(vault) / jd.name}'" in flag[0]
 
@@ -844,13 +914,15 @@ def test_copy_is_suggested_for_a_jd_like_file(vault: VaultPaths, tmp_path: Path,
 
 
 def test_a_dot_dot_in_the_path_is_not_hidden(vault: VaultPaths, tmp_path: Path) -> None:
-    """Round 5: `..` is not a hidden folder; the copy command is still offered."""
+    """Round 5: `..` is not a hidden folder; the copy command is still offered, with the
+    source's folder resolved (the file keeps its name)."""
     (tmp_path / "notes" / "sub").mkdir(parents=True)
     (tmp_path / "notes" / "sre.md").write_text("SRE\n", encoding="utf-8")
     source = tmp_path / "notes" / "sub" / ".." / "sre.md"
     result, data = run_json("vault", "new-job", "-c", "N", "-r", "S", "--jd-file", str(source))
     assert result.exit_code == 2
-    assert _copy_line(source, vault) in data["error"]["fix"]
+    assert _copy_line(tmp_path / "notes" / "sre.md", vault) in data["error"]["fix"]
+    assert _powershell_line(tmp_path / "notes" / "sre.md", vault) in data["error"]["fix"]
 
 
 _PRIVATE_KEY = "-----BEGIN " + "OPENSSH PRIVATE" + " KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n"
@@ -1003,6 +1075,96 @@ def test_new_job_reads_a_jd_file_in_the_jd_folder(
     assert "- Go" in note
 
 
+# ── --jd-file on Windows (simulated: no dir_fd, no O_NOFOLLOW / O_DIRECTORY / O_NONBLOCK) ─────
+
+
+def _as_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake what `_open_jd` meets on Windows; any POSIX-only call would fail loudly."""
+    real_open = os.open
+
+    def windows_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: Any = None) -> int:
+        if dir_fd is not None:
+            raise NotImplementedError("dir_fd unavailable on this platform")
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(cli_vault.sys, "platform", "win32")
+    for name in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"):
+        monkeypatch.delattr(os, name)
+    monkeypatch.setattr(os, "open", windows_open)
+
+
+def _jd_with_link(vault: VaultPaths, kind: str) -> tuple[str, ...]:
+    """``jd/real/sre.md`` plus a link (or a file where a folder belongs) named by the parts."""
+    folder = cli_vault.jd_folder(vault)
+    real = folder / "real"
+    real.mkdir(parents=True)
+    (real / "sre.md").write_text("SRE\n", encoding="utf-8")
+    if kind == "folder-link":
+        (folder / "alias").symlink_to(real, target_is_directory=True)
+        return ("alias", "sre.md")
+    if kind == "file-link":
+        (folder / "alias.md").symlink_to(real / "sre.md")
+        return ("alias.md",)
+    (folder / "plain.md").write_text("x\n", encoding="utf-8")  # a file used as a folder
+    return ("plain.md", "sre.md")
+
+
+def test_windows_reads_a_jd_file_without_dir_fd(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jd = cli_vault.jd_folder(vault) / "notes" / "sre.md"
+    jd.parent.mkdir(parents=True)
+    jd.write_bytes("SRE · 值班\r\n- Go\n".encode())
+    settings = get_settings()
+    _as_windows(monkeypatch)
+    assert cli_vault._read_jd(jd, settings) == "SRE · 值班\n- Go\n"
+
+
+@pytest.mark.parametrize(
+    ("kind", "code"),
+    [("folder-link", errno.ELOOP), ("file-link", errno.ELOOP), ("file-as-folder", errno.ENOTDIR)],
+)
+def test_windows_never_follows_a_link_on_the_way(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch, kind: str, code: int
+) -> None:
+    parts = _jd_with_link(vault, kind)
+    _as_windows(monkeypatch)
+    with pytest.raises(OSError) as info:
+        cli_vault._open_jd(parts, vault)
+    assert info.value.errno == code
+
+
+def test_windows_refuses_a_swapped_in_link_with_the_same_error(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder swapped for a link after `_jd_parts` checked the path: the same refusal as on
+    macOS / Linux, naming the link."""
+    parts = _jd_with_link(vault, "folder-link")
+    jd = cli_vault.jd_folder(vault).joinpath(*parts)
+    settings = get_settings()
+    monkeypatch.setattr(cli_vault, "_jd_parts", lambda path, settings: parts)
+    with pytest.raises(cli_vault.VaultUsageError) as posix:
+        cli_vault._read_jd(jd, settings)
+    _as_windows(monkeypatch)
+    with pytest.raises(cli_vault.VaultUsageError) as windows:
+        cli_vault._read_jd(jd, settings)
+    assert windows.value.to_dict() == posix.value.to_dict()
+    assert windows.value.code == "jd_file_not_allowed"
+    assert "是符号链接，JD 文件夹里不能有链接" in windows.value.why
+
+
+def test_a_windows_junction_counts_as_a_link() -> None:
+    """lstat of a junction is a folder (no S_IFLNK); its reparse-point attribute gives it away."""
+    folder_mode = stat.S_IFDIR | 0o777
+    junction = SimpleNamespace(
+        st_mode=folder_mode, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+    folder = SimpleNamespace(st_mode=folder_mode, st_file_attributes=stat.FILE_ATTRIBUTE_DIRECTORY)
+    assert cli_vault._is_link(cast("os.stat_result", junction))
+    assert not cli_vault._is_link(cast("os.stat_result", folder))
+    assert not cli_vault._is_link(cast("os.stat_result", SimpleNamespace(st_mode=folder_mode)))
+
+
 def test_the_jd_folder_is_found_in_any_case(vault: VaultPaths) -> None:
     """Round 3, Minor 3: on a case-insensitive disk (macOS) `VAULT/…` is the vault, so
     `VAULT/99_Attachments/Receipts/…` is still outside the JD folder, and
@@ -1142,12 +1304,161 @@ def test_set_status_json(vault: VaultPaths, store: type[FakeStore]) -> None:
         "changed": True,
         "forced": False,
         "applied_date": "2026-12-12",
+        "next_deadline": "2026-12-24",  # the note's, unchanged without --deadline
+        "next_deadline_label": "OA 截止",
+        "deadline_changed": False,
         "timeline_entry": "- **2026-12-18**：状态 OA → Screen",
         "path": f"vault/02_Jobs/{TAILSPIN_FILE}",
         "board_refreshed": True,
         "board_warning": None,
         "board_backup_path": None,
+        "excel_refreshed": True,
+        "excel_warning": None,
+        "warnings": [],
     }
+
+
+LITWARE_ID = "litware-cloud-software-engineer-ii-storage-services-20261219"
+
+
+def test_set_status_discovered_to_applied(vault: VaultPaths, store: type[FakeStore]) -> None:
+    """v1.0: the user applied on the job site with a résumé of their own (no /tailor)."""
+    result, data = run_json(
+        "vault", "set-status", LITWARE_ID, "Applied", "--note", "官网投递", "--date", "2026-12-19"
+    )
+    assert result.exit_code == 0, result.output
+    assert (data["from"], data["to"], data["changed"], data["forced"]) == (
+        "Discovered",
+        "Applied",
+        True,
+        False,
+    )
+    assert data["applied_date"] == "2026-12-19"
+    assert data["timeline_entry"] == "- **2026-12-19**：状态 Discovered → Applied（官网投递）"
+    assert store.calls == [
+        {"job_id": LITWARE_ID, "from": "Discovered", "to": "Applied", "note": "官网投递"}
+    ]
+    assert "手动改" not in vault_io.find_job(vault, LITWARE_ID).path.read_text(encoding="utf-8")
+
+
+def test_set_status_writes_a_deadline_with_the_status(
+    vault: VaultPaths, store: type[FakeStore]
+) -> None:
+    """`--deadline` / `--deadline-label` land in the same write as the status; a past day is
+    fine for a deadline (only `--date` may not be in the future)."""
+    run("vault", "set-status", LITWARE_ID, "Applied", "--date", "2026-12-19")
+    result, data = run_json(
+        "vault", "set-status", LITWARE_ID, "OA",
+        "--deadline", "2026-12-01", "--deadline-label", "OA 截止\n90 分钟",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert (data["changed"], data["deadline_changed"]) == (True, True)
+    assert data["next_deadline"] == "2026-12-01"
+    assert data["next_deadline_label"] == "OA 截止 90 分钟"  # one line, like every text input
+    job = vault_io.find_job(vault, LITWARE_ID).job
+    assert (job.status.value, job.next_deadline, job.next_deadline_label) == (
+        "OA",
+        date(2026, 12, 1),
+        "OA 截止 90 分钟",
+    )
+    assert data["board_refreshed"] is True and data["excel_refreshed"] is True
+    human = run("vault", "set-status", LITWARE_ID, "Screen", "--deadline", "2027-01-08")
+    assert human.exit_code == 0, human.output
+    assert "截止/面试日  2027-01-08" in human.stdout
+    job = vault_io.find_job(vault, LITWARE_ID).job
+    assert (job.next_deadline, job.next_deadline_label) == (date(2027, 1, 8), None)  # pair
+
+
+def test_set_status_same_status_with_a_deadline_writes_only_the_deadline(
+    vault: VaultPaths, store: type[FakeStore]
+) -> None:
+    result, data = run_json(
+        "vault", "set-status", TAILSPIN_ID, "OA", "--deadline", "2026-12-27",
+        "--deadline-label", "OA 截止（延期）",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert (data["changed"], data["deadline_changed"], data["timeline_entry"]) == (
+        False,
+        True,
+        None,
+    )
+    assert data["board_refreshed"] is True and data["excel_refreshed"] is True
+    job = vault_io.find_job(vault, TAILSPIN_ID).job
+    assert (job.status.value, job.next_deadline) == ("OA", date(2026, 12, 27))
+    assert store.calls == []  # no status change: no history row
+    path = vault.jobs / TAILSPIN_FILE
+    before = path.read_bytes()
+    again = run(
+        "vault", "set-status", TAILSPIN_ID, "OA", "--deadline", "2026-12-27",
+        "--deadline-label", "OA 截止（延期）",
+    )  # fmt: skip
+    assert "截止日也没有变，没有做任何修改" in again.stdout
+    assert path.read_bytes() == before
+    shown = run("vault", "set-status", TAILSPIN_ID, "OA", "--deadline", "2026-12-28")
+    assert "已更新「Tailspin Payments · Senior Backend Engineer, Payments Core」的截止日" in (
+        shown.stdout
+    )
+
+
+def test_set_status_deadline_label_needs_a_date(vault: VaultPaths, store: type[FakeStore]) -> None:
+    path = vault.jobs / TAILSPIN_FILE
+    before = path.read_bytes()
+    result, data = run_json("vault", "set-status", TAILSPIN_ID, "Screen", "--deadline-label", "x")
+    assert result.exit_code == 2
+    error = data["error"]
+    assert error["code"] == "deadline_label_without_date"
+    assert "--deadline <YYYY-MM-DD>" in error["fix"]
+    assert error["details"] == {"option": "--deadline-label"}
+    assert path.read_bytes() == before and store.calls == []
+    bad = run("vault", "set-status", TAILSPIN_ID, "Screen", "--deadline", "27/12")
+    assert bad.exit_code == 2 and "YYYY-MM-DD" in bad.output
+
+
+def test_a_refused_change_keeps_the_deadline_in_its_commands(
+    vault: VaultPaths, store: type[FakeStore]
+) -> None:
+    path = vault.jobs / TAILSPIN_FILE
+    before = path.read_bytes()
+    result, data = run_json(
+        "vault", "set-status", TAILSPIN_ID, "Tailored", "--deadline", "2026-12-30",
+        "--deadline-label", "Onsite 面试",
+    )  # fmt: skip
+    assert result.exit_code == 1
+    extra = "--deadline 2026-12-30 --deadline-label 'Onsite 面试'"
+    assert (
+        f"`landed vault set-status {TAILSPIN_ID} Tailored --force {extra}`"
+        in (data["error"]["fix"])
+    )
+    assert path.read_bytes() == before  # nothing written, the deadline neither
+
+
+def test_set_status_refreshes_excel_and_survives_a_locked_tracker(
+    vault: VaultPaths, store: type[FakeStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The board and tracker.xlsx are regenerated after the write; `tracker.xlsx` open in
+    Excel (Windows: `file_in_use`) is a warning with its fix, the status change stays."""
+    from landed_agent import excel_exporter
+
+    vault.tracker_xlsx.unlink(missing_ok=True)
+    assert run("vault", "set-status", TAILSPIN_ID, "Screen").exit_code == 0
+    assert vault.tracker_xlsx.is_file()
+
+    def locked(_tmp: Path, target: Path) -> None:
+        raise vault_io._file_in_use_error(target, PermissionError(13, "in use"))
+
+    monkeypatch.setattr(excel_exporter, "replace_file", locked)
+    result, data = run_json("vault", "set-status", TAILSPIN_ID, "Onsite")
+    assert result.exit_code == 0, result.output
+    assert vault_io.find_job(vault, TAILSPIN_ID).job.status.value == "Onsite"
+    assert (data["board_refreshed"], data["excel_refreshed"]) == (True, False)
+    assert "tracker.xlsx" in data["excel_warning"]
+    [warning] = data["warnings"]
+    assert "landed export excel" in warning and "不用重跑这条命令" in warning
+    human = run("vault", "set-status", TAILSPIN_ID, "Offer")
+    assert human.exit_code == 0, human.output
+    assert "! Excel 没有更新：`tracker.xlsx` 正被 Excel 或别的程序打开" in human.stdout
+    assert "修复：关闭显示 `tracker.xlsx` 的 Excel" in human.stdout
+    assert [p.name for p in vault.exports.glob(".tracker-*")] == []
 
 
 def test_set_status_same_status_is_noop(vault: VaultPaths, store: type[FakeStore]) -> None:

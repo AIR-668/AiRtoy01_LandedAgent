@@ -11,11 +11,13 @@ from typing import Any, ClassVar
 
 import pytest
 import typer
+from openpyxl import load_workbook
 from typer.testing import CliRunner, Result
 
-from landed_agent import cli_resume, resume_engine, vault_io
+from landed_agent import board, cli_resume, resume_engine, vault_io
 from landed_agent.cli import LandedGroup, main
 from landed_agent.config import VaultPaths, get_settings, reset_settings_cache
+from landed_agent.excel_exporter import COLUMNS
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "vault_template"
@@ -362,6 +364,70 @@ def test_excel_failure_is_a_warning_not_a_failed_build(
     assert result.exit_code == 0, result.output
     assert data["status"] == "Tailored"
     assert any("Excel 没有更新" in w for w in data["warnings"])
+    assert data["excel_refreshed"] is False and data["excel_warning"].startswith("Excel 没有更新")
+    assert data["board_refreshed"] is True  # the board does not depend on the tracker
+
+
+def test_build_with_job_refreshes_the_board_and_the_tracker(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path]
+) -> None:
+    result, data = run_json(
+        "resume", "build", str(tailored_for(tmp_path, LITWARE_ID)), "--job", LITWARE_ID
+    )
+    assert result.exit_code == 0, result.output
+    assert data["board_refreshed"] is True and data["excel_refreshed"] is True
+    assert data["board_warning"] is None and data["excel_warning"] is None
+    record = vault_io.find_job(vault, LITWARE_ID)
+    board_text = board.board_path(vault).read_text(encoding="utf-8")
+    tailored_lane = board_text.split(f"## {board.lane_title(record.job.status)}\n", 1)[1]
+    assert board.card_line(record) in tailored_lane.split("\n## ", 1)[0]
+    sheet = load_workbook(vault.tracker_xlsx, read_only=True)["岗位总表"]
+    status_col = [spec.key for spec in COLUMNS].index("status")
+    rows = [row for row in sheet.iter_rows(values_only=True) if LITWARE_ID in row]
+    assert [row[status_col] for row in rows] == ["Tailored"]
+
+
+def own_master(vault: VaultPaths) -> None:
+    """The user replaced the example résumé (here: an address of their own, still fictional)."""
+    text = vault.master_resume.read_text(encoding="utf-8")
+    vault.master_resume.write_text(text.replace("@example.com", "@example.org"), encoding="utf-8")
+
+
+EXAMPLE_WARNING = (
+    "Master_Resume.md 仍是示例内容（虚构候选人）：简历和评分用的是示例里虚构候选人的经历"
+)
+
+
+def test_facts_warn_while_the_master_is_the_example(vault: VaultPaths) -> None:
+    result, data = run_json("resume", "facts")
+    assert result.exit_code == 0, result.output  # a warning, never an error
+    assert data["example_resume"] is True
+    assert data["warnings"][0].startswith(EXAMPLE_WARNING)
+    assert "换成你自己的经历和事实" in data["warnings"][0]
+    human = run("resume", "facts").stdout
+    assert EXAMPLE_WARNING in human and "`01_Profile_Base/Master_Resume.md`" in human
+
+    own_master(vault)
+    result, data = run_json("resume", "facts")
+    assert result.exit_code == 0 and data["example_resume"] is False
+    assert not any("Master_Resume.md" in w for w in data["warnings"])
+    assert EXAMPLE_WARNING not in run("resume", "facts").stdout
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_build_warns_while_the_master_is_the_example(
+    vault: VaultPaths, tmp_path: Path, fake_render: list[Path], own: bool
+) -> None:
+    def own_contact(d: dict[str, Any]) -> None:  # contact lines are copied from the master
+        d["contact"]["email"] = d["contact"]["email"].replace("@example.com", "@example.org")
+
+    if own:
+        own_master(vault)
+    path = tailored_for(tmp_path, LITWARE_ID, mutate=own_contact if own else None)
+    result, data = run_json("resume", "build", str(path), "--job", LITWARE_ID)
+    assert result.exit_code == 0, result.output
+    assert data["status"] == "Tailored" and data["example_resume"] is not own
+    assert any(w.startswith(EXAMPLE_WARNING) for w in data["warnings"]) is not own
 
 
 @pytest.mark.parametrize(

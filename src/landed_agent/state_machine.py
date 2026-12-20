@@ -4,9 +4,11 @@ Happy path::
 
     Discovered → Tailored → Applied → {OA, Screen, Onsite} → Offer
 
-Any non-terminal status may move to ``Rejected`` or ``Ghosted``; a ghosted application can come
-back to life when the company replies; an offer can still end as ``Rejected`` (declined or
-rescinded). Re-applying the current status is an allowed no-op.
+``Discovered → Applied`` is legal too: the user applied on the job site with a résumé of their
+own, without ``/tailor`` (``vault set-status <id> Applied``, or Gmail sync's application
+confirmation). Any non-terminal status may move to ``Rejected`` or ``Ghosted``; a ghosted
+application can come back to life when the company replies; an offer can still end as
+``Rejected`` (declined or rescinded). Re-applying the current status is an allowed no-op.
 """
 
 from __future__ import annotations
@@ -36,7 +38,8 @@ _EXITS = frozenset({_S.REJECTED, _S.GHOSTED})
 
 ALLOWED_TRANSITIONS: Mapping[JobStatus, frozenset[JobStatus]] = MappingProxyType(
     {
-        _S.DISCOVERED: frozenset({_S.TAILORED}) | _EXITS,
+        # Applied: the user applied with a résumé of their own (no /tailor)
+        _S.DISCOVERED: frozenset({_S.TAILORED, _S.APPLIED}) | _EXITS,
         _S.TAILORED: frozenset({_S.APPLIED}) | _EXITS,
         _S.APPLIED: frozenset({_S.OA, _S.SCREEN, _S.ONSITE}) | _EXITS,
         _S.OA: frozenset({_S.SCREEN, _S.ONSITE}) | _EXITS,
