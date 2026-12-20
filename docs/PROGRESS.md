@@ -306,7 +306,7 @@
 ### Stage 9：加固、走查与文档
 
 **分支**：`feature/e2e-tests`、`feature/docs-readme`（实际：审查后的修复分支 `fix/vault-apply`、`fix/ux-consistency`、`fix/resume-gmail`，清理分支 `chore/stage9-cleanup`，`chore/version-branch-model`，文档 `feature/docs-readme`）
-- [ ] `test` 分支跑端到端演练（假 vault）：scout(fixture) → tailor → apply(假表单) → sync-gmail(假邮件) → prep(假网页) → morning-brief → Excel
+- [x] `test` 分支跑端到端演练（假 vault）：scout(fixture) → tailor → apply(假表单) → sync-gmail(假邮件) → prep(假网页) → morning-brief → Excel（`tests/test_e2e.py`：2026-12-20 把 `test` 快进到 develop `798d6d8`，演练 2 项通过；`test` 上完整 CI：5663 通过 / 1 跳过，gitleaks 全历史无泄露）
 - [x] `security-reviewer` 全仓审计：`gitleaks detect` 全历史无泄露（每次 CI 都扫全历史）、`pip-audit` 无已知漏洞（2026-12-19）、权限最小化（`.claude/settings.json` 的收紧建议见「需要我手动做」#7，由你决定）
 - [x] `code-reviewer` 全仓审查，修复高优先级问题（按模块拆成 3 个修复分支，每轮都由独立复核员实测；简历 / Gmail 分支 12 轮）
 - [x] `ui-ux-designer` 全面走查（第 6 部分清单逐项打勾），修复问题（`fix/ux-consistency` 6 轮 + 清理分支；只能在真实 Obsidian 里确认的项目列在「需要我手动做」#3）
@@ -314,6 +314,7 @@
 - [x] 最终版 `CLAUDE.md`（产品运行时手册：Schema、命令、铁律、CLI 用法）
 
 **验收**：e2e 全通过；CI 绿灯；全历史无泄露；UI/UX 清单全部打勾。
+实际：e2e 全通过；CI 绿灯；全历史无泄露；UI/UX 清单中能在终端和临时 vault 里验证的项目全部通过，只能在真实 Obsidian 里看的项目列在「需要我手动做」#3。
 
 ### Stage 10：详细使用说明 + 正式发布 v1.0.0 + 交付报告
 
