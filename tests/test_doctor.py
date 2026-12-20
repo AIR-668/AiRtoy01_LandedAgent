@@ -7,6 +7,7 @@ import shlex
 import shutil
 import socket
 import sqlite3
+import zoneinfo
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
@@ -15,9 +16,10 @@ from typing import Any
 import pytest
 from rich.cells import cell_len
 
-from landed_agent import doctor
+from landed_agent import doctor, vault_io
 from landed_agent.config import Settings, get_settings, reset_settings_cache
 from landed_agent.doctor import Check, Probes, run_checks, summarize
+from landed_agent.errors import VaultError
 from landed_agent.llm import UsageLedger
 from landed_agent.scheduler import ScheduleStatus
 
@@ -51,6 +53,9 @@ def probes(**overrides: Any) -> Probes:
         renderers=lambda: ["weasyprint", "chromium"],
         schedule=schedule_state,
         developer_tools=lambda: True,
+        home_uv=lambda: None,
+        login_shell=lambda: "/bin/zsh",
+        system_zone=lambda: "America/Los_Angeles",
         python_version=(3, 12, 1),
         platform_name="darwin",
     )
@@ -93,7 +98,11 @@ def fill_profile(vault: Path) -> None:
     profile = vault / "01_Profile_Base"
     (profile / "Master_Resume.md").write_text("---\ntype: master_resume\n---\n## Summary\nReal.\n")
     (profile / "Applicant_Profile.json").write_text('{"first_name": "Robin"}', encoding="utf-8")
-    (profile / "Job_Preferences.md").write_text("---\ntype: job_preferences\n---\nMine.\n")
+    (profile / "Job_Preferences.md").write_text(
+        '---\ntype: job_preferences\nsearch:\n  keywords: ["platform engineer"]\n'
+        '  locations: ["Austin, TX"]\n---\nMine.\n',
+        encoding="utf-8",
+    )
 
 
 def project_root() -> Path:
@@ -211,6 +220,62 @@ def test_profile_files_that_are_still_the_example_are_warnings(vault: Path) -> N
     assert filled["applicant_profile"].level == "success"
 
 
+def test_missing_and_example_preferences_are_the_same_warning(vault: Path) -> None:
+    """`scout run` refuses both and nothing else stops: one level, saying what will not run."""
+    path = vault / "01_Profile_Base" / "Job_Preferences.md"
+    text = path.read_text(encoding="utf-8")
+    # one edited field (or comment) is not enough: these are still the example's searches
+    edited = "---\n# 我的偏好\n" + text.removeprefix("---\n").replace(
+        "hours_old: 72", "hours_old: 24"
+    )
+    path.write_text(edited, encoding="utf-8")
+    example = checks_for(get_settings())["job_preferences"]
+    path.unlink()
+    missing = checks_for(get_settings())["job_preferences"]
+    assert example.level == missing.level == "warning"
+    assert example.detail == (
+        "Job_Preferences.md 仍用示例的关键词和城市（虚构候选人）：/scout 和晨报的岗位雷达不会运行"
+    )
+    assert missing.detail == "未找到 Job_Preferences.md：/scout 和晨报的岗位雷达不会运行"
+    assert missing.fix == (
+        "cp -n vault/01_Profile_Base/Job_Preferences.example.md "
+        "vault/01_Profile_Base/Job_Preferences.md"
+    )
+    for check in (example, missing):
+        assert check.hint is not None and "关键词和城市" in check.hint
+        assert cell_len(check.hint) <= doctor.HINT_MAX_CELLS
+    (vault / "01_Profile_Base" / "Master_Resume.md").unlink()  # other profile files: still ✗
+    assert checks_for(get_settings())["master_resume"].level == "error"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "detail"),
+    [
+        ("keywords: [", "keywords: [[", "Job_Preferences.md 第 5 行附近的 YAML 写错了"),
+        ("hours_old: 72", "hours_old: 0", "Job_Preferences.md 有 1 处需要修改"),
+    ],
+    ids=["yaml", "field"],
+)
+def test_broken_preferences_are_errors(vault: Path, old: str, new: str, detail: str) -> None:
+    """What `scout run` stops on (exit 4) is ✗ here too, never 「已填写」."""
+    path = vault / "01_Profile_Base" / "Job_Preferences.md"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+    check = checks_for(get_settings())["job_preferences"]
+    assert check.level == "error"
+    assert check.detail == f"{detail}：/scout 和晨报的岗位雷达不会运行"
+    assert check.fix == "open 'obsidian://open?vault=vault&file=01_Profile_Base%2FJob_Preferences'"
+    assert check.hint is not None and cell_len(check.hint) <= doctor.HINT_MAX_CELLS
+
+
+def test_own_searches_in_the_example_layout_are_filled(vault: Path) -> None:
+    path = vault / "01_Profile_Base" / "Job_Preferences.md"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace('"backend engineer", ', ""), encoding="utf-8")
+    check = checks_for(get_settings())["job_preferences"]
+    assert (check.level, check.detail) == ("success", "Job_Preferences.md 已填写")
+
+
 def test_example_email_left_in_a_profile_is_a_warning(vault: Path) -> None:
     fill_profile(vault)
     path = vault / "01_Profile_Base" / "Applicant_Profile.json"
@@ -287,6 +352,15 @@ def test_missing_vault_is_an_error_with_the_setup_command(
         f"cp -Rn vault_template/. {shlex.quote(str(tmp_path / 'nowhere'))}/"
     )
     assert "master_resume" not in checks
+    # The same wording as every vault command (vault_io): what + why; the fix as a command.
+    shown = doctor._display_path(tmp_path / "nowhere", project_root())
+    assert checks["vault"].detail == f"vault 目录不存在：`{shown}`"
+    # The hint says what the fix does (doctor's rule), not why the vault is missing.
+    assert checks["vault"].hint == "按模板在 LANDED_VAULT_PATH 建好 vault，不覆盖已有内容"
+    assert cell_len(checks["vault"].hint) <= doctor.HINT_MAX_CELLS
+    with pytest.raises(VaultError) as caught:
+        vault_io.scan_jobs(get_settings().paths)
+    assert caught.value.what == vault_io.vault_missing_what(tmp_path / "nowhere")
 
 
 def test_missing_repository_vault_uses_setup(
@@ -294,7 +368,10 @@ def test_missing_repository_vault_uses_setup(
 ) -> None:
     monkeypatch.setenv("LANDED_VAULT_PATH", str(landed_home / "vault"))
     reset_settings_cache()
-    assert checks_for(get_settings())["vault"].fix == doctor.SETUP
+    check = checks_for(get_settings())["vault"]
+    assert check.fix == doctor.SETUP
+    assert check.hint == "按模板建好 vault，不覆盖已有内容"  # no LANDED_VAULT_PATH to point at
+    assert check.detail.startswith("vault 目录不存在：`")
 
 
 def test_missing_vault_directories_are_listed(vault: Path) -> None:
@@ -323,6 +400,120 @@ def test_core_failures_have_install_commands(vault: Path) -> None:
     assert "scout" in checks["extras"].detail
     assert checks["claude"].level == "warning"
     assert checks["claude"].fix == "curl -fsSL https://claude.ai/install.sh | bash"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (".local/bin", "/bin/zsh", "darwin", "~/.zshrc"),
+        (".cargo/bin", "/bin/bash", "darwin", "~/.bash_profile"),
+        (".local/bin", "/usr/bin/bash", "linux", "~/.bashrc"),
+        (".local/bin", "", "darwin", "~/.zshrc"),
+    ],
+)
+def test_uv_installed_but_not_on_path_gets_the_path_line(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: tuple[str, str, str, str]
+) -> None:
+    """uv's installer put uv in the home folder, but this shell does not search it: the fix
+    is the PATH line `setup.sh` prints, not a second install (a fake HOME, no real uv)."""
+    folder, shell, platform, rc = case
+    home = tmp_path / "fake_home"
+    (home / folder).mkdir(parents=True)
+    (home / folder / "uv").write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    checks = checks_for(
+        get_settings(),
+        which=lambda name: None if name == "uv" else f"/usr/local/bin/{name}",
+        home_uv=Probes().home_uv,  # the real probe, reading the fake HOME
+        login_shell=lambda: shell,
+        platform_name=platform,
+    )
+    uv = checks["uv"]
+    assert uv.level == "error"
+    assert uv.fix == f"echo 'export PATH=\"$HOME/{folder}:$PATH\"' >> {rc} && source {rc}"
+    assert_copyable(uv.fix)
+    assert f"$HOME/{folder}" in uv.detail and "PATH" in uv.detail
+    assert uv.hint is not None and cell_len(uv.hint) <= doctor.HINT_MAX_CELLS
+    script = (ROOT / "scripts" / "setup.sh").read_text(encoding="utf-8")
+    assert "echo 'export PATH=\\\"${uv_hint}:\\$PATH\\\"' >> ~/.zshrc && source ~/.zshrc" in script
+
+
+def test_uv_missing_from_a_fake_home_is_still_installed(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "empty_home"))
+    checks = checks_for(get_settings(), which=lambda _name: None, home_uv=Probes().home_uv)
+    assert checks["uv"].fix == "curl -LsSf https://astral.sh/uv/install.sh | sh"
+
+
+# ── time zone ───────────────────────────────────────────────────────────────────────────────
+
+
+def test_no_timezone_line_while_landed_timezone_is_the_default(vault: Path) -> None:
+    checks = checks_for(get_settings(), system_zone=lambda: "Asia/Shanghai")
+    assert "timezone" not in checks
+
+
+def test_landed_timezone_in_env_file_that_differs_from_the_system_warns(
+    vault: Path, landed_home: Path
+) -> None:
+    (landed_home / ".env").write_text("LANDED_TIMEZONE=Asia/Shanghai\n", encoding="utf-8")
+    reset_settings_cache()
+    check = checks_for(get_settings(), system_zone=lambda: "America/New_York")["timezone"]
+    assert check.level == "warning" and check.group == "Automation" and check.name == "时区"
+    assert (
+        check.detail == "晨报日期按 LANDED_TIMEZONE（Asia/Shanghai），系统时区是 America/New_York"
+    )
+    # the exact line for .env, set to the system zone; never "delete it" (that only falls back
+    # to a default zone, which hides the warning without fixing the dates)
+    assert check.fix == "open -e .env"
+    assert check.hint == "改成 LANDED_TIMEZONE=America/New_York"
+    assert "删" not in check.hint and "unset" not in check.hint
+
+
+def test_the_timezone_hint_fits_for_the_longest_zone_name(vault: Path, landed_home: Path) -> None:
+    (landed_home / ".env").write_text("LANDED_TIMEZONE=Asia/Shanghai\n", encoding="utf-8")
+    reset_settings_cache()
+    longest = max(zoneinfo.available_timezones(), key=len)
+    check = checks_for(get_settings(), system_zone=lambda: longest)["timezone"]
+    assert check.hint == f"改成 LANDED_TIMEZONE={longest}"
+    assert cell_len(check.hint) <= doctor.HINT_MAX_CELLS
+
+
+def test_landed_timezone_from_the_shell_gives_the_export_line(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shell's export wins over .env, so the fix is the export with the system zone."""
+    monkeypatch.setenv("LANDED_TIMEZONE", "Europe/Berlin")
+    reset_settings_cache()
+    check = checks_for(get_settings(), system_zone=lambda: "America/Los_Angeles")["timezone"]
+    assert check.level == "warning"
+    assert check.fix == "export LANDED_TIMEZONE=America/Los_Angeles"
+    assert check.hint is not None and "删" not in check.hint and "unset" not in check.fix
+    assert cell_len(check.hint) <= doctor.HINT_MAX_CELLS
+
+
+@pytest.mark.parametrize("system", ["America/New_York", "US/Eastern"])
+def test_landed_timezone_equal_to_the_system_zone_is_fine(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, system: str
+) -> None:
+    monkeypatch.setenv("LANDED_TIMEZONE", "America/New_York")
+    reset_settings_cache()
+    check = checks_for(get_settings(), system_zone=lambda: system)["timezone"]
+    assert check.level == "success"
+
+
+def test_unknown_system_zone_gives_no_timezone_line(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LANDED_TIMEZONE", "Asia/Tokyo")
+    reset_settings_cache()
+    assert "timezone" not in checks_for(get_settings(), system_zone=lambda: None)
+
+
+def test_system_zone_probe_reads_tz(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TZ", ":Europe/Paris")
+    assert doctor.Probes().system_zone() == "Europe/Paris"
 
 
 def test_programs_the_scheduled_run_cannot_find_are_warnings(vault: Path) -> None:
@@ -593,9 +784,10 @@ def test_python3_for_the_guard_hook(vault: Path) -> None:
 
 
 def test_gmail_token_scope_is_checked(vault: Path, landed_home: Path) -> None:
-    missing = checks_for(get_settings())["gmail"]
-    assert missing.level == "error"  # the same ✗ as `landed gmail status`
-    assert missing.fix == "open docs/USER_GUIDE.md"
+    never = checks_for(get_settings())["gmail"]
+    assert (never.level, never.ok) == ("info", True)  # optional: never set up is not broken
+    assert never.fix == "uv run landed setup gmail"
+    assert never.hint == "需要同步 Gmail 时再设置（只读授权）"  # the command is on 启用：
     write_token(landed_home, [READONLY])
     ok = checks_for(get_settings())["gmail"]
     assert (ok.level, ok.detail) == ("success", "已授权（只读 gmail.readonly）")
@@ -603,6 +795,40 @@ def test_gmail_token_scope_is_checked(vault: Path, landed_home: Path) -> None:
     wide = checks_for(get_settings())["gmail"]
     assert wide.level == "error"
     assert wide.fix == "uv run landed setup gmail --force"
+
+
+def test_gmail_set_up_but_broken_stays_an_error(vault: Path, landed_home: Path) -> None:
+    """Only "never set up" is optional: a token or credentials file that exists must work."""
+    (landed_home / "token.json").write_text("{not json", encoding="utf-8")
+    (landed_home / "token.json").chmod(0o600)
+    bad_token = checks_for(get_settings())["gmail"]
+    assert bad_token.level == "error"
+    assert bad_token.fix == "uv run landed setup gmail --force"
+    (landed_home / "token.json").unlink()
+    expired = {
+        "token": "fake-access-token",
+        "client_id": "landed-test.apps.googleusercontent.com",
+        "client_secret": "fake-" + "client-secret",
+        "scopes": [READONLY],
+        "expiry": "2020-01-01T00:00:00Z",
+    }
+    (landed_home / "token.json").write_text(json.dumps(expired), encoding="utf-8")
+    (landed_home / "token.json").chmod(0o600)
+    assert checks_for(get_settings())["gmail"].level == "error"  # expired, no refresh token
+    (landed_home / "token.json").unlink()
+    (landed_home / "credentials.json").write_text('{"web": {}}', encoding="utf-8")
+    assert checks_for(get_settings())["gmail"].level == "error"  # a Web client, not Desktop
+
+
+def test_fresh_install_without_gmail_is_healthy(vault: Path, landed_home: Path) -> None:
+    """A fresh setup.sh install (example profile, .env, no Gmail) exits 0: nothing is ✗."""
+    shutil.copy2(landed_home / ".env.example", landed_home / ".env")
+    reset_settings_cache()
+    result = run_checks(get_settings(), probes=probes(), today=TODAY, root=project_root())
+    summary = summarize(result)
+    assert [c.key for c in result if c.level == "error"] == []
+    assert summary["healthy"] is True
+    assert {c.key: c.level for c in result}["gmail"] == "info"
 
 
 # ── browser ─────────────────────────────────────────────────────────────────────────────────
@@ -625,7 +851,7 @@ def test_browser_checks(vault: Path) -> None:
     assert fallback["weasyprint"].level == "info"
     assert fallback["chrome_cdp"].level == "info"
     assert fallback["chrome_cdp"].detail == "求职 Chrome 没有打开（只有 /apply 需要）"
-    assert fallback["chrome_cdp"].fix == "bash scripts/launch_chrome.sh"
+    assert fallback["chrome_cdp"].fix == "uv run landed chrome launch"  # as `chrome status` says
 
 
 def test_default_cdp_probe_only_dials_loopback(monkeypatch: pytest.MonkeyPatch) -> None:

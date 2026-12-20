@@ -28,7 +28,7 @@ import typer
 from rich.cells import cell_len
 from rich.text import Text
 
-from landed_agent import doctor, notifier, runtime, scheduler, ui
+from landed_agent import cli_help, doctor, notifier, runtime, scheduler, ui
 from landed_agent.config import VaultPaths, get_settings, project_root
 from landed_agent.errors import ConfigError, ConfirmationRequired, ExternalServiceError, LandedError
 
@@ -250,9 +250,9 @@ def notify_test_command(
         typer.Option(
             "--channel",
             "-c",
-            metavar="CHANNEL",
-            help="macos | slack | feishu | discord | telegram (repeatable; default: "
-            "NOTIFY_CHANNELS). 只测试这些渠道。",
+            metavar="<渠道>",
+            help="只测试这些渠道，可重复；默认 NOTIFY_CHANNELS。Channels to test.\n\n"
+            f"{cli_help.CHOICES_LEAD}macos / slack / feishu / discord / telegram",
             callback=_validate_channels,
         ),
     ] = None,
@@ -348,8 +348,8 @@ def schedule_install_command(
         typer.Option(
             "--time",
             "-t",
-            metavar="HH:MM",
-            help="每天运行的本地时间（24 小时制）。Local time, 24h.",
+            metavar=cli_help.TIME,
+            help="每天运行的本地时间，24 小时制。Local time, 24h.",
         ),
     ] = scheduler.DEFAULT_TIME,
 ) -> None:

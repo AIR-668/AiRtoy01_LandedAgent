@@ -46,7 +46,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from landed_agent import board, notifier, ui, vault_io
+from landed_agent import board, db, notifier, ui, vault_io
 from landed_agent.config import Settings, VaultPaths
 from landed_agent.config import today as config_today
 from landed_agent.email_sync import PENDING_SECTION, SyncReport, sync_gmail
@@ -62,7 +62,15 @@ from landed_agent.logging_setup import redact
 from landed_agent.prep_builder import PrepReport, countdown_text, run_prep, safe_inline
 from landed_agent.runtime import is_headless
 from landed_agent.schemas import JobRecord, JobStatus, Tier
-from landed_agent.scout import ScoutReport, ingest_command, run_scout
+from landed_agent.scout import (
+    EXAMPLE_PREFERENCES,
+    ScoutReport,
+    failed_text,
+    ingest_command,
+    note_failures,
+    retry_text,
+    run_scout,
+)
 from landed_agent.search_client import no_key_fix, prep_fix
 from landed_agent.state_machine import allowed_targets
 
@@ -570,10 +578,10 @@ def read_costs(db_path: Path, day: date, *, today: date, budget_usd: float = 0.0
     """LLM spend of ``day`` by purpose + the month to ``today``, without changing the database.
 
     No migration and no write (unlike ``UsageLedger``): a missing file, a 0-byte file or a
-    database without ``llm_usage`` is $0 (nothing was spent yet). Without a ``-wal`` file the
-    database is opened ``immutable`` (SQLite creates no ``-wal`` / ``-shm``), otherwise
-    ``mode=ro`` (same rule as ``doctor``). A path that is not a regular file, or a database
-    that cannot be read, gives ``error`` (the cost is unknown) instead of raising.
+    database without ``llm_usage`` is $0 (nothing was spent yet). The database is opened with
+    :func:`landed_agent.db.open_readonly` (the same opener as ``doctor``). A path that is not a
+    regular file, or a database that cannot be read, gives ``error`` (the cost is unknown)
+    instead of raising.
     """
     summary = CostSummary(day=day, budget_usd=budget_usd)
     try:
@@ -585,12 +593,9 @@ def read_costs(db_path: Path, day: date, *, today: date, budget_usd: float = 0.0
         return summary.model_copy(update={"error": "not_a_file"})
     if not exists or empty:
         return summary
-    uri = db_path.resolve().as_uri()
-    wal = db_path.with_name(db_path.name + "-wal")
-    uri += "?mode=ro" if wal.exists() else "?immutable=1"
     month = today.replace(day=1).isoformat()
     try:
-        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+        with contextlib.closing(db.open_readonly(db_path)) as conn:
             rows = conn.execute(
                 "SELECT purpose, COALESCE(SUM(cost_usd), 0), COUNT(*), "
                 "COALESCE(SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), 0) "
@@ -601,8 +606,8 @@ def read_costs(db_path: Path, day: date, *, today: date, budget_usd: float = 0.0
                 "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_usage WHERE day >= ? AND day <= ?",
                 (month, today.isoformat()),
             ).fetchone()
-    except sqlite3.Error as exc:
-        if "no such table" in str(exc):
+    except (sqlite3.Error, OSError) as exc:  # OSError: replaced or removed since the checks
+        if isinstance(exc, sqlite3.Error) and "no such table" in str(exc):
             return summary
         return summary.model_copy(update={"error": type(exc).__name__})
     by_purpose = [(str(p), round(float(c), 8), int(n)) for p, c, n, _ in rows]
@@ -781,7 +786,7 @@ def _scout_info(
             return _ScoutInfo()
         data = step.data
         info = _ScoutInfo(
-            ran=step.status != "failed",
+            ran=step.status != "failed" and not data.get("not_run"),
             by_tier=data.get("by_tier"),
             unscored=int(data.get("unscored") or 0),
             packet_path=data.get("packet_path"),
@@ -1423,6 +1428,23 @@ def _error_step(name: str, label: str, err: LandedError, at: str, **extra: Any) 
     )
 
 
+def _example_preferences_step(err: LandedError, at: str) -> StepResult:
+    """The radar did not scrape: ``Job_Preferences.md`` is still the example (a fictional
+    candidate's searches). Skipped with a warning and the fix; the rest of the brief runs."""
+    return StepResult(
+        name="scout",
+        label=STEP_LABELS["scout"],
+        status="attention",
+        summary="已跳过：求职偏好还是示例内容（虚构候选人），没有抓取新岗位",
+        what=err.what,
+        why=err.why or None,
+        fix=_clean_fix(err.fix),
+        code=err.code,
+        at=at,
+        data={"not_run": True},
+    )
+
+
 def _crash_step(name: str, label: str, exc: Exception, at: str) -> StepResult:
     logger.warning("Morning brief step %s crashed (%s)", name, type(exc).__name__)
     what = f"意外错误 {type(exc).__name__}"
@@ -1484,29 +1506,52 @@ def _scout_step(report: ScoutReport, at: str) -> StepResult:
     # 「新岗位」 is reserved for the briefing's one number (job notes of today); the radar counts
     # postings it had not seen before.
     tiers = _tiers_text(dict(report.by_tier))
+    known = len(report.tracked) + report.in_vault  # postings with a note in the vault
     if report.dry_run:
         summary = f"预览：{report.new} 个没见过的岗位（未评分、未建笔记）"
     elif report.packet_path and report.unscored:
         summary = f"{report.unscored} 个没见过的岗位等待 Claude 评分"
         if report.created:
             summary = f"新建 {len(report.created)} 篇岗位笔记；" + summary
+    elif known and not report.scored and not report.failed:
+        # every posting it found already has a note (yours, or one /scout filed before the seen
+        # state was lost), as `scout` says it
+        summary = f"找到的 {known} 个岗位都已有你的笔记，没有改动"
     elif report.new:
         scored = f"评了 {report.new} 个没见过的岗位" + (f"（{tiers}）" if tiers else "")
-        summary = f"{scored}，新建 {len(report.created)} 篇岗位笔记"
+        # 「新建 0 篇岗位笔记」 is left out when the notes failed: the failure below says it
+        made = report.created or not report.failed
+        summary = scored + (f"，新建 {len(report.created)} 篇岗位笔记" if made else "")
+        if known:
+            summary += f"；{known} 个已有你的笔记，没有改动"
     else:
         summary = "没有抓到没见过的岗位"
-    problem = report.scoring_error or report.errors or report.warnings
+    what = None  # the first note that failed (never a silent daily failure: read-only 03_Companies)
+    if failures := note_failures(report):
+        more = len(failures) - 1
+        what = failures[0] + (f"（另有 {more} 个同样没写成）" if more else "")
+    if report.failed:  # the reason is shown with it: the run lines show summary + fix only
+        tail = f"：{what}" if what else "，下次运行会重试"
+        summary += f"；{failed_text(report.failed, report.incomplete)}{tail}"
+    problem = report.scoring_error or report.errors or report.warnings or report.failed
     status: StepStatus = "attention" if (problem or report.unscored) else "ok"
     fix = None
     if report.packet_path and report.unscored and not report.dry_run:
         fix = "在 Claude Code 里运行 `/morning-brief`（Claude 评分后导入）"
     if report.scoring_error:
         fix = str(report.scoring_error.get("fix") or fix or "") or None
+    if what:
+        which, then = retry_text(report.failed, report.incomplete)
+        retry = (
+            f"按上面的提示处理后重新运行 `landed scout run`，{which}{then}（明天的晨报也会重试）"
+        )
+        fix = "\n".join(line for line in (retry, fix) if line)
     return StepResult(
         name="scout",
         label=STEP_LABELS["scout"],
         status=status,
         summary=summary,
+        what=what,
         fix=fix,
         at=at,
         data={
@@ -1547,38 +1592,90 @@ def _notification(
 
 
 # A path inside an error message (absolute, ~, a Windows drive, or relative with a folder), with
-# its backticks; "/prep" or "A / B" are not paths. Notifications never carry them (8A rule).
+# its backticks or quotes; "/prep" or "A / B" are not paths. Notifications never carry them (8A).
 _PATH_PART = r"[^\s/\\`'\"，。；：、（）()]"
-_PATHS = (
+_QUOTED_PATHS = (
     # A path in backticks may hold spaces: the whole span is one path (`/prep x` is not one:
     # it needs a second separator before the first space).
     re.compile(r"`(?:(?:~|[A-Za-z]:)?[/\\][^\s`/\\]*[/\\]|[\w.-]+[/\\])[^`\n]*`"),
-    re.compile(rf"`?(?<![\w.])(?:~|[A-Za-z]:)?[/\\](?:{_PATH_PART}+[/\\])+{_PATH_PART}*`?"),
-    re.compile(rf"`?(?<![\w/.~])[\w.-]+(?:[/\\]{_PATH_PART}+)+`?"),
+    # The same in quotes ('…' as in an OSError message, "…").
+    re.compile(r"(['\"])(?:(?:~|[A-Za-z]:)?[/\\][^\s'\"/\\]*[/\\]|[\w.-]+[/\\])[^'\"\n]*\1"),
 )
+# An unquoted path may go on after a single space ("/Users/me/My Vault"): the next word belongs
+# to it unless it starts with CJK / full-width text, the path so far ends in a known file
+# extension, or the word ends a sentence (its trailing ".,;:!?" stays visible).
+_CJK = "\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef"
+_NEXT_WORD = re.compile(rf" (?![{_CJK}])({_PATH_PART}+(?:[/\\]{_PATH_PART}*)*)")
+# (pattern, separators a match needs before it may take in the words after it)
+_BARE_PATHS = (
+    # ~/x or C:\x: a path from its first segment on
+    (re.compile(rf"(?<![\w.])(?:~|[A-Za-z]:)[/\\]{_PATH_PART}+(?:[/\\]{_PATH_PART}*)*"), 1),
+    (re.compile(rf"`?(?<![\w.])[/\\](?:{_PATH_PART}+[/\\])+{_PATH_PART}*`?"), 2),
+    # "/My Vault/x": one top folder, then a spaced word with a separator ("/prep x" is no path)
+    (re.compile(rf"(?<![\w.])[/\\]{_PATH_PART}+(?= (?![{_CJK}]){_PATH_PART}+[/\\])"), 1),
+    (re.compile(rf"`?(?<![\w/.~])[\w.-]+(?:[/\\]{_PATH_PART}+)+`?"), 2),  # A/B stays as it is
+)
+_FILE_EXT = re.compile(
+    r"\.(?:md|json|jsonl|db|sqlite3?|xlsx?|csv|txt|pdf|log|html?|ya?ml|toml|plist|py|sh|png"
+    r"|jpe?g|docx?|zip|env|ics|eml|lock|ini|cfg)(?:-wal|-shm|-journal)?$",
+    re.IGNORECASE,
+)
+_SENTENCE_END = ".,;:!?"
+_STOP = _SENTENCE_END + "`"
 _HIDDEN_PATH = "（路径已隐藏）"
 
 
+def _path_end(text: str, end: int) -> int:
+    """Where a bare path that ends at ``end`` really ends, single spaces included."""
+    while not _FILE_EXT.search(text, max(0, end - 16), end) and text[end - 1] not in _STOP:
+        word = _NEXT_WORD.match(text, end)
+        if word is None:
+            break
+        token = word.group(1)
+        kept = token.rstrip(_SENTENCE_END)
+        if not kept:
+            break
+        end = word.start(1) + len(kept)
+        if kept != token:  # "…/My Vault." ends the sentence
+            break
+    return end
+
+
+def _hide_bare(text: str, pattern: re.Pattern[str], separators: int) -> str:
+    parts: list[str] = []
+    pos = 0
+    while (match := pattern.search(text, pos)) is not None:
+        end = match.end()
+        if len(re.findall(r"[/\\]", match.group(0))) >= separators:
+            end = _path_end(text, end)
+        parts += [text[pos : match.start()], _HIDDEN_PATH]
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def _scrub_paths(text: str, vault: VaultPaths | None = None) -> str:
-    """``text`` without file paths: a notification never carries the user's folders."""
+    """``text`` without file paths: a notification never carries the user's folders.
+
+    Paths in backticks or quotes are hidden whole. An unquoted path that holds single spaces
+    (``/Users/me/My Vault``) is hidden up to the first CJK text, sentence end or known file
+    extension (:func:`_path_end`), so its last word never leaks; English words right after an
+    unquoted folder may be hidden with it (the safe side).
+    """
     if vault is not None:
         for root in sorted({str(vault.root.resolve()), str(vault.root)}, key=len, reverse=True):
             text = text.replace(root, "vault")
-    for pattern in _PATHS:
+    for pattern in _QUOTED_PATHS:
         text = pattern.sub(_HIDDEN_PATH, text)
-    # An unquoted path with spaces is matched word by word: one path, one placeholder.
+    for pattern, separators in _BARE_PATHS:
+        text = _hide_bare(text, pattern, separators)
+    # Two paths in a row (or one split at a double space): one placeholder.
     return re.sub(rf"{_HIDDEN_PATH}(?:\s+{_HIDDEN_PATH})+", _HIDDEN_PATH, text)
 
 
 def _missing_vault(vault: VaultPaths) -> VaultError:
     """The same error every vault command gives for a missing vault (``vault_io``'s wording)."""
-    return VaultError(
-        f"vault 目录不存在：`{vault.root}`",
-        why="LANDED_VAULT_PATH 指向的目录还没有创建。",
-        fix="运行 `bash scripts/setup.sh`（会把 `vault_template/` 复制为 `vault/`），"
-        "或在 `.env` 中设置 LANDED_VAULT_PATH，然后运行 `landed config paths` 检查。",
-        details={"vault": str(vault.root)},
-    )
+    return vault_io.missing_vault_error(vault)
 
 
 def _error_notification(err: LandedError, vault: VaultPaths | None = None) -> notifier.Notification:
@@ -1719,7 +1816,10 @@ def run_morning_brief(  # noqa: PLR0912, PLR0915 - one linear pipeline, every st
             scout = run.scout(settings, day, dry_run)
             results.append(_scout_step(scout, at))
         except LandedError as err:
-            results.append(_error_step("scout", STEP_LABELS["scout"], err, at))
+            if err.code == EXAMPLE_PREFERENCES:
+                results.append(_example_preferences_step(err, at))
+            else:
+                results.append(_error_step("scout", STEP_LABELS["scout"], err, at))
         except Exception as exc:
             results.append(_crash_step("scout", STEP_LABELS["scout"], exc, at))
     else:

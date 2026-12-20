@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -96,14 +97,22 @@ def _guarded_gethostbyname_ex(host: str) -> Any:
     return _real_gethostbyname_ex(host)
 
 
+#: The local zone every test runs in. LANDED_TIMEZONE defaults to the computer's own zone, so
+#: without a fixed TZ the results would depend on where the suite runs (`TZ=Asia/Shanghai pytest`).
+TEST_TZ = "America/Los_Angeles"
+
+
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
-    """Fresh LANDED_HOME, no settings env vars, clean caches, no network (connect + DNS)."""
+    """Fresh LANDED_HOME, no settings env vars, clean caches, no network (connect + DNS), and
+    the same local time zone on every machine (tests that need another one set ``TZ``)."""
     home = tmp_path / "landed_home"
     home.mkdir()
     monkeypatch.setenv("LANDED_HOME", str(home))
     for name in (*ENV_NAMES, *_EXTRA_ENV):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TZ", TEST_TZ)
+    time.tzset()  # the C library (datetime.now().astimezone()) follows TZ too
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
     monkeypatch.setattr(socket.socket, "connect_ex", _guarded_connect_ex)
     monkeypatch.setattr(socket, "getaddrinfo", _guarded_getaddrinfo)

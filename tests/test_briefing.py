@@ -38,6 +38,7 @@ from landed_agent.llm import UsageLedger
 from landed_agent.prep_builder import PrepReport
 from landed_agent.schemas import JobNote
 from landed_agent.scout import ScoutReport, run_scout
+from tests.scout_support import FakeJobspy
 
 REPO = Path(__file__).resolve().parents[1]
 TEMPLATE = REPO / "vault_template"
@@ -663,6 +664,106 @@ def test_missing_gmail_token_is_a_skipped_step(env: Settings) -> None:
     assert "ℹ️ **Gmail 同步** 08:02 · 已跳过：" in runs and "`landed setup gmail`" in runs
 
 
+def test_example_preferences_skip_the_radar_with_a_warning(env: Settings) -> None:
+    """`env` holds the untouched example Job_Preferences.md: the real radar refuses to scrape
+    (nothing is requested), the step is a warning with the fix, the brief is still written."""
+    rec = Recorder()
+    fake = FakeJobspy()
+
+    def real_scout(settings: Settings, day: date, dry_run: bool) -> ScoutReport:
+        return run_scout(settings, today=day, dry_run=dry_run, scrape_fn=fake, backend="claude")
+
+    result = run_morning_brief(
+        env, today=TODAY, now=now(env), runners=runners(rec, scout=real_scout)
+    )
+    scout_step = next(step for step in result.steps if step.name == "scout")
+    assert scout_step.status == "attention" and scout_step.code == "example_preferences"
+    assert scout_step.summary == "已跳过：求职偏好还是示例内容（虚构候选人），没有抓取新岗位"
+    assert briefing.step_level(scout_step) == "warning"
+    assert scout_step.fix is not None and "Job_Preferences.md" in scout_step.fix
+    assert fake.calls == [] and result.scout is None
+    assert result.briefing.written
+    assert not briefing._scout_info(None, result.steps, env.paths).ran  # "没有运行", not "没找到"
+    runs = section(env, "运行记录")
+    assert "**岗位雷达** 08:02 · 已跳过：求职偏好还是示例内容" in runs
+
+
+HALF_WRITTEN = (
+    "「Contoso Payments · Senior Backend Engineer, Payments」的岗位笔记已写入 "
+    "`02_Jobs/2026-12-19_Contoso-Payments_Senior-Backend-Engineer-Payments.md`，"
+    "公司笔记没写成：磁盘已满。"
+)
+
+
+@pytest.mark.parametrize(
+    ("report", "summary"),
+    [
+        pytest.param(
+            ScoutReport(new=2, tracked={"contoso-x": "02_Jobs/x.md"}, in_vault=1),
+            "找到的 2 个岗位都已有你的笔记，没有改动",
+            id="only-tracked",  # one of yours + one /scout filed before the seen DB was lost
+        ),
+        pytest.param(
+            ScoutReport(
+                new=3,
+                scored=2,
+                created=["tailspin-x"],
+                by_tier={"A": 0, "B": 1, "C": 1, "Skip": 0},
+                tracked={"contoso-x": "02_Jobs/x.md"},
+            ),
+            "评了 3 个没见过的岗位（B 1 · C 1），新建 1 篇岗位笔记；1 个已有你的笔记，没有改动",
+            id="some-tracked",
+        ),
+    ],
+)
+def test_the_radar_says_when_postings_already_have_your_notes(
+    report: ScoutReport, summary: str
+) -> None:
+    step = briefing._scout_step(report, "08:02")
+    assert step.summary == summary and step.status == "ok"
+
+
+def test_a_note_the_radar_could_not_finish_says_what_and_how_to_retry() -> None:
+    report = ScoutReport(
+        new=3,
+        scored=2,
+        created=["tailspin-x"],
+        by_tier={"A": 0, "B": 1, "C": 1, "Skip": 0},
+        failed=2,
+        incomplete=2,
+        warnings=[
+            HALF_WRITTEN,
+            HALF_WRITTEN.replace("Contoso", "Fabrikam"),
+            "技能分只能参考搜索关键词。",
+        ],
+    )
+    step = briefing._scout_step(report, "08:02")
+    assert step.status == "attention"
+    assert step.what == HALF_WRITTEN + "（另有 1 个同样没写成）"
+    assert step.summary.endswith(f"；2 个 A/B 岗位的笔记没写完：{step.what}")
+    assert step.fix == (
+        "按上面的提示处理后重新运行 `landed scout run`，没写完的笔记会接着写完"
+        "（明天的晨报也会重试）"
+    )
+
+
+def test_no_note_filed_is_said_without_zero_new_notes() -> None:
+    never = "没有为「Contoso Payments · Senior Backend Engineer, Payments」创建笔记：磁盘已满。"
+    report = ScoutReport(
+        new=3, scored=1, by_tier={"A": 0, "B": 0, "C": 1, "Skip": 0}, failed=2, warnings=[never]
+    )
+    step = briefing._scout_step(report, "08:02")
+    assert step.summary == f"评了 3 个没见过的岗位（C 1）；2 个 A/B 岗位没能建笔记：{never}"
+    assert "新建 0" not in step.summary
+    assert step.fix is not None and "没建成笔记的岗位会重试" in step.fix
+
+
+def test_postings_the_seen_store_knew_are_not_called_your_notes() -> None:
+    """`already_seen` (the seen store knew them; C / Skip have no note) is not 「已有你的笔记」."""
+    step = briefing._scout_step(ScoutReport(new=2, already_seen=2), "08:02")
+    assert "已有你的笔记" not in step.summary
+
+
 def test_a_crashing_step_never_stops_the_others(env: Settings) -> None:
     rec = Recorder()
 
@@ -787,6 +888,44 @@ def test_error_notification_never_carries_local_paths(env: Settings) -> None:
         VaultError("无法写入 `/Users/someone/My Vault/x.md`：/Users/a b/c.md 只读。")
     )
     assert spaced.lines[0] == "发生了什么：无法写入 （路径已隐藏）：（路径已隐藏） 只读"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Stage 9: an unquoted path with spaces no longer leaks its last word.
+        ("无法打开 /Users/someone/My Vault", "无法打开 （路径已隐藏）"),
+        ("无法打开 /Users/someone/My Vault 只读", "无法打开 （路径已隐藏） 只读"),
+        ("无法打开 /Users/someone/My Vault，请检查", "无法打开 （路径已隐藏），请检查"),
+        ("Cannot open /Users/someone/My Vault.", "Cannot open （路径已隐藏）."),
+        ("文件 /Users/someone/Job Search 2026/tracker.xlsx 被占用", "文件 （路径已隐藏） 被占用"),
+        ("/Users/someone/My Vault/x.md is read-only", "（路径已隐藏） is read-only"),
+        ("~/My Vault 不存在", "（路径已隐藏） 不存在"),
+        ("~/My Vault/05 Daily/x.md 不存在", "（路径已隐藏） 不存在"),
+        ("/My Vault/x.md 只读", "（路径已隐藏） 只读"),
+        ("C:\\Users\\someone\\My Docs\\x.md 只读", "（路径已隐藏） 只读"),
+        ("vault/02_Jobs/My Note.md 损坏", "（路径已隐藏） 损坏"),
+        (
+            "[Errno 2] No such file: '/Users/someone/My Vault'",
+            "[Errno 2] No such file: （路径已隐藏）",
+        ),
+        ('打不开 "/Users/someone/My  Vault/x.md"', "打不开 （路径已隐藏）"),
+        # Not paths: unchanged.
+        ("运行 /prep 或 A / B 时出错。", "运行 /prep 或 A / B 时出错。"),
+        ("运行 /prep x 时出错", "运行 /prep x 时出错"),
+        ("~ is the home folder", "~ is the home folder"),
+        # "A/B" is hidden as before, but the words after it are not taken in.
+        ("A/B testing failed", "（路径已隐藏） testing failed"),
+    ],
+)
+def test_scrub_paths_hides_unquoted_paths_with_spaces(text: str, expected: str) -> None:
+    assert briefing._scrub_paths(text) == expected
+    assert "someone" not in briefing._scrub_paths(text)
+
+
+def test_scrub_paths_limits() -> None:
+    """Known limits: a spaced word in CJK after a folder stays visible (CJK ends a path)."""
+    assert briefing._scrub_paths("/Users/someone/My 文档 只读") == "（路径已隐藏） 文档 只读"
 
 
 def test_error_notification_title_fits_the_macos_subtitle(env: Settings) -> None:

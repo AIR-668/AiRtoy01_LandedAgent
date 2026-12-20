@@ -50,6 +50,7 @@ from landed_agent.errors import (
     VaultError,
 )
 from landed_agent.schemas import (
+    NOTE_CSSCLASSES,
     CompanyNote,
     JobNote,
     JobRecord,
@@ -71,11 +72,14 @@ __all__ = [
     "SECTION_DIAGNOSIS",
     "SECTION_JD",
     "SECTION_TIMELINE",
+    "VAULT_MISSING_FIX",
+    "VAULT_MISSING_WHY",
     "Note",
     "ValidationIssue",
     "ValidationReport",
     "append_timeline",
     "atomic_write_text",
+    "code_span",
     "create_job_note",
     "create_new_text",
     "dump_frontmatter",
@@ -85,25 +89,32 @@ __all__ = [
     "filter_jobs",
     "find_job",
     "get_section",
+    "has_control_characters",
     "iter_job_files",
     "job_filename",
+    "job_heading",
     "list_jobs",
     "load_job",
     "make_job_id",
+    "missing_vault_error",
     "neutralize_markdown",
+    "plain_label",
     "read_note",
     "render_note",
     "replace_section",
     "replace_section_block",
+    "safe_label",
     "scan_jobs",
     "section_block_markers",
     "set_section",
     "set_section_block",
     "set_status",
+    "shell_quote",
     "slugify",
     "timeline_entries",
     "update_job",
     "validate_vault",
+    "vault_missing_what",
     "write_note",
 ]
 
@@ -320,9 +331,65 @@ def _split_frontmatter(text: str) -> tuple[str | None, str]:
     return match.group("yaml"), text[match.end() :]
 
 
+def _bad_value_key(raw: str) -> tuple[str, str, int] | None:
+    """``(key, value as written, file line)`` of the top-level key whose value YAML cannot build.
+
+    PyYAML raises a plain ``ValueError`` (no line mark) for a date that does not exist, such
+    as ``2026-02-30``. Each top-level block is loaded on its own to find the culprit; the base
+    loader (every scalar a string) then gives its key and the text as written.
+    """
+    grouped = _chunk_lines(raw)
+    if grouped is None:
+        return None
+    line = 2  # the first YAML line is line 2 of the file (after the opening `---`)
+    for leading, text in grouped[0]:
+        line += leading.count("\n")
+        try:
+            yaml.safe_load(text)
+        except (ValueError, TypeError):
+            try:
+                shown = yaml.load(text, Loader=yaml.BaseLoader)  # noqa: S506 - only str/list/dict
+            except yaml.YAMLError:
+                return None
+            if isinstance(shown, dict) and len(shown) == 1:
+                ((key, value),) = shown.items()
+                return str(key), _short(value), line
+            return None
+        except yaml.YAMLError:
+            return None
+        line += text.count("\n")
+    return None
+
+
+def _bad_value_error(raw: str, path: Path, exc: Exception) -> SchemaValidationError:
+    """The error for a frontmatter value YAML parses but cannot build (an impossible date)."""
+    found = _bad_value_key(raw)
+    field, value, line = found if found is not None else ("frontmatter", "", 0)
+    where = f"第 {line} 行 `{field}: {value}`" if found is not None else "frontmatter 中有一个值"
+    example = f"`{field}: 2026-12-19`" if found is not None else "`next_deadline: 2026-12-19`"
+    message = f"`{field}` 应为 YYYY-MM-DD 日期，而且这一天要真实存在（{exc}）"
+    fix = f"改成真实存在的日期（例如 {example}），没有就写 `null`"
+    return SchemaValidationError(
+        f"`{path.name}` 的 `{field}` 不是有效日期。",
+        why=f"{where}：应为 YYYY-MM-DD，而且这一天要真实存在（{exc}）。",
+        fix=fix + "，然后运行 `landed vault validate`。",
+        details={
+            "file": str(path),
+            "field": field,
+            "errors": [
+                ValidationIssue(path=path, field=field, message=message, fix=fix).model_dump(
+                    mode="json"
+                )
+            ],
+        },
+    )
+
+
 def _load_yaml(raw: str, path: Path) -> dict[str, Any]:
     try:
         data = yaml.safe_load(raw) if raw.strip() else {}
+    except (ValueError, TypeError) as exc:  # e.g. `next_deadline: 2026-02-30` (no such day)
+        raise _bad_value_error(raw, path, exc) from None
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f"第 {mark.line + 2} 行附近" if mark is not None else "frontmatter 中"
@@ -887,7 +954,7 @@ def _field_hint(field: str, kind: str) -> tuple[str, str]:  # noqa: PLR0911 - on
         )
     if field in {"company", "name"}:
         return "公司名不能为空", '写成 wikilink，例如 `company: "[[Tailspin Payments]]"`'
-    if field in {"tags", "domains"}:
+    if field in {"tags", "domains", "cssclasses"}:
         return "应为字符串列表", f"写成 `{field}: [a, b]`"
     return "格式不正确", f"参照 {_TEMPLATE_HINT} 或 `docs/dev/INTERFACES.md` §2 修改这个字段"
 
@@ -964,15 +1031,34 @@ def load_job(path: Path) -> JobNote:
 # ── listing ─────────────────────────────────────────────────────────────────────────────────
 
 
+#: Why a vault command fails when the vault folder is missing (also ``doctor``'s hint).
+VAULT_MISSING_WHY = "LANDED_VAULT_PATH 指向的目录还没有创建。"
+#: What to do about it (``doctor`` shows the matching shell command).
+VAULT_MISSING_FIX = (
+    "运行 `bash scripts/setup.sh`（会把 `vault_template/` 复制为 `vault/`），"
+    "或在 `.env` 中设置 LANDED_VAULT_PATH，然后运行 `landed config paths` 检查。"
+)
+
+
+def vault_missing_what(shown: Path | str) -> str:
+    """「vault 目录不存在：`…`」: the one wording for a missing vault (``shown`` is the path as
+    the caller displays it)."""
+    return f"vault 目录不存在：`{shown}`"
+
+
+def missing_vault_error(vault: VaultPaths) -> VaultError:
+    """The error every vault command (and the morning brief) raises for a missing vault."""
+    return VaultError(
+        vault_missing_what(vault.root),
+        why=VAULT_MISSING_WHY,
+        fix=VAULT_MISSING_FIX,
+        details={"vault": str(vault.root)},
+    )
+
+
 def _require_vault(vault: VaultPaths) -> None:
     if not vault.root.is_dir():
-        raise VaultError(
-            f"vault 目录不存在：`{vault.root}`",
-            why="LANDED_VAULT_PATH 指向的目录还没有创建。",
-            fix="运行 `bash scripts/setup.sh`（会把 `vault_template/` 复制为 `vault/`），"
-            "或在 `.env` 中设置 LANDED_VAULT_PATH，然后运行 `landed config paths` 检查。",
-            details={"vault": str(vault.root)},
-        )
+        raise missing_vault_error(vault)
 
 
 def _iter_notes(directory: Path) -> Iterator[Path]:
@@ -1035,12 +1121,29 @@ def list_jobs(
     return filter_jobs(records, status=status, tier=tier, company=company)
 
 
+def _raw_job_id(path: Path) -> Any:
+    """``job_id`` of a note whose frontmatter parses but whose values do not all build (an
+    impossible date): read with the base loader, every value a string. ``None`` otherwise."""
+    try:
+        raw, _ = _split_frontmatter(path.read_bytes().decode("utf-8").removeprefix("\ufeff"))
+        data = yaml.load(raw or "", Loader=yaml.BaseLoader)  # noqa: S506 - only str/list/dict
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    return data.get("job_id") if isinstance(data, dict) else None
+
+
 def _peek_job_id(path: Path) -> str | None:
+    """The note's ``job_id``; a note with an impossible date still counts, so ``find_job`` names
+    it (and its problem) instead of saying no such job exists."""
     try:
         value = read_note(path).metadata.get("job_id")
-    except (SchemaValidationError, VaultError):
+    except SchemaValidationError:
+        value = _raw_job_id(path)
+    except VaultError:
         return None
-    return str(value).strip() if value not in (None, "") else None
+    if not isinstance(value, str | int) or isinstance(value, bool):
+        return None
+    return str(value).strip() or None
 
 
 def _job_id_index(vault: VaultPaths) -> dict[str, list[Path]]:
@@ -1286,6 +1389,104 @@ def neutralize_markdown(text: str) -> str:
     return _SCRIPT_SCHEME.sub(r"\1\\:", text)
 
 
+# ── untrusted one-line labels (cards, briefing lines, headings) ────────────────────────────
+
+# Characters with a meaning in a wikilink alias, a Kanban card, Dataview, Templater or Tasks are
+# swapped for a look-alike (never deleted silently, so "C#" stays readable as "C＃").
+_LABEL_MAP = str.maketrans(
+    {
+        "[": "(",
+        "]": ")",
+        "{": "(",
+        "}": ")",
+        "|": "/",
+        "\\": "/",
+        "#": "＃",
+        "^": "＾",
+        "`": "'",
+        "<": "‹",
+        ">": "›",
+        "%": "％",
+        "$": "＄",
+        "=": "＝",
+    }
+)
+# Tasks signifiers (and the 📆 / 🗓️ due-date variants Dataview reads) would turn a card into a
+# dated or prioritised task in every Tasks / Dataview query.
+_TASK_SIGNIFIERS = re.compile(
+    "[\U0001f4c5\U0001f4c6\U0001f5d3⏳\U0001f6eb✅➕❌\U0001f501\U0001f53a⏫\U0001f53c\U0001f53d⏬"
+    "\U0001f194⛔\U0001f3c1]\ufe0f?"
+)
+_INVISIBLE = re.compile("[\u200b\u200e\u200f\u2060\ufeff]")
+_TRAILING_PUNCT = " ,;:·-/–—、，；："
+# A company name with one of these is shown as plain text in a job note's H1 instead of a raw
+# ``[[link]]`` (the board switches to a Markdown link for the same characters).
+_LINK_TARGET_RISKY = re.compile(r"[`%$={}<>~\\\x00-\x1f\x7f]|::")
+
+
+def _cut(text: str, limit: int) -> str:
+    """``text`` capped at ``limit`` characters (``…`` included), at a word boundary if possible."""
+    if limit <= 1 or len(text) <= limit:
+        return text if len(text) <= limit else "…"
+    head = text[: limit - 1]
+    if text[limit - 1] != " ":
+        space = head.rfind(" ")
+        if space >= limit // 3:
+            head = head[:space]
+    return head.rstrip(_TRAILING_PUNCT) + "…"
+
+
+def shell_quote(value: str | Path) -> str:
+    """``value`` single-quoted for a POSIX shell (also when it has spaces or quotes)."""
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def has_control_characters(text: str) -> bool:
+    """A control or format character (Unicode ``Cc`` / ``Cf``): a newline or tab would break a
+    one-line command, a bidi control (U+202E) would reorder it. ``ui.escape_controls`` writes
+    these out in the terminal (C0, DEL, C1 and the bidi controls are all ``Cc`` / ``Cf``)."""
+    return any(unicodedata.category(char) in {"Cc", "Cf"} for char in text)
+
+
+def code_span(command: str) -> str:
+    """``command`` as an inline code span for a message, on a line of its own.
+
+    The message renderer keeps a backtick span on one line; a command that itself holds a
+    backtick (a file name, a note) is shown without the span instead, since its backtick would
+    end the span early.
+    """
+    return command if "`" in command else f"`{command}`"
+
+
+def safe_label(text: str, *, limit: int | None = None) -> str:
+    """Untrusted text as one harmless line for a link alias, a card or a table cell.
+
+    The result has no line break, no ``[`` / ``]`` / ``|`` (cannot close a wikilink or a table
+    cell), no ``#`` tag, no ``^`` block id, no ``{`` (no Kanban ``@{date}``), no backtick or
+    ``=`` (no Dataview inline query), no ``<`` / ``%`` (no HTML, Templater or ``%%`` comment) and no
+    Tasks signifier emoji. :func:`neutralize_markdown` then defangs URI schemes, ``::`` and
+    ``~~~`` runs. ``limit`` caps the length (``…`` at a word boundary).
+    """
+    plain = _INVISIBLE.sub("", single_line(str(text)))
+    plain = _TASK_SIGNIFIERS.sub("", plain).translate(_LABEL_MAP).replace("::", "：")
+    plain = " ".join(plain.split())
+    if limit is not None:
+        plain = _cut(plain, limit)
+    return neutralize_markdown(plain)
+
+
+def plain_label(text: str, *, limit: int | None = None) -> str:
+    """Untrusted text as one plain line for a notification or the terminal.
+
+    Line breaks, control / bidi characters and invisible marks are removed and whitespace
+    collapsed. Nothing is escaped: notification channels and the terminal show text, not
+    Markdown, so ``\\~`` or ``＃`` look-alikes would only be noise there. ``limit`` caps the
+    length (``…`` at a word boundary).
+    """
+    plain = " ".join(_INVISIBLE.sub("", single_line(str(text))).split())
+    return _cut(plain, limit) if limit is not None else plain
+
+
 def _quote_jd(markdown: str) -> str:
     """The JD inside a folded ``> [!quote]- 原始 JD`` callout; *every* line is quoted.
 
@@ -1302,7 +1503,30 @@ def _quote_jd(markdown: str) -> str:
     return "\n".join(["> [!quote]- 原始 JD", *quoted])
 
 
+def job_heading(job: JobNote) -> str:
+    """The text of a new job note's H1: ``<role> @ [[<Company>]]``, both parts neutralised.
+
+    Role and company come from scraped postings (untrusted): the role and a link alias go
+    through :func:`safe_label` (no ``[[`` / ``]]`` / ``|``, ``#tag``, backtick, ``$=``, ``<img>``,
+    ``%%`` …). The link target is the cleaned company name (``clean_company_name`` already drops
+    ``[]|#^`%<>``); a name that still holds a character with a meaning in Dataview, Templater or
+    math (`` $ = { } ~ \\ ``) is written as plain neutralised text instead of a link (the
+    frontmatter ``company`` keeps the link).
+    """
+    role = safe_label(job.role) or "—"
+    company = job.company.strip()
+    inner = company[2:-2] if company.startswith("[[") and company.endswith("]]") else company
+    name = wikilink_target(company)
+    alias = safe_label(inner.split("|", 1)[1]) if "|" in inner else ""
+    if not name or _LINK_TARGET_RISKY.search(name):
+        shown = alias or safe_label(name) or "—"
+    else:
+        shown = f"[[{name}|{alias}]]" if alias else f"[[{name}]]"
+    return f"{role} @ {shown}"
+
+
 def _render_sections(heading: str, sections: Sequence[tuple[str, str]]) -> str:
+    """``heading`` must already be safe Markdown (see :func:`job_heading`, :func:`safe_label`)."""
     parts = ["\n", f"# {single_line(heading)}\n", "\n"]
     for position, (title, body) in enumerate(sections):
         parts.append(f"## {title}\n")
@@ -1321,9 +1545,11 @@ def create_job_note(
 ) -> Path:
     """Create ``02_Jobs/<date>_<Company>_<Role>.md`` for ``job`` and return its path.
 
-    The body is ``# <role> @ [[<Company>]]`` then 匹配度诊断 (``diagnosis``) · 邮件与状态时间线 ·
-    原始 JD 归档 (``jd_markdown``, every line quoted inside a folded ``[!quote]-`` callout). Both
-    texts are untrusted: they cannot add H2 sections (see :func:`_safe_markdown`).
+    The body is ``# <role> @ [[<Company>]]`` (:func:`job_heading`: role and company are
+    neutralised, so a scraped name cannot add a link, tag, HTML, comment or Dataview query) then
+    匹配度诊断 (``diagnosis``) · 邮件与状态时间线 · 原始 JD 归档 (``jd_markdown``, every line quoted
+    inside a folded ``[!quote]-`` callout). Both texts are untrusted: they cannot add H2 sections
+    (see :func:`_safe_markdown`). Notes written before Stage 9 keep their H1 as it is.
     ``discovered_date`` defaults to today and dates the file name. The file is created
     exclusively: an existing note of the same name is never overwritten (the new one gets a
     ``-2`` … suffix), even when two runs race.
@@ -1346,10 +1572,12 @@ def create_job_note(
         )
     if job.discovered_date is None:
         job = job.model_copy(update={"discovered_date": today or config_today()})
+    if job.cssclasses is None:  # Obsidian note styles, as the briefing and prep docs have
+        job = job.model_copy(update={"cssclasses": list(NOTE_CSSCLASSES)})
     day = job.discovered_date or (today or config_today())
     name = job_filename(day, job.company, job.role)
     content = _render_sections(
-        f"{job.role} @ {job.company}",
+        job_heading(job),
         [
             (SECTION_DIAGNOSIS, diagnosis),
             (SECTION_TIMELINE, ""),
@@ -1422,17 +1650,39 @@ def _coerce_status(value: JobStatus | str) -> JobStatus:
 
 
 def _transition_error(
-    err: InvalidTransitionError, job: JobNote, path: Path
+    err: InvalidTransitionError,
+    job: JobNote,
+    path: Path,
+    *,
+    note: str = "",
+    day: date | None = None,
 ) -> InvalidTransitionError:
+    """The state machine's error for this note: two example commands, each on its own line.
+
+    The commands repeat the ``--date`` and ``--note`` that were given (quoted), so the forced one
+    can be run as it is.
+    """
     current, target = err.details.get("from", ""), err.details.get("to", "")
     allowed = list(err.details.get("allowed", []))
-    example = (
-        f'，例如：`landed vault set-status {job.job_id} {allowed[0]} --note "…"`' if allowed else ""
+    command = f"landed vault set-status {job.job_id}"
+    extra = f" --date {day.isoformat()}" if day is not None else ""
+    if note:
+        # a backtick would end the code span early, a control character break or reorder the line
+        hidden = "`" in note or has_control_characters(note)
+        extra += ' --note "…"' if hidden else f" --note {shell_quote(note)}"
+    forced = (
+        f"确实要改成 {target}（例如手动纠错）时加上 `--force`，时间线会记录为 (manual override)：\n"
+        f"{code_span(f'{command} {target} --force{extra}')}"
+    )
+    fix = (
+        f"改成上面列出的状态之一，例如：\n{code_span(f'{command} {allowed[0]}{extra}')}\n{forced}"
+        if allowed
+        else f"这是终态，一般不需要再改。{forced}"
     )
     return InvalidTransitionError(
         err.what.rstrip("。") + "，笔记没有做任何修改。",
         why=err.why,
-        fix=err.fix + example,
+        fix=fix,
         title=f"无法修改「{job.company_name} · {job.role}」的状态",
         details={
             **err.details,
@@ -1470,6 +1720,8 @@ def set_status(
     timeline entry ``状态 Old → New（note）`` — plus `` (manual override)`` when ``force`` pushed
     through an otherwise illegal transition — in one atomic write, then calls
     ``history.record_status``. The same status is a no-op: nothing is written or recorded.
+    ``note`` is passed through :func:`safe_label` for the timeline (one line, no HTML, Dataview,
+    Templater or wikilink syntax); the history row keeps the text as given.
 
     ``day`` (default: today in LANDED_TIMEZONE) dates the timeline entry. The history row gets
     ``at=None`` ("now") for today, and noon of ``day`` in LANDED_TIMEZONE for a back-dated change,
@@ -1488,7 +1740,7 @@ def set_status(
     try:
         check_transition(current, target, force=force)
     except InvalidTransitionError as err:
-        raise _transition_error(err, job, doc.path) from None
+        raise _transition_error(err, job, doc.path, note=note, day=day) from None
     overridden = not can_transition(current, target)
     today = config_today()
     when = day or today
@@ -1499,8 +1751,9 @@ def set_status(
     updated = _revalidate(job, fields, doc.path)
     _apply_fields(doc, updated, fields)
     text = f"状态 {current.value} → {target.value}"
-    if note.strip():
-        text += f"（{note.strip()}）"
+    shown_note = safe_label(note)  # typed or copied text: no HTML, Dataview or wikilink syntax
+    if shown_note:
+        text += f"（{shown_note}）"
     if overridden:
         text += " (manual override)"
     content = _insert_timeline(doc.content, TimelineEntry(day=when, text=text))
@@ -1668,10 +1921,13 @@ def _norm_domains(domains: Iterable[str]) -> list[str]:
 
 
 def _company_body(name: str, *, overview: str = "", job_id: str | None = None) -> str:
-    """The §2.7 body; with ``job_id`` the empty sections say how to fill them (``/prep``)."""
+    """The §2.7 body; with ``job_id`` the empty sections say how to fill them (``/prep``).
+
+    The H1 is the company name through :func:`safe_label` (it may come from a scraped posting).
+    """
     hint = f"暂无，运行 `/prep {single_line(job_id)}` 补充。" if job_id else ""
     return _render_sections(
-        name,
+        safe_label(name) or "—",
         [
             (COMPANY_SECTIONS[0], overview or hint),
             (COMPANY_SECTIONS[1], COMPANY_JOBS_QUERY),
@@ -1725,7 +1981,9 @@ def ensure_company_note(
     }
     if not path.exists():
         fields: dict[str, Any] = {"careers_url": None, "ats": "other", **updates}
-        model = CompanyNote(name=company, domains=new_domains, **fields)
+        model = CompanyNote(
+            name=company, domains=new_domains, cssclasses=list(NOTE_CSSCLASSES), **fields
+        )
         note = Note(
             path=path,
             metadata=plain_value(model.model_dump()),

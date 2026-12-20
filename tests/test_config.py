@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import Callable, Iterator
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -74,7 +76,7 @@ def test_defaults(landed_home: Path) -> None:
     assert s.landed_vault_path == landed_home / "vault"
     assert s.landed_db_path is None
     assert s.db_path == landed_home / "vault" / ".landed" / "landed.db"
-    assert s.landed_timezone == "America/Los_Angeles"
+    assert s.landed_timezone == config.system_timezone()  # this computer's own zone
     assert s.openai_api_key is None
     assert s.openai_model_cheap == "gpt-6-luna"
     assert s.openai_embedding_model is None
@@ -179,6 +181,167 @@ def test_cache_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     assert get_settings().llm_daily_budget_usd == 2.0  # still cached
     reset_settings_cache()
     assert get_settings().llm_daily_budget_usd == 3.0
+
+
+@pytest.fixture
+def no_system_zone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """No ``TZ``, and ``/etc/localtime`` / ``/etc/timezone`` replaced by files under tmp."""
+    monkeypatch.delenv("TZ", raising=False)
+    monkeypatch.delenv("LANDED_TIMEZONE", raising=False)
+    monkeypatch.setattr(config, "LOCALTIME_LINK", tmp_path / "localtime")
+    monkeypatch.setattr(config, "TIMEZONE_FILE", tmp_path / "timezone")
+    reset_settings_cache()
+    return tmp_path
+
+
+def test_default_timezone_is_the_systems_from_tz(
+    monkeypatch: pytest.MonkeyPatch, no_system_zone: Path
+) -> None:
+    """Fix round: the default is the computer's own zone, not a fixed America/Los_Angeles."""
+    monkeypatch.setenv("TZ", ":Asia/Shanghai")
+    assert config.system_timezone() == "Asia/Shanghai"
+    s = get_settings()
+    assert s.landed_timezone == "Asia/Shanghai"
+    assert s.tz == ZoneInfo("Asia/Shanghai")
+    assert today(s) == datetime.now(ZoneInfo("Asia/Shanghai")).date()
+
+
+def test_default_timezone_from_the_localtime_link(no_system_zone: Path) -> None:
+    link = no_system_zone / "localtime"
+    link.symlink_to("/var/db/timezone/zoneinfo/Europe/Berlin")  # the target need not exist
+    assert config.system_timezone() == "Europe/Berlin"
+    assert get_settings().landed_timezone == "Europe/Berlin"
+
+
+def test_default_timezone_from_etc_timezone(no_system_zone: Path) -> None:
+    (no_system_zone / "timezone").write_text("Asia/Tokyo\n", encoding="utf-8")
+    assert config.system_timezone() == "Asia/Tokyo"
+
+
+@pytest.fixture
+def local_tz(
+    monkeypatch: pytest.MonkeyPatch, no_system_zone: Path
+) -> Iterator[Callable[[str], None]]:
+    """Set ``TZ`` for the C library too (``time.tzset``); conftest restores the test zone."""
+
+    def use(value: str) -> None:
+        monkeypatch.setenv("TZ", value)
+        time.tzset()
+
+    yield use
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+
+
+@pytest.mark.parametrize(
+    ("value", "name"),
+    [
+        ("/usr/share/zoneinfo/Asia/Tokyo", "Asia/Tokyo"),  # a zone file path
+        (":/var/db/timezone/zoneinfo/Europe/Berlin", "Europe/Berlin"),
+        ("Asia/Kolkata", "Asia/Kolkata"),
+    ],
+)
+def test_a_tz_path_counts_before_etc_localtime(
+    no_system_zone: Path, local_tz: Callable[[str], None], value: str, name: str
+) -> None:
+    """Fix round 2: `TZ` wins over `/etc/localtime` also when it is a zone file path."""
+    (no_system_zone / "localtime").symlink_to("/usr/share/zoneinfo/America/New_York")
+    local_tz(value)
+    zone = config.detect_system_timezone()
+    assert (zone.name, zone.source, zone.exact, zone.note) == (name, "TZ", True, None)
+
+
+@pytest.mark.parametrize(
+    ("rule", "name"),
+    [("CST-8", "Etc/GMT-8"), ("UTC0", "UTC"), ("<-03>3", "Etc/GMT+3"), ("JST-9:00", "Etc/GMT-9")],
+)
+def test_a_posix_tz_rule_without_dst_is_its_fixed_offset(
+    no_system_zone: Path, local_tz: Callable[[str], None], rule: str, name: str
+) -> None:
+    """`TZ=CST-8` (a POSIX rule, UTC+8) is what the C library uses: never `/etc/localtime`.
+    Without a daylight-saving part the offset never changes, so the Etc zone is exact."""
+    (no_system_zone / "localtime").symlink_to("/usr/share/zoneinfo/America/New_York")
+    local_tz(rule)
+    zone = config.detect_system_timezone()
+    assert zone == (name, "TZ", True, None)
+    assert get_settings().landed_timezone == name
+
+
+def test_a_posix_tz_rule_with_dst_is_inexact(
+    no_system_zone: Path, local_tz: Callable[[str], None]
+) -> None:
+    """With a daylight-saving part only the current offset is known: the note says so."""
+    local_tz("PST8PDT,M3.2.0,M11.1.0")
+    zone = config.detect_system_timezone()
+    assert zone.source == "TZ" and not zone.exact
+    assert zone.name in {"Etc/GMT+8", "Etc/GMT+7"}
+    assert zone.note is not None and "夏令时" in zone.note and "LANDED_TIMEZONE" in zone.note
+
+
+def test_a_half_hour_offset_is_reported_as_inexact(
+    no_system_zone: Path, local_tz: Callable[[str], None]
+) -> None:
+    """India (UTC+05:30) has no whole-hour Etc zone: the nearest hour stands in, and the note
+    says so (for `landed doctor`)."""
+    local_tz("IST-5:30")
+    zone = config.detect_system_timezone()
+    assert zone.name == "Etc/GMT-6" and not zone.exact
+    assert zone.note is not None and "UTC+05:30" in zone.note and "半小时" in zone.note
+    assert config.system_timezone() == "Etc/GMT-6"
+    ZoneInfo(zone.name)
+
+
+def test_tz_pointing_at_etc_localtime_reads_the_link(
+    monkeypatch: pytest.MonkeyPatch, no_system_zone: Path
+) -> None:
+    link = no_system_zone / "localtime"
+    link.symlink_to("/usr/share/zoneinfo/Europe/Paris")
+    monkeypatch.setenv("TZ", f":{link}")
+    zone = config.detect_system_timezone()
+    assert (zone.name, zone.source, zone.exact) == ("Europe/Paris", str(link), True)
+
+
+def test_no_zone_name_anywhere_uses_the_offset(no_system_zone: Path) -> None:
+    """Nothing names a zone (no TZ, no link, no /etc/timezone): the current offset, inexact."""
+    zone = config.detect_system_timezone()
+    assert zone.source == "offset" and not zone.exact and zone.note
+    assert zone.name == "UTC" or zone.name.startswith("Etc/GMT")
+    ZoneInfo(zone.name)  # loads
+    assert get_settings().landed_timezone == zone.name
+
+
+def test_package_root_ignores_landed_home_and_the_current_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The checkout `/apply` trusts for auto mode is where the package is, nothing else."""
+    real = config.package_root()
+    assert real is not None and (real / "src" / "landed_agent" / "config.py").is_file()
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "pyproject.toml").write_text('[project]\nname = "landed-agent"\n', encoding="utf-8")
+    monkeypatch.setenv("LANDED_HOME", str(other))
+    assert project_root() == other and config.package_root() == real
+    monkeypatch.delenv("LANDED_HOME")
+    monkeypatch.chdir(other)
+    assert project_root() == other and config.package_root() == real
+
+
+def test_explicit_timezone_beats_the_system_zone(
+    monkeypatch: pytest.MonkeyPatch, no_system_zone: Path
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Shanghai")
+    monkeypatch.setenv("LANDED_TIMEZONE", "America/Los_Angeles")
+    reset_settings_cache()
+    s = get_settings()
+    assert s.landed_timezone == "America/Los_Angeles"
+    assert s.tz == ZoneInfo("America/Los_Angeles")
+    assert get_settings(landed_timezone="Europe/Berlin").landed_timezone == "Europe/Berlin"
+
+
+def test_env_example_leaves_the_timezone_to_the_system() -> None:
+    lines = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8")
+    assert "# LANDED_TIMEZONE=America/Los_Angeles  # 默认用系统时区" in lines.splitlines()
+    assert not any(row.startswith("LANDED_TIMEZONE=") for row in lines.splitlines())
 
 
 def test_today_respects_timezone(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -119,7 +119,7 @@ def test_human_output(fakes: Fakes) -> None:
     assert "    ✓ 投递进度看板  已刷新 00_Dashboard/📋 投递进度看板.md" in out
     assert "  通知  macOS 已发送 · Slack 未配置" in out
     assert not any(line != line.rstrip() for line in out.splitlines())
-    assert "下一步" not in out
+    assert out.endswith("  下一步：在 Obsidian 里打开上面这份晨报，逐项处理今天的事\n")
     assert_80_columns(out)
     call = fakes.calls[0]
     assert call["steps"] == {"gmail", "scout", "prep"} and call["notify"] is True
@@ -381,3 +381,35 @@ def test_morning_brief_command_runs_under_the_headless_allow_list() -> None:
             assert tool.startswith("Read(./")
             scope = tool.removeprefix("Read(./").split("/", 1)[0]
             assert any(a.startswith(f"Read(./{scope}/") for a in allow), tool
+
+
+def test_sixty_columns_keep_chinese_units_together(fakes: Fakes) -> None:
+    """At 60 columns the headline wraps under itself and 「3 项」 keeps Chinese with it (it was
+    alone on the last line)."""
+    result = run("brief", "run", "--dry-run", "--skip-scout", columns=60)
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert all(cell_len(line) <= 60 for line in lines), result.stdout
+    assert lines[0] == "i 晨报预览（没有写入）：7 天内 2 项截止或面试，待人工", result.stdout
+    assert lines[1] == "  确认 3 项", result.stdout  # was 「  3 项」 alone
+
+
+def test_example_preferences_skip_the_radar_with_a_fix(fakes: Fakes) -> None:
+    """With the example Job_Preferences.md the radar is skipped (a warning and its fix), the
+    rest of the brief is still written."""
+    from landed_agent import scout
+
+    profile = vault().job_preferences.parent
+    shutil.copyfile(profile / "Job_Preferences.example.md", vault().job_preferences)
+    fakes.scout = functools.partial(  # type: ignore[method-assign]
+        lambda settings, day, dry_run: scout.run_scout(settings, today=day, dry_run=dry_run)
+    )
+    result = run("brief", "run", "--skip-gmail")
+    assert result.exit_code == 0, result.output
+    out = result.stdout
+    assert "    ! 岗位雷达      已跳过：求职偏好还是示例内容（虚构候选人），没有" in out
+    assert "01_Profile_Base/Job_Preferences.md" in out and "landed doctor" in out
+    assert "Traceback" not in result.output
+    _, data = run_json("brief", "run", "--skip-gmail", "--no-notify")
+    step = next(step for step in data["steps"] if step["name"] == "scout")
+    assert step["status"] == "attention" and step["code"] == "example_preferences"

@@ -20,7 +20,7 @@ classifiers = [
 dependencies = [
   "pydantic>=2.14",
   "pydantic-settings>=2.16",
-  "typer>=0.29",
+  "typer>=0.29.5,<0.30",
   "rich>=15.0",
   "python-frontmatter>=1.3",
   "pyyaml>=6.0",
@@ -112,6 +112,7 @@ addopts = "-ra --strict-markers"
 testpaths = ["tests"]
 markers = [
   "browser: needs Playwright Chromium installed (skipped when unavailable)",
+  "e2e: the end-to-end rehearsal of the whole daily workflow (tests/test_e2e.py)",
   "pdf: needs a working PDF renderer (WeasyPrint or Playwright Chromium)",
   "slow: slower integration tests",
 ]

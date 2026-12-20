@@ -21,12 +21,16 @@
   and local names / wildcard-DNS services (``*.nip.io``, ``localtest.me``) are refused. A live
   fetch also resolves the host (injectable ``resolver``) and refuses any non-public address
   before anything is sent. The headless browser runs without JavaScript by default.
-* Limits (what is *not* refused): the later hops of a redirect chain and crawl4ai's robots.txt
-  GET (its own aiohttp client, which follows redirects) run outside :func:`request_guard`, so
-  a blind GET to a local host can still leave when a public page or its robots.txt redirects
-  there; Landed only drops the content afterwards (a page whose final URL fails the check is
-  never kept). DNS can also change between the check and the fetch (rebinding); the check
-  narrows the window, it cannot close it.
+* robots.txt is checked by Landed itself (:class:`RobotsPolicy`: httpx, redirects never
+  followed blindly, every hop through :func:`check_url`, 512 KiB of raw bytes, a 5-second
+  deadline per site that a stalling server can stretch to about 6.7 s at most); crawl4ai's own
+  check (an aiohttp GET that follows redirects) stays off.
+* Limits (what is *not* refused): the later hops of a page's redirect chain run inside the
+  browser, outside :func:`request_guard` (Playwright hands a route handler only the first URL
+  of a redirect chain), so a blind GET to a local host can still leave when a public page
+  redirects there; Landed only drops the content afterwards (a page whose final URL fails the
+  check is never kept). DNS can also change between the check and the fetch (rebinding); the
+  check narrows the window, it cannot close it.
 """
 
 from __future__ import annotations
@@ -44,8 +48,10 @@ from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
+from urllib.robotparser import RobotFileParser
 
+import httpx
 from pydantic import BaseModel
 
 from landed_agent.errors import ConfigError, SchemaValidationError
@@ -64,6 +70,7 @@ __all__ = [
     "FixtureFetcher",
     "IntelDoc",
     "Resolver",
+    "RobotsPolicy",
     "cached_doc",
     "check_url",
     "clean_markdown",
@@ -809,7 +816,7 @@ def request_guard(resolver: Resolver | None = None) -> Callable[..., Any]:
     origin. Playwright hands a handler only the first URL of a redirect chain: later hops are
     sent without passing here (a blind GET can still reach a local host), so the final URL of
     the page is checked again afterwards and its content dropped (:func:`fetch_markdown`).
-    crawl4ai's robots.txt check uses its own aiohttp client and never passes here either.
+    robots.txt is fetched by :class:`RobotsPolicy`, not by the browser.
     """
     resolve = resolver or system_resolver
     decided: dict[str, bool] = {}
@@ -846,26 +853,246 @@ def request_guard(resolver: Resolver | None = None) -> Callable[..., Any]:
     return hook
 
 
+ROBOTS_DEADLINE_S = 5.0  # the whole robots.txt check of one site, redirects included
+_ROBOTS_MAX_BYTES = 512 * 1024  # raw bytes; RFC 9309 §2.5: parse at least the first 500 KiB
+_ROBOTS_MAX_HOPS = 5  # RFC 9309 §2.3.1.2: follow at least five redirects
+_ROBOTS_STEPS = 3  # each network step gets 1/3 of the time left: ≤ 4/3 × the deadline in all
+_ROBOTS_DENIED = "robots.txt 不允许抓取这个页面，已跳过"
+_ROBOTS_OFFSITE = "robots.txt 跳转到了别的网站或非 https 地址，Landed 不跟随，也没有抓取这个页面"
+_ROBOTS_BAD_ADDRESS = "robots.txt 的跳转地址格式不对，Landed 不跟随，也没有抓取这个页面"
+_ROBOTS_COMPRESSED = "robots.txt 是压缩后发来的，Landed 不解压，为稳妥起见没有抓取这个页面"
+_ROBOTS_FAILED = "检查 robots.txt 时出错，为稳妥起见没有抓取这个页面"
+
+
+def _robots_unreadable(why: str) -> str:
+    """「robots.txt 暂时读不到（…）」: the site could not answer, so the page is skipped."""
+    return f"robots.txt 暂时读不到（{why}），为稳妥起见没有抓取这个页面"
+
+
+_ROBOTS_TIMED_OUT = _robots_unreadable("超时")
+
+
+def _network_words(exc: httpx.HTTPError) -> str:
+    """A transport error in plain words (no exception class names in what the user reads)."""
+    if isinstance(exc, httpx.TimeoutException):
+        return "超时"
+    if isinstance(exc, httpx.ConnectError | httpx.ProxyError):
+        return "连不上"
+    if isinstance(exc, httpx.ProtocolError | httpx.DecodingError):
+        return "网站的回应格式不对"
+    if isinstance(exc, httpx.NetworkError):
+        return "连接中断"
+    return "网络出错"
+
+
+class _SkipPageError(Exception):
+    """Raised inside :meth:`RobotsPolicy._get`: stop reading and skip the page for ``reason``."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class RobotsPolicy:
+    """Landed's own robots.txt check, used instead of crawl4ai's ``check_robots_txt``.
+
+    crawl4ai 0.9.6 fetches ``/robots.txt`` with its own aiohttp session, which follows redirects
+    blindly and never passes :func:`request_guard` (LIBRARY_APIS §3). Here ``<origin>/robots.txt``
+    is fetched with httpx (``follow_redirects=False``, ``trust_env=False`` like crawl4ai's
+    aiohttp session, ``Accept-Encoding: identity``), every URL first passing :func:`check_url`
+    with ``resolver`` (default :func:`system_resolver`: no local, private or link-local
+    address), and parsed with :mod:`urllib.robotparser`:
+
+    * 2xx: the rules decide (``can_fetch(user_agent, url)``); at most 512 KiB of the raw body
+      are read; a compressed body (any ``Content-Encoding`` but ``identity``) is never decoded,
+      the page is skipped;
+    * a redirect is followed only to the **same host over https** (``http://`` →
+      ``https://`` of the same name, another path), at most 5 hops; any other target, or a
+      malformed one, skips the page, and that target is never requested;
+    * 401 / 403: the site refuses robots.txt, the page is skipped (as ``RobotFileParser.read``,
+      stricter than RFC 9309, which allows everything on any 4xx); any other 4xx: there is no
+      robots.txt, everything is allowed;
+    * 5xx, other 3xx, a connection error or running out of time: the page is skipped
+      ("unreachable" means "disallow" in RFC 9309 §2.3.1.4). The whole check of one site,
+      redirects included, has ``deadline_s`` seconds (``clock`` is injectable for tests): every
+      network step (connect, headers, each chunk) may take a third of the time left, and the
+      clock is checked before each hop, after the headers and after each chunk, so a server
+      that stalls or trickles bytes is cut off within about 4/3 × ``deadline_s`` (≈ 6.7 s).
+
+    :meth:`check` returns None (allowed) or the reason (Chinese) the page is skipped; it never
+    raises, so one odd site cannot stop the batch. Decisions are kept per origin for the life
+    of the object (one fetch batch). ``client`` is injectable (tests use
+    ``httpx.MockTransport``); without one, a client is created on first use and closed by
+    :meth:`close`.
+    """
+
+    def __init__(
+        self,
+        *,
+        client: httpx.Client | None = None,
+        resolver: Resolver = system_resolver,
+        user_agent: str = "*",
+        deadline_s: float = ROBOTS_DEADLINE_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._client = client
+        self._owns_client = client is None
+        self.resolver = resolver
+        self.user_agent = user_agent
+        self.deadline_s = deadline_s
+        self.clock = clock
+        self._rules: dict[str, RobotFileParser | str | None] = {}
+
+    def close(self) -> None:
+        """Close the httpx client this object created (an injected client is left open)."""
+        if self._owns_client and self._client is not None:
+            self._client.close()
+            self._client = None
+
+    def check(self, url: str, *, user_agent: str | None = None) -> str | None:
+        """None when ``url`` may be fetched, otherwise why it is skipped (never raises)."""
+        try:
+            parts = urlsplit(url)
+            origin = f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+        except ValueError:
+            return "链接格式不正确"
+        if origin not in self._rules:
+            try:
+                self._rules[origin] = self._load(origin)
+            except Exception as exc:  # anything unforeseen skips this site, never the batch
+                logger.warning("robots.txt check failed (%s); page skipped.", type(exc).__name__)
+                self._rules[origin] = _ROBOTS_FAILED
+        rules = self._rules[origin]
+        if rules is None or isinstance(rules, str):
+            return rules
+        try:
+            allowed = rules.can_fetch(user_agent or self.user_agent, url)
+        except Exception as exc:
+            logger.warning("robots.txt rules failed (%s); page skipped.", type(exc).__name__)
+            return _ROBOTS_FAILED
+        return None if allowed else _ROBOTS_DENIED
+
+    def _http(self) -> httpx.Client:
+        if self._client is None:
+            self._client = httpx.Client(
+                timeout=self.deadline_s, follow_redirects=False, trust_env=False
+            )
+        return self._client
+
+    def _load(self, origin: str) -> RobotFileParser | str | None:  # noqa: PLR0911
+        """The parsed rules of ``origin`` (None: no robots.txt) or the reason to skip it."""
+        target = f"{origin}/robots.txt"
+        first = urlsplit(target)
+        ends = self.clock() + self.deadline_s
+        for _ in range(_ROBOTS_MAX_HOPS + 1):
+            if (reason := check_url(target, resolver=self.resolver)) is not None:
+                return f"robots.txt 的地址不能访问（{reason}），没有抓取这个页面"
+            try:
+                status, location, body = self._get(target, ends)
+                moved = None if location is None else urljoin(target, location)
+            except _SkipPageError as skip:
+                logger.info("robots.txt not used: %s", skip.reason)
+                return skip.reason
+            except httpx.HTTPError as exc:
+                logger.info("robots.txt could not be read (%s).", type(exc).__name__)
+                return _robots_unreadable(_network_words(exc))
+            except (httpx.InvalidURL, ValueError):  # a Location such as "http://[" or "xn--"
+                logger.info("robots.txt redirect has a malformed address.")
+                return _ROBOTS_BAD_ADDRESS
+            if moved is not None:
+                if not _same_host_https(first, moved):
+                    return _ROBOTS_OFFSITE
+                target = moved
+                continue
+            if 200 <= status < 300:
+                rules = RobotFileParser()
+                rules.parse(body.decode("utf-8", errors="replace").splitlines())
+                return rules
+            if status in {401, 403}:
+                return f"网站拒绝读取 robots.txt（HTTP {status}），按规则没有抓取这个页面"
+            if 400 <= status < 500:
+                return None  # no robots.txt: everything is allowed
+            return _robots_unreadable(f"HTTP {status}")
+        return "robots.txt 跳转次数太多，没有抓取这个页面"
+
+    def _get(self, url: str, ends: float) -> tuple[int, str | None, bytes]:
+        """``(status, redirect location or None, raw body ≤ 512 KiB)`` of one GET.
+
+        No redirect is followed and nothing is decompressed; every network step may take a third
+        of the time left; :class:`_SkipPageError` when the deadline ``ends`` (on :attr:`clock`)
+        passes or the body is compressed.
+        """
+        remaining = ends - self.clock()
+        if remaining <= 0:
+            raise _SkipPageError(_ROBOTS_TIMED_OUT)
+        headers = {"Accept-Encoding": "identity"}
+        if self.user_agent != "*":
+            headers["User-Agent"] = self.user_agent
+        # httpx timeouts are per step (connect, headers, each chunk): each step gets a third of
+        # what is left, and the clock is checked again after the headers and after every chunk.
+        step = httpx.Timeout(remaining / _ROBOTS_STEPS)
+        with self._http().stream(
+            "GET", url, headers=headers, follow_redirects=False, timeout=step
+        ) as response:
+            if self.clock() >= ends:
+                raise _SkipPageError(_ROBOTS_TIMED_OUT)
+            if response.has_redirect_location:
+                return response.status_code, response.headers["location"], b""
+            if not 200 <= response.status_code < 300:
+                return response.status_code, None, b""
+            encoding = response.headers.get("content-encoding", "").strip().lower()
+            if encoding not in {"", "identity"}:
+                raise _SkipPageError(_ROBOTS_COMPRESSED)
+            body = bytearray()
+            for chunk in response.iter_raw():
+                body += chunk
+                if len(body) >= _ROBOTS_MAX_BYTES:
+                    break
+                if self.clock() >= ends:
+                    raise _SkipPageError(_ROBOTS_TIMED_OUT)
+            return response.status_code, None, bytes(body[:_ROBOTS_MAX_BYTES])
+
+
+def _same_host_https(first: Any, moved: str) -> bool:
+    """True when ``moved`` is https on the host (and port) robots.txt was first asked from."""
+    try:
+        parts = urlsplit(moved)
+        port = parts.port
+    except ValueError:
+        return False
+    same_port = port in {None, 443} or (first.port is not None and port == first.port)
+    return (
+        parts.scheme.lower() == "https"
+        and (parts.hostname or "").lower() == (first.hostname or "").lower()
+        and same_port
+        and not (parts.username or parts.password)
+    )
+
+
 class Crawl4AIFetcher:
     """Default fetcher: one headless crawl4ai browser for the whole batch.
 
     ``BrowserConfig(headless=True, text_mode=True, java_script_enabled=False,
     ignore_https_errors=False)`` (crawl4ai's defaults are JavaScript on and TLS errors
-    ignored) and ``CrawlerRunConfig(cache_mode=BYPASS, check_robots_txt=True,
+    ignored) and ``CrawlerRunConfig(cache_mode=BYPASS, check_robots_txt=False,
     exclude_all_images=True, remove_forms=True, excluded_tags=[script, style, iframe, …],
     page_timeout=…)`` with a ``DefaultMarkdownGenerator(content_filter=
     PruningContentFilter(threshold=0.48))``; the page text is ``fit_markdown`` (falling back to
     ``raw_markdown``), capped at 2 M characters, and ``redirected_url`` becomes ``final_url``
     (re-checked by :func:`fetch_markdown`).
 
+    robots.txt is checked before each page by ``robots`` (default: a :class:`RobotsPolicy` with
+    ``resolver`` and the browser's user agent): a page it refuses comes back ``ok=False`` with
+    the reason and is never opened in the browser. crawl4ai's own check stays off
+    (``check_robots_txt=False``, the field of ``CrawlerRunConfig`` in crawl4ai 0.9.6), because
+    its aiohttp GET follows redirects outside every guard.
+
     Without JavaScript a page can still make the browser load iframes, stylesheets, fonts or a
     meta refresh, so every request the page makes goes through :func:`request_guard`
     (``resolver``): requests to local / private hosts are aborted before they leave, except
-    redirect hops and the robots.txt GET (``check_robots_txt=True``: crawl4ai fetches
-    ``/robots.txt`` of the already-checked host with aiohttp, which follows redirects), whose
-    content is dropped but whose request is sent (see :func:`request_guard`). Requests
-    are spaced by ``min_interval_s``; each one is bounded by ``timeout_s`` and retried
-    ``retries`` times when it fails without a 4xx status.
+    the later hops of a redirect chain, whose content is dropped but whose request is sent (see
+    :func:`request_guard`). Requests are spaced by ``min_interval_s``; each one is bounded by
+    ``timeout_s`` and retried ``retries`` times when it fails without a 4xx status.
 
     Raises:
         ConfigError: crawl4ai is missing, or its crawler cannot take the request guard.
@@ -880,6 +1107,7 @@ class Crawl4AIFetcher:
         javascript: bool = False,
         sleep: Callable[[float], Any] = asyncio.sleep,
         resolver: Resolver | None = None,
+        robots: RobotsPolicy | None = None,
     ) -> None:
         self.timeout_s = timeout_s
         self.min_interval_s = min_interval_s
@@ -887,6 +1115,7 @@ class Crawl4AIFetcher:
         self.javascript = javascript
         self._sleep = sleep
         self.resolver = resolver
+        self.robots = robots
 
     def __call__(self, urls: Sequence[str]) -> list[FetchedPage]:
         """Fetch ``urls`` one after the other in a single browser session."""
@@ -923,7 +1152,7 @@ class Crawl4AIFetcher:
             cache_mode=CacheMode.BYPASS,
             page_timeout=int(self.timeout_s * 1000),
             verbose=False,
-            check_robots_txt=True,
+            check_robots_txt=False,  # RobotsPolicy below checks robots.txt (no blind redirects)
             exclude_all_images=True,
             remove_forms=True,
             excluded_tags=["script", "style", "iframe", "noscript", "form", "nav", "footer"],
@@ -931,9 +1160,28 @@ class Crawl4AIFetcher:
                 content_filter=PruningContentFilter(threshold=0.48, threshold_type="fixed")
             ),
         )
+        agent = getattr(browser, "user_agent", None)
+        robots = self.robots or RobotsPolicy(
+            resolver=self.resolver or system_resolver,
+            user_agent=agent if isinstance(agent, str) and agent else "*",
+        )
+        try:
+            return await self._crawl(AsyncWebCrawler, browser, run_config, robots, urls)
+        finally:
+            if self.robots is None:
+                robots.close()
+
+    async def _crawl(
+        self,
+        crawler_class: Any,
+        browser: Any,
+        run_config: Any,
+        robots: RobotsPolicy,
+        urls: list[str],
+    ) -> list[FetchedPage]:
         pages: list[FetchedPage] = []
         last: float | None = None
-        async with AsyncWebCrawler(config=browser) as crawler:
+        async with crawler_class(config=browser) as crawler:
             set_hook = getattr(getattr(crawler, "crawler_strategy", None), "set_hook", None)
             if set_hook is None:
                 raise ConfigError(
@@ -946,6 +1194,11 @@ class Crawl4AIFetcher:
                 )
             set_hook("on_page_context_created", request_guard(self.resolver))
             for url in urls:
+                refusal = await asyncio.to_thread(robots.check, url)
+                if refusal is not None:
+                    logger.info("Skipped one page: robots.txt check refused it.")
+                    pages.append(FetchedPage(url=url, ok=False, error=refusal))
+                    continue
                 for attempt in range(self.retries + 1):
                     if last is not None and self.min_interval_s > 0:
                         wait = self.min_interval_s - (time.monotonic() - last)

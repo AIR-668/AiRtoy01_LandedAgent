@@ -54,7 +54,7 @@ class VaultPaths(BaseModel):          # all absolute
     def ensure(self) -> None          # mkdir -p every directory (not files)
 class Settings(BaseSettings):         # env names = upper-case field names, see .env.example
     landed_vault_path: Path = Path("vault"); landed_db_path: Path | None = None
-    landed_timezone: str = "America/Los_Angeles"
+    landed_timezone: str = system_timezone()   # default: this computer's zone (IANA name)
     openai_api_key: SecretStr | None; openai_model_cheap: str; openai_embedding_model: str | None
     browser_use_model: str; llm_daily_budget_usd: float = 2.0
     gmail_credentials_path: Path = Path("credentials.json"); gmail_token_path: Path = Path("token.json")
@@ -71,6 +71,29 @@ class Settings(BaseSettings):         # env names = upper-case field names, see 
 def get_settings(**overrides: Any) -> Settings   # cached; overrides bypass cache
 def reset_settings_cache() -> None
 def today(settings: Settings | None = None) -> date
+def system_timezone() -> str          # detect_system_timezone().name
+class SystemZone(NamedTuple): name: str; source: str; exact: bool; note: str | None
+                                      # source: "TZ" | the /etc/localtime or /etc/timezone path |
+                                      # "offset"; exact=False → `name` is only the nearest whole-hour
+                                      # zone and `note` says why (half-hour offset, or no zone name:
+                                      # no DST) and to set LANDED_TIMEZONE (for doctor)
+def detect_system_timezone() -> SystemZone   # stdlib only. TZ first (":Asia/Shanghai" too; a path
+                                      # → the text after "zoneinfo/"; a POSIX rule without a DST
+                                      # part — "UTC0", "CST-8" — → its fixed offset, exact when a
+                                      # whole hour ("IST-5:30" → Etc/GMT-6, exact=False); a rule
+                                      # with DST → the current offset, exact=False); TZ empty or
+                                      # "/etc/localtime" → the /etc/localtime link (text after
+                                      # "zoneinfo/") → /etc/timezone → the current UTC offset as
+                                      # "Etc/GMT±N" (nearest whole hour; "UTC"). Every name must load
+                                      # as a ZoneInfo. An explicit LANDED_TIMEZONE always wins.
+def package_root() -> Path | None     # the source checkout that holds the installed package (walks up
+                                      # from landed_agent/__file__, resolved, to a pyproject.toml
+                                      # named landed-agent); ignores LANDED_HOME and the cwd. None
+                                      # for a wheel install. Used to trust the auto-mode `.env`.
+def parts_within(path: Path, folder: Path) -> tuple[str, ...] | None   # parts of path.resolve()
+                                      # below folder (() = folder itself), None outside / folder
+                                      # missing; each parent compared by os.path.samestat, so
+                                      # "VAULT" is "vault" on a case-insensitive disk
 def masked_settings(settings: Settings) -> dict[str, str]   # secrets → "sk-…a1b2 (set)" / "(not set)"
 ```
 CLI: `landed config show`, `landed config paths`.
@@ -93,7 +116,41 @@ def print_error(err: LandedError, *, verbose: bool = False) -> None   # "✗ tit
 # also: AppContext / app_context(ctx) (json, verbose), emit_error, print_info, usd, make_table, glyph,
 #       use_ascii (LANDED_ASCII=1 or non-UTF-8 stream), detect_theme_mode (LANDED_THEME), build_theme
 def emit(data: Mapping[str, Any], *, json_mode: bool, human: Callable[[], None] | None = None) -> None
+def escape_controls(text: str, *, keep_newlines: bool = False) -> str   # ESC → "\x1b", U+202E → "\u202e"
+# Line breaking (Stage 9): one rule set for every terminal text, `--help` included
+def break_offsets(text: Text | str, width: int, *, fold: bool = False) -> list[int]   # line starts
+def wrap_text(text: Text | str, width: int) -> list[Text]
+def print_hanging(prefix, body, *, indent: int, console=None) -> None   # continuation at `indent`
+def print_level(level, message: Text | str, *, indent=0, keep_newlines=True, console=None) -> None
+def print_next_step(body: Text | str, *, hints=(), indent=2, label=NEXT_LABEL, console=None) -> None
+NEXT_LABEL = "下一步："   # DESIGN_SYSTEM §7.4 / §8.1; the error layout's aligned 「下一步」 is the only other form
+def no_style() -> bool    # NO_COLOR or LANDED_THEME=none: no styles at all (also for `--help`)
 ```
+**Line breaking** (`break_offsets`; `cli_help`'s help wrapper calls it with `fold=True`): a line
+breaks between Chinese characters or between Chinese and a Latin word, never inside a Latin word,
+a `<placeholder>`, backtick code, an `ld.cmd` / `ld.path` / kept span, a short 「…」 quote (≤ 16
+characters) or a full status label (`未通过 Rejected`, `已获 Offer`); closing punctuation never
+starts a line, opening punctuation never ends one; a number stays with the Chinese unit after it
+(`3 项`) and a comparison sign with its number; no line holds only one or two Chinese units
+(`全）` pulls characters down from the line above; when a Latin word or backtick code stops
+that, it comes along if both fit: `` `landed doctor` 确认。``). A unit wider than the line stays whole on its
+own line (results: copyable) or, with `fold` (help columns), quotes / labels / backtick code wider
+than the column break normally and a single over-wide word is folded. `print_success`,
+`print_info`, `print_warning`, `print_error` (title and parts) and the CLIs' result, detail and
+next-step lines all print through `print_hanging`. `print_next_step(body, hints=…)`: hints are
+`Text | str` (a `Text` hint keeps its `ld.cmd` spans, so a command in it is never split); when a
+wrapped line of the body or a hint (a command span) is wider than the space after the label and
+everything fits at `indent + 2`, 「下一步：」 stands alone and the body and hints start on the next
+lines there; when it fits nowhere the label stays and the command overflows whole on its own
+line (DESIGN_SYSTEM §8.1).
+Untrusted text never reaches the terminal raw: `print_error` (title, what / why / fix, code,
+traceback), `print_warning`, `print_success`, `print_info` and the `emit` fallback table pass
+their text through `escape_controls` (C0, DEL, C1 and the bidi controls U+061C, U+200E, U+200F,
+U+202A–U+202E, U+2066–U+2069; an error part keeps its `\n` line breaks). Text is always a Rich
+`Text`, so `[red]` is printed as typed, never as markup. JSON output (`--json` and the `-v`
+`details:` line) stays `ensure_ascii=False`, so Chinese is readable; `json.dumps` escapes C0
+itself and DEL, C1 and the bidi controls are rewritten as `\uXXXX`, so `json.loads` returns the
+value exactly as it was.
 
 ### `schemas.py` (Stage 1 = enums only; Stage 2 adds models)
 ```python
@@ -157,6 +214,45 @@ CLI: `landed llm usage [--day YYYY-MM-DD]`, `landed llm budget`.
   `gmail`, `setup` (5); `intel`, `prep` (6); `apply`, `chrome` (7); `notify`, `brief`, `schedule`,
   `doctor` (8).
 - Entry point: `[project.scripts] landed = "landed_agent.cli:app"`.
+- Help pages and usage errors (`cli_help.py`, DESIGN_SYSTEM §8.1 「命令帮助」). Before parsing,
+  `LandedGroup.make_context` calls `cli_help.polish(command)` on the whole tree: every option and
+  argument gets one placeholder style (`placeholder(param) -> str`; constants `JOB_ID`, `DATE`,
+  `TIME`, `NUMBER`, `TEXT`, `FILE`, `DIR`, `PATH`, `URL`, `CHOICES_LEAD`, `CHOICES_INLINE_MAX`,
+  `HELP_OPTION_HELP`), `spaced(text)` puts a space between 「中文。」 and the English phrase, and
+  the commands become `cli_help.ReadableHelpCommand` subclasses: a bare bilingual `--help`, help
+  text that wraps like Chinese (between characters, never inside a Latin word or a
+  `<placeholder>`, no line of only one or two Chinese characters, never cut with 「…」), and
+  parse errors that carry their own command's context. Presentation only: option
+  names, parsing, validation and JSON output are unchanged. Typer is pinned `>=0.29.5,<0.30`
+  (`rich_utils.highlighter` is the hook; `tests/test_cli_help.py` checks it is there).
+  Stage 9: the help wrapper uses `ui.break_offsets(..., fold=True)` (the rules of every other
+  Landed text); while help renders, Typer's markers read `[必填]`, `[默认 <值>]`, `[环境变量 <名>]`,
+  `（已弃用）` (a space, so Rich can break them), and with `ui.no_style()` (`NO_COLOR`,
+  `LANDED_THEME=none`) `rich_utils.COLOR_SYSTEM` is `None`: no bold or dim on a terminal either.
+  Typer's own values are restored afterwards. A date usage error's example is
+  `config.today()` (the machine's date only when the settings cannot be read).
+- **Usage errors** (exit 2): `cli_help.describe_usage_error(exc, command_path) -> UsageParts(what,
+  why, fix, details)` translates Click's errors (bad value, missing argument or option, a value
+  missing after an option, a value given to a flag, unknown option or sub-command, extra
+  arguments — `cli_help.ExtraArgumentsError(extra, given, ctx)`) and `cli.usage_error` wraps them in
+  a `LandedError(code="usage_error", title="命令参数有误")`; commands keep their own codes
+  (`invalid_date`, `invalid_stage`, `invalid_time`, `unknown_framework`…). With `--json`, a group
+  run without a sub-command prints only the JSON error (`ctx.meta[cli_help.JSON_MODE_KEY]`).
+  What / why / fix pass through `escape_controls` (`ui.py`, re-exported by `cli_help`; a newline
+  typed in an argument is written out too): control characters appear as `\x1b` / `\u202e`,
+  never as raw bytes; `details` keeps the values exactly as typed.
+  `error.details` keys (`cli_help.DETAIL_KEYS`; each present only when known):
+
+  | key | type | meaning |
+  | :--- | :--- | :--- |
+  | `param` | str | the parameter's name in the code: `"status"`, `"max_results"` |
+  | `option` | str | the option as written: `"--status"` (absent for an argument) |
+  | `placeholder` | str | what the help shows for the value: `"<状态>"`, `"<YYYY-MM-DD>"` |
+  | `value` | str | the refused value, as typed |
+  | `allowed` | list[str] | the values it accepts, in their canonical spelling |
+  | `extra` | list[str] | arguments the command has no place for |
+  | `command` | str | an unknown sub-command, as typed |
+  | `suggestions` | list[str] | close matches for an unknown option or sub-command |
 
 ## 2. Vault file formats (contract between the template, the parsers and the docs)
 
@@ -194,10 +290,18 @@ prep_doc: "[[04_Interviews/2026-12-22_Northwind-Payments_OA_Prep]]"
 gmail_thread_id: "18c9f3a2b10e4d12"
 receipt: null                        # "[[99_Attachments/Receipts/<job_id>/receipt.png]]" after applying
 tags: [backend, distributed-systems, tier-A]
+cssclasses: [landed-note]            # optional; Obsidian styles (landed.css), as in briefing / prep docs
 ---
 ```
 Unknown keys written by the user are preserved (models use `extra="allow"`); key order is preserved
-on rewrite, new keys are appended.
+on rewrite, new keys are appended. `cssclasses` (optional, a list of strings like `tags`) is written
+as `[landed-note]` by `create_job_note` (`vault new-job`, `/scout`) unless the job already has its
+own; notes without it stay valid and are never given one on rewrite (`to_frontmatter` leaves it out
+while it is `None`). A value that is not a list of strings is a `vault validate` error.
+Dates must be real days: `next_deadline: 2026-02-30` (YAML reads it as a date, but there is no such
+day) is a `SchemaValidationError` naming the file, the field and its line (`应为 YYYY-MM-DD，而且
+这一天要真实存在`); `vault validate` lists it with the other errors and every other command skips
+the note with a warning (like any invalid note).
 
 Body sections (H2, exact titles, in this order):
 ```markdown
@@ -343,6 +447,7 @@ careers_url: "https://jobs.northwind.example"
 ats: "greenhouse"                      # greenhouse | lever | workday | ashby | other
 values_framework: "generic"            # amazon_lp | google | meta | generic
 tags: [fintech]
+cssclasses: [landed-note]              # optional; written by ensure_company_note on new notes
 ---
 ```
 Body sections: `## 概览`, `## 在招岗位` (Dataview query), `## 面试情报`, `## 价值观与 STAR 映射`.
@@ -372,13 +477,24 @@ class JobNote(BaseModel):                       # model_config: extra="allow", v
     resume_pdf: str | None = None; prep_doc: str | None = None
     gmail_thread_id: str | None = None; receipt: str | None = None
     tags: list[str] = []
+    cssclasses: list[str] | None = None         # optional (§2.1); omitted by to_frontmatter while None
     @property company_name -> str               # "[[Tailspin Payments|Tailspin]]" -> "Tailspin Payments"
     def to_frontmatter(self) -> dict[str, Any]  # contract key order (§2.1) + extras; dates stay `date`
+NOTE_CSSCLASSES = ("landed-note",)              # cssclasses of the job / company notes Landed creates
+def salary_display(text: str | None) -> str | None   # display only (DESIGN_SYSTEM §7.6): a range of
+                                      # amounts → "$185k–$240k" (en dash, no spaces, sign repeated,
+                                      # one unit for both ends, picked by the larger: "$180,000" →
+                                      # "$180k", "$1,000,000 - $2,000,000" → "$1M–$2M"; units as
+                                      # written are kept; 0 is "$0"; M only when the low end is
+                                      # ≥ 100k). A range with no clean common unit
+                                      # ("$180,050 - $200,000", "$50,000 - $1,500,000") and other
+                                      # text: unchanged
 class TimelineEntry(BaseModel): day: date; text: str
     def render(self) -> str                      # "- **2026-12-20**：text"
     @classmethod def parse(cls, line: str) -> TimelineEntry | None
 class CompanyNote(BaseModel): type="company"; name; domains: list[str]=[]; careers_url: str|None;
-    ats: str|None; values_framework: str = "generic"; tags: list[str]=[]   (extra="allow")
+    ats: str|None; values_framework: str = "generic"; tags: list[str]=[];
+    cssclasses: list[str]|None = None   (extra="allow")
 class InterviewPrep(BaseModel): type="interview_prep"; company; job_id; stage; interview_date: date|None;
     generated: date; sources: int = 0
 @dataclass(frozen=True) class JobRecord: path: Path; job: JobNote
@@ -393,10 +509,23 @@ ALLOWED_TRANSITIONS: Mapping[JobStatus, frozenset[JobStatus]]    # §2.2
 def allowed_targets(current: JobStatus) -> list[JobStatus]
 def can_transition(current: JobStatus, target: JobStatus) -> bool
 def check_transition(current: JobStatus, target: JobStatus, *, force: bool = False) -> None  # InvalidTransitionError
+def status_label(status: JobStatus) -> str    # "已发现 Discovered"; "已获 Offer" (English left out when
+                                              # the Chinese holds it); used by the CLI messages too
 ```
+`vault_io.set_status` re-raises an illegal move with two example commands in `fix`, each on its
+own line: a legal target (`landed vault set-status <job_id> Screen`) and the forced one
+(`landed vault set-status <job_id> <target> --force`; from a terminal status only the latter).
+Both repeat the given `--date` and `--note` (single-quoted; a note with a backtick or a control
+/ format character — Unicode `Cc` / `Cf`, e.g. a newline or U+202E — becomes `--note "…"`, so the
+command is always one code span on one line).
 
 ### `vault_io.py`
 ```python
+def shell_quote(value: str | Path) -> str     # always single-quoted for a POSIX shell ('it'\''s')
+def code_span(command: str) -> str            # "`command`", or the bare command when it holds a
+                                              # backtick (it would end the span early)
+def has_control_characters(text: str) -> bool # Cc / Cf characters (a newline breaks, a bidi control
+                                              # reorders a one-line command)
 SECTION_DIAGNOSIS = "匹配度诊断"; SECTION_TIMELINE = "邮件与状态时间线"; SECTION_JD = "原始 JD 归档"
 @dataclass class Note: path: Path; metadata: dict[str, Any]; content: str
 def atomic_write_text(path: Path, text: str) -> None          # tmp file in same dir + fsync + os.replace
@@ -422,6 +551,8 @@ def set_status(vault, ref: str, new_status: JobStatus, *, note: str = "", day: d
                history: StatusHistorySink | None = None) -> JobRecord
     # check_transition → status (+ applied_date when entering Applied and empty) → timeline
     # "状态 Old → New（note）" (+ "(manual override)" when forced) → history.record_status(...)
+    # The timeline gets safe_label(note) (one line; no HTML, Dataview, Templater, wikilink, tag or
+    # table syntax); the history row keeps the note as given. Existing entries are not rewritten.
 def ensure_company_note(vault, name: str, *, domains: Collection[str] = (), careers_url: str | None = None,
                         ats: str | None = None) -> Path      # creates 03_Companies/<Name>.md if missing (merges domains)
 ```
@@ -473,6 +604,64 @@ def export_tracker(vault: VaultPaths, *, out: Path | None = None, today: date | 
 `landed vault validate` (exit 4 on errors) · `landed vault list [--status S] [--tier T]` ·
 `landed vault show <ref>` · `landed vault new-job --company C --role R [--url --location --source --tier --score --jd-file --date]` ·
 `landed vault set-status <ref> <status> [--note] [--date] [--force]` · `landed export excel [--out PATH]`.
+
+As built (fix round, `cli_vault.py`):
+- Usage errors raised by a command body are `cli_vault.VaultUsageError` (`LandedError`, exit 2,
+  title 「命令参数有误」); nothing is written.
+- `new-job --jd-file` reads only a regular file of at most `JD_MAX_BYTES` (1 MiB) in the vault's JD
+  folder `<vault>/.landed/jd/` (`cli_vault.jd_folder(vault)`, `JD_STATE_FOLDER`), at any depth;
+  nothing else (no other vault folder, not the project folder, so a `LANDED_HOME=/` or
+  `LANDED_VAULT_PATH=~` prefix never widens it: with the latter only `~/.landed/jd/` counts).
+  Refused (exit 2, `jd_file_not_allowed`), nothing written:
+  - a path (resolved; symlinks count where they point) outside the JD folder. Membership is
+    `config.parts_within` (device and inode of each parent), so `VAULT/…` on a case-insensitive
+    disk is the vault. `fix` gives the exact commands, each on its own line, paths
+    single-quoted: `mkdir -p '<vault>/.landed/jd' && cp '<the file>' '<vault>/.landed/jd/'`,
+    then `--jd-file '<vault>/.landed/jd/<name>'` — but only when the copy would pass every rule
+    (`_may_copy`): a regular file (resolved) with one link and a JD-like extension (`.md`,
+    `.markdown`, `.txt`, `.text`, `.html`, `.htm`, both names), outside the JD folder (the path
+    and its target), no hidden part anywhere in the path (`~/.ssh`, `~/.aws`, `.landed`; `..` is
+    not hidden), no secret name, not a settings secret (inode), not an /apply receipt, ≤ 1 MiB,
+    no backtick or control character, and no `jd/<name>` yet (`os.path.lexists`: a file or a
+    link there would be overwritten or written through; the fix then says the name is taken).
+    Otherwise (and when `.landed` / `jd` is a link: named) the generic advice without a
+    command, so the JSON never hands an agent the way to copy a refused file in. A link in the
+    JD folder pointing out is named (「`<path>` 是符号链接，指向 JD 文件夹外面」);
+  - hidden path components below the JD folder (`.private/`, `.env`);
+  - key / credential / key-store / database names, whole-name patterns compared
+    case-insensitively (`_SECRET_NAMES`: `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`,
+    `id_xmss*`, `client_secret*.json`, `service-account*.json`, `secrets.y*ml`, `*netrc`,
+    `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`, `*.jks`, `*.keystore`,
+    `*.keychain-db`, `*.kdbx`, `*.db`, `*.db-*`, `*.sqlite*`), and for anything but `.md` /
+    `.markdown` also `_SECRET_NAMES_BUT_MARKDOWN` (`credentials`, `credentials.*`,
+    `*[-_.]credentials(.*)`, `token`, `token.*`, `*[-_.]token(.*)`, `*kubeconfig*`):
+    `credentials-engineer.md`, `credentials.md`, `design-token.md` are ordinary notes;
+  - the open: the resolved vault root, then `.landed`, `jd` and every folder below it are opened
+    with `O_DIRECTORY | O_NOFOLLOW` relative to the one before (`dir_fd`), the file with
+    `O_NOFOLLOW | O_NONBLOCK`; a link on the way (`ELOOP` / `ENOTDIR`) is refused, never
+    followed: the refusal `lstat`s the folders and names the link while it is there
+    (「`<path>` 是符号链接，JD 文件夹里不能有链接」; for `.landed` / `jd` the fix is to make it a
+    plain folder), else says it was swapped after the check. The folder descriptors are closed;
+  - the descriptor (`fstat`): not a regular file (a FIFO), more than one hard link
+    (`st_nlink > 1`), or the same file (`st_dev`, `st_ino`) as one the settings name (Gmail
+    credentials / token, `env_file_path()`, `project_root()/.env`, `db_path`) under any name.
+  - the text: a private key block (`PRIVATE KEY-----`), `"refresh_token"`, `"client_secret"` or
+    `aws_secret_access_key` (any case) → `jd_file_not_allowed`, naming what was found.
+  Over 1 MiB → `jd_file_too_large` (exit 2). Not UTF-8 → `jd_file_unreadable` (exit 1).
+- `set-status --date` after today (`config.today()`, `LANDED_TIMEZONE`) → exit 2 `future_date`
+  (`details`: `date`, `today`).
+- `new-job --json` `job` is the note as written (`vault_io.load_job`), `cssclasses` included.
+- Human output names statuses as 中文 + English (`从 已定制 Tailored 改为 已投递 Applied`, `已经是
+  在线测评 OA`; `已获 Offer` alone; `state_machine.status_label`). JSON keeps the machine values.
+- `vault show` prints 薪资 through `schemas.salary_display` (`$180k - $235k` → `$180k–$235k`);
+  the note and the JSON keep the stored text.
+- `vault show` prints 简历 / 面试准备 / 笔记 last, as vault paths (`vault/99_Attachments/Resumes/…pdf`,
+  a link without an extension is a `.md` note), each on one hanging line aligned with the other
+  values; a long path is never folded inside a name (it may run past the edge). JSON unchanged.
+- `vault list` never cuts 状态 or the countdown: after the §8.1 drop order (评级 → 匹配分), 公司 /
+  岗位 shrink below their minimum (to 4 cells), then 截止/面试日 takes two lines (date, then
+  （还剩 N 天）), and only then do 状态 / 截止/面试日 wrap; job_id rules are unchanged (own muted
+  line under its row, folded when wider than the terminal).
 
 ## 4. Stage 3 — résumé engine (Milestone 1)
 
@@ -574,6 +763,9 @@ class ScoringPrefs(BaseModel): weights: dict[str, float] = {"skill": .5, "visa":
     tier_thresholds: dict[str, int] = {"A": 85, "B": 70, "C": 55}
 class JobPreferences(BaseModel): search; filters; visa; scoring; notes: str = ""
 def load_preferences(path: Path) -> JobPreferences      # §2.5; SchemaValidationError with field + fix
+    # missing file: VaultError whose fix is the exact `cp -n <example> <file>` line (doctor.copy_example_command)
+def same_searches(prefs: JobPreferences, other: JobPreferences) -> bool  # same keywords and locations (any
+    # order, case, NFKC width, no zero-width chars); how doctor / scout run / brief run tell the example
 ```
 
 ### `scraper_jobs.py` (python-jobspy; see LIBRARY_APIS §1)
@@ -689,6 +881,79 @@ still work) and behaviour choices the contract left open:
 - **Ingest** skips jobs already seen (re-ingesting is a no-op). A job whose note fails is not
   marked seen, so the next run retries it. After new notes the Excel tracker is re-exported (best
   effort, a warning on failure).
+- **Stage 9 UX fixes.**
+  - `score_file` dedupes the raw file with the batch rules of `scout run` (`dedupe(jobs, None)`:
+    same `url_hash`, or same company + title fingerprint): `duplicates` is now an int for `score`
+    (`fetched` = rows read, `new` = jobs in the packet). `ingest_packet` dedupes an older packet
+    the same way (warning `评分包里有 N 个重复岗位…`).
+  - `by_tier`, `scored`, `top` and `skipped` of an ingest (`ingest_packet`, `run_scout` with
+    OpenAI) count only the jobs that ingest filed (`IngestResult.scored`): A + B always equals
+    `len(created)`; already-seen jobs, tracked postings and failed notes are left out.
+  - `ScoutReport.failed: int` counts the A/B jobs that were not filed (each with a warning, not
+    marked seen) and `incomplete: int` those whose job note is written although its timeline
+    entry or company note is not (`_create_note` raises `_UnfinishedNoteError`; warning
+    「「公司 · 岗位」的岗位笔记已写入 `<path>`，公司笔记没写成：…」). `failed_text(failed, incomplete)`
+    (public) words them for the ! headline: 「F 个 A/B 岗位的笔记没写完」 / 「…没能建笔记」 /
+    「…的笔记没建成或没写完」, and `retry_text(failed, incomplete)` (public) the retry:
+    `("没写完的笔记", "会接着写完")` / `("没建成笔记的岗位", "会重试")` / `("没建成或没写完的笔记",
+    "会重试并写完")`. With nothing filed, 下一步 is the same command again; with notes filed too,
+    下一步 stays `/tailor <job_id>` and a hint line under it names the rerun. The retry finishes
+    the note (no second note, the timeline entry once). The brief's scout step is `attention`:
+    the summary adds `failed_text` and the first failed note (`note_failures(report)`, public: the
+    warnings of notes not filed / half written; `StepResult.what`, + 「（另有 N 个同样没写成）」)
+    and the fix is 「按上面的提示处理后重新运行 `landed scout run`，<retry_text>（明天的晨报也会
+    重试）」, the wording of `scout`'s own retry step; with no note filed the summary leaves out
+    「新建 0 篇岗位笔记」
+    (a brief only fails notes in the OpenAI path, which leaves no packet for the scored jobs).
+  - A posting that already has a job note (`_note_for`, the rules of the batch dedupe and the
+    seen store: the same company + title fingerprint, any city, any URL or none, **or** a URL
+    that names one job; `NoteIndex` reads every job note once per ingest, by URL and by
+    fingerprint). Without the fingerprint, a URL (listing URL first, then apply URL) counts only
+    when it is a job page (`_job_page`: after `normalize_url`, a path segment below the first
+    with a run of ≥ 3 digits that no listing segment — `jobs`, `search`, `requisitions`,
+    `jobsearch.ftl` … — follows, or a job-ID query key `gh_jid` / `jk` / `currentJobId` /
+    `jobId` / `id` / `req` whose value has a digit; paging, location and search keys never
+    count, so a site root, listing or search such as `https://jobs.lever.co/contoso`, a Workday
+    `/en-US/<site>`, Oracle `/sites/CX_1001/requisitions`, Taleo `/careersection/2/jobsearch.ftl`,
+    `/en-us/2/jobs`, `/careers/v2/search`, `/careers/current-openings`, `?location=98101`,
+    `?id=engineering`, `/jobs/search?geoId=…` or `…/apply?ref=JR-1` never does), no two postings of the batch that are different jobs share it (`_shared_urls`),
+    and every note behind it is the same job as the posting (`_same_job`: one company's words a
+    subset of the other's, legal suffixes dropped, and `_close_titles`: once `Sr.` / `Jr.` /
+    `Eng.` / `Engr.` / `Mgr.` / `SWE` are expanded and a few stop words dropped, one title's words
+    a subset of the other's and Jaccard ≥ 0.6, so sibling titles such as `…, Payments` /
+    `…, Platform` are two jobs). `fingerprint()` itself is unchanged (the seen store's hashes depend on
+    it). When in doubt the posting is filed: a duplicate note is better than a lost job. A
+    matching note that /scout finished (`_note_progress`: its 「/scout 发现岗位」 timeline entry
+    and its company note exist; a job link is only seeded into a new company note) and that is
+    still Discovered A/B with a match score counts in `in_vault` (`IngestResult.in_vault` keys,
+    `ScoutReport.in_vault: int`; apart from `already_seen`, which only counts what the seen store
+    knew) after a lost seen store: marked seen, not changed. A matching note is reused only when
+    both match and `_reusable`:
+    an A/B job and a note that is still Discovered, still tier A/B, from the same `source` and
+    with a `match_score` (what an interrupted ingest leaves). `_create_note(…, earlier=…)` then finishes that note (timeline entry with its
+    `discovered_date`, company note link) instead of writing `…-2.md`. Any other matching note is
+    the user's (`vault new-job` marks nothing seen; Tailored / Applied …; a tier changed by hand):
+    marked seen with its
+    job ID, never changed, and reported only in `IngestResult.tracked` / `ScoutReport.tracked`
+    (`{job_id: note path}`; human row `已有笔记  <ids>（你已经在跟进，没有改动）`, plus
+    「（另有 ）N 个之前由 /scout 建好（没有改动）」 for `in_vault`; 「已处理过」 counts only
+    `already_seen`), never in
+    `created`, `by_tier` or `top`. When they (and `in_vault` notes) are all a run or ingest
+    found: 「没有新岗位：找到的 N 个岗位都已有你的笔记」 (「N 个岗位已有你的笔记，S 个之前已处理过」
+    with `already_seen`; 「这个评分包已入库过」 only when the seen store knew every job) and 下一步
+    `landed vault show <job_id>`;
+    the brief's scout step says 「找到的 N 个岗位都已有你的笔记，没有改动」 (with new notes:
+    「；N 个已有你的笔记，没有改动」).
+  - `require_own_preferences(settings)`: `run_scout` (not with `fixture`, which scrapes nothing;
+    dry runs included) raises `LandedError(code=EXAMPLE_PREFERENCES="example_preferences",
+    title="求职偏好还是示例内容")` before any request while `Job_Preferences.md` still searches
+    like the example (`doctor.example_reason`: the same keywords and locations as
+    `vault_template`'s fictional candidate, whatever else was edited). `brief run` turns it into an `attention` scout step.
+  - A missing scores file (`file_not_found`) says to score the packet with Claude Code first and
+    names the scores path and the exact `scout ingest` command (`--scores` when elsewhere). The
+    `scout score` human 下一步 (Claude backend) says the same before the ingest command; that
+    command works as printed for `--out` anywhere (ingest accepts packets outside the vault and
+    `--scores` is added when the scores file is outside `.landed/`).
 - **Every site failing** raises `ExternalServiceError` (exit 1). Partial failures go in `errors`.
 - **`Remote` location** → jobspy `is_remote=True`, `location=None` (LinkedIn ignores `is_remote`;
   jobspy warns).
@@ -701,8 +966,10 @@ still work) and behaviour choices the contract left open:
   Templater `<%` are escaped. `scout.clean_jd` only trims. Postings that look like prompt
   injection get a warning callout in 匹配度诊断.
 - **UI (shared).** `ui.tier_text` renders `[A]` (not the ` A ` badge) under `NO_COLOR`,
-  `LANDED_THEME=none`, ASCII or a non-TTY stdout. `cli_vault._LIST_DROP_ORDER` drops `job_id`
-  first, then 评级, 匹配分.
+  `LANDED_THEME=none`, ASCII or a non-TTY stdout. `vault list` never drops or cuts `job_id`:
+  when a `job_id` column would squeeze 公司 / 岗位 below their natural width, each id goes on its
+  own muted line under its row (indented 2, folded when wider than the terminal), and
+  `cli_vault._LIST_DROP_ORDER` drops 评级, then 匹配分, if the row still does not fit.
 - No new error classes, no DB migration (seen marks use the v2 `jobs_seen` table).
 
 ## 6. Stage 5 — `/sync-gmail` (read-only)
@@ -835,10 +1102,23 @@ left open:
   services (`*.nip.io`, `localtest.me`…), IPv4 in any numeric form and IPv6 (incl. mapped, 6to4,
   Teredo, NAT64) that is not global; with a `resolver` (`Resolver = (host) -> addresses`; the live
   fetcher uses `system_resolver`, an injected fetcher none) every resolved address must be public,
-  and a redirect target is re-checked **after** the fact: the hops of a redirect chain and
-  crawl4ai's robots.txt GET (`check_robots_txt=True`, its own aiohttp client, which follows
-  redirects) never pass `request_guard`, so a blind GET to a local host can still leave; only its
-  content is dropped (see LIBRARY_APIS §3). Cache key = sha256(normalised URL)[:16]; failures are never
+  and a redirect target is re-checked **after** the fact: the later hops of an in-browser redirect
+  chain never pass `request_guard`, so a blind GET to a local host can still leave; only its
+  content is dropped (see LIBRARY_APIS §3). robots.txt is read by Landed, not crawl4ai
+  (`check_robots_txt=False`): `RobotsPolicy(client=None, resolver=system_resolver,
+  user_agent="*", deadline_s=ROBOTS_DEADLINE_S (5), clock=time.monotonic)` with
+  `check(url, *, user_agent=None) -> str | None` (None = allowed, else the reason the page is
+  skipped; cached per origin; never raises) and `close()`; it uses an httpx client with
+  `follow_redirects=False, trust_env=False` and `Accept-Encoding: identity`, runs
+  `check_url(…, resolver=…)` on every hop, follows at most 5 redirects and only to the same host
+  over https, reads at most 512 KiB of raw bytes (a compressed body is skipped, never decoded),
+  gives the whole site `deadline_s` seconds including redirects (each network step gets a third
+  of the time left, so a stalling server is cut off within about 4/3 × `deadline_s`), treats
+  401 / 403 / 5xx / timeouts / network errors / other or malformed redirect targets as "skip"
+  and other 4xx as "allow".
+  `Crawl4AIFetcher(…, robots=None)` builds one from its resolver (default `system_resolver`) and
+  the browser user agent; a refused page is `FetchedPage(ok=False, error=reason)` and never
+  reaches the browser. Cache key = sha256(normalised URL)[:16]; failures are never
   cached. **Two cache roots** (`intel_cache_dir(state_dir, *, offline=False)`, `OFFLINE_DIR`):
   live fetches use `vault/.landed/intel/`, recorded pages (`--fixture-dir`, `prep run --fixture`)
   `vault/.landed/intel/offline/`; a live fetch never reads the offline root, so a recorded page is
@@ -1061,7 +1341,20 @@ Deviations from / additions to the contract above (all backwards-compatible):
     raises for every `landed … apply … submit` (and for `apply start` without `--json` or with an
     env / `--env-file` / `LANDED_ENV_FILE` prefix). In a terminal it is the 「1 提交」 choice.
   - **Auto mode** only from the user's own env file: `effective_mode(settings) -> (mode, warning)`
-    returns `assist` plus a warning when `APPLY_MODE` (any case) is in `os.environ`. Auto also
+    returns `assist` plus a warning (「APPLY_MODE=auto 已忽略（按 assist 处理）：<reason>」, the
+    reason names the actual cause) when `APPLY_MODE` (any case) is in `os.environ`, and (fix
+    rounds) also when:
+    - there is no source checkout (`config.package_root()` is None), or `project_root()` is not
+      that checkout (`LANDED_HOME` or a `pyproject.toml` in the current directory moved it;
+      `LANDED_HOME` equal to the checkout is fine);
+    - `LANDED_ENV_FILE` names a file other than `<checkout>/.env` (it still supplies every other
+      setting, but not auto);
+    - `<checkout>/.env` (by `lstat`) is missing, a symlink, not a regular file, has more than one
+      hard link, or is inside the vault (`settings.paths.root`; `config.parts_within`, by device
+      and inode, so a case variant of the project folder as the vault counts; the vault may not
+      be the project folder or one of its parents, the default `<project>/vault` is fine);
+    - that file does not itself say `APPLY_MODE=auto`.
+    Auto also
     refuses the example profile. `submit_application(decided_by="auto")` raises
     `auto_not_enabled` / `profile_example` (exit 5) otherwise. The auto path's JSON is
     `{"result": ApplyResult, "auto_submitted": true}`.
@@ -1102,10 +1395,11 @@ Deviations from / additions to the contract above (all backwards-compatible):
     URL); blocked navigations are fulfilled with HTTP 204 so the form stays on screen.
   - **Chrome / CDP.** `probe_cdp` ignores proxy env vars (`trust_env=False`); `cdp_connector`
     connects to the probed `webSocketDebuggerUrl` only after `check_loopback` and a same-port check.
-    `verify_profile(profile_dir, info, port)` compares `<CHROME_PROFILE_DIR>/DevToolsActivePort`
-    with the probe; `ChromeStatus.ours` (`True` / `False` = impostor, refused by `chrome launch`
-    and preflight / `None` = cannot verify, warning) and `problem`. Profile paths are compared
-    with `realpath` + case-folding (also in `scripts/launch_chrome.sh`).
+    Ownership is checked by process (Stage 9 below; the `DevToolsActivePort` check is gone):
+    `ChromeStatus.ours` (`True` = confirmed, the only value ever used / `False` = impostor /
+    `None` = cannot be confirmed; both refused by preflight, by `chrome launch` when reusing an
+    endpoint and by `apply submit`) and `problem`. Everyday-profile paths are compared with
+    `realpath` + case-folding (also in `scripts/launch_chrome.sh`).
   - **Files.** `vault/.landed/apply/` and `<job_id>/` are 0700; packet, session, screenshots,
     evidence and `receipt.png` / `receipt.txt` are 0600 (atomic write + directory fsync).
     Screenshots mask e-mail / tel / password inputs. `_write_bytes` stays private until it moves
@@ -1370,6 +1664,103 @@ Deviations from / additions to the contract above (all backwards-compatible):
     `archived` set, and `note` 「这份申请已经记为 <status>，投递记录没有改：只把损坏的投递进度
     另存为 `<path>`」 (the 另存为 warning is not repeated). The terminal prints that
     note and every warning for `resolved: false` too.
+- **Stage 9 fix (2026-12-19): the job-search Chrome is confirmed by its process.** Chrome writes
+  `<user-data-dir>/DevToolsActivePort` only for `--remote-debugging-port=0`
+  (docs/research/LIBRARY_APIS.md §19), so on the fixed `CHROME_CDP_PORT` the old check always
+  gave `ours: null`, and `ours: false` never fired. The fixed port stays: port 0 would also
+  turn on Chrome's automation flag (`navigator.webdriver === true` on every job site).
+  - **`listening_commands(port, *, run=subprocess.run, proc=Path("/proc")) -> list[str] | None`**
+    (read-only, no shell, the port as an int, 5 s timeout per call):
+    - `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fpn` gives the PIDs listening on `127.0.0.1` or `*`
+      (`[::1]` is ignored).
+    - Each command line comes from `/proc/<pid>/cmdline` when it has one (Linux: exact argv,
+      NULs → spaces). Otherwise it comes from `ps -ww -o command= -p <pid>`, run with
+      `LC_ALL=en_US.UTF-8` (macOS) / `C.UTF-8`, because under the C locale macOS `ps`
+      vis-escapes non-ASCII (`求职` → `M-fM-1…`).
+    - The tools are looked up at their system paths first (`/usr/sbin/lsof`, `/usr/bin/lsof`,
+      …, `/bin/ps`, `/usr/bin/ps`), then on `PATH`. `uv run` puts `.venv/bin` first.
+    - `None` (cannot tell) when a tool is missing, fails or times out, or when there is no
+      listener lsof can see (another user's or root's process).
+  - **`verify_profile(profile_dir, port, commands) -> bool | None`** (was `(profile_dir, info,
+    port)`):
+    - Every listener must carry `--remote-debugging-port=<port>` and an absolute
+      `--user-data-dir` that `samefile`s `profile_dir`.
+    - The command line is read the way Chrome reads its switches: `--` or `-` prefix, the last
+      value wins, nothing after ` -- `.
+    - A path with spaces is the longest space-cut prefix that is an existing folder
+      (≤ 4096 characters).
+    - Results: any listener not ours → `False`. A relative `--user-data-dir` → `False` (we
+      always launch with an absolute one). Only "no commands" → `None`.
+  - **Fail closed: only `ours: true` is used.**
+    - `ours: null` makes the preflight check `chrome_profile` an error, so `plan.ok` is false
+      and `apply start` fills nothing. Its detail is 「占用端口 N 的程序无法确认是求职 Chrome」
+      and its fix is 「关闭它（`lsof -nP -iTCP:N` 查看；看不到时可能是别的用户的程序）或在
+      `.env` 换 CHROME_CDP_PORT；Linux 上先安装 lsof。」. The texts come from
+      `unconfirmed_chrome_hint(port)`, and `ChromeStatus.problem` carries the same what.
+    - `chrome launch` (`_refuse_unconfirmed`) reuses a running endpoint only when `ours` is
+      true; false and null are a `ConfigError` titled 拒绝使用这个浏览器.
+    - After starting Chrome itself, `chrome launch` refuses `ours: false`. A started Chrome
+      whose process cannot be seen is returned with `ours: null`: the terminal shows 已启动 plus
+      the warning, and preflight blocks it.
+    - `chrome status` stays read-only (exit 0). For `ours: null` the terminal shows the
+      warning, never 正在运行.
+  - **`submit_application(..., probe=None)` re-checks before connecting.** After the nonce is
+    consumed and the state checked (unchanged), `chrome_status(...).ours is not True` →
+    `SubmitBlockedError` `chrome_not_confirmed` with `details` `{port, running, ours}`.
+    Nothing is connected or submitted, and the nonce stays used, as for every refusal after it.
+    The fix fits the case: nothing answers (Chrome closed) → only `landed chrome launch`, then
+    `apply start` again; `ours: false` → close that browser or program (or another
+    `CHROME_CDP_PORT`); `ours: null` → the `unconfirmed_chrome_hint` fix. Each ends with
+    re-running `apply start` (the nonce is used).
+  - **`chrome_status(settings, *, probe=None, owners=None)` and `launch_chrome(...,
+    owners=None)`.** `owners` defaults to `listening_commands`. It is not called when nothing
+    answers or when `_ws_problem` already refuses the endpoint.
+  - **`scripts/launch_chrome.sh`** implements the same rules (`lsof_tool` / `ps_tool` /
+    `command_line` / `launched_as_ours` / `ours`, `[[ -ef ]]`):
+    - A running endpoint is reused only when `ours` is `yes`: `no` and `unknown` are refused in
+      both `--status` and launch (exit 1, the same advice in English).
+    - After the script starts Chrome itself, `no` is refused (exit 1). `unknown` (e.g. Linux
+      without lsof) prints a warning that /apply will refuse this Chrome until its process can
+      be seen, and exits 0, like the CLI's 已启动 plus warning.
+    - "Port in use" means lsof sees a listener or a `/dev/tcp` connect succeeds.
+    - Chrome gets an absolute `--user-data-dir`.
+    - The main body runs only when the script is executed (`[[ "${BASH_SOURCE[0]:-$0}" ==
+      "$0" ]]`, so `bash -s < launch_chrome.sh` also works under `set -u`), so tests `source`
+      it to replace `version_json`, `lsof_tool`, `ps_tool` and `PROC_DIR`.
+  - **Tests:**
+    - `tests/apply_support.no_process_inspection` (autouse in the Stage 7 test modules) replaces
+      `listening_commands` with "the job-search Chrome of the current settings".
+      `make_apply_vault` creates `CHROME_PROFILE_DIR`.
+    - `OWNER_CASES` run against both `verify_profile` and the sourced script.
+    - Two tests use real `lsof` / `ps` (they skip without them):
+      - `test_a_non_ascii_profile_is_ours_without_a_utf8_locale`: a dummy Python listener on a
+        free port, with no `LANG`;
+      - `test_preflight_confirms_the_job_search_chrome_by_its_process`: the test Chromium, via
+        the CLI. It replaces the e2e strict xfail.
+- **Fix round (2026-12-19).**
+  - **One apply command per job.** `job_lock(vault, job_id)` (context manager) holds an exclusive,
+    non-blocking `fcntl.flock` on `vault/.landed/apply/<job_id>/.lock` (`LOCK_FILE`), opened with
+    `O_NOFOLLOW | O_CLOEXEC`, mode 0600, regular files only. `O_NOFOLLOW` covers only the last
+    part, so `_private_dir` also checks `.landed`, `.landed/apply` and `apply/<job_id>` with
+    `lstat` (before and after creating them, before the `chmod 0700`): a symlink or a non-folder
+    → `VaultError` `apply_dir_unsafe` (`details.path`), nothing created or changed there.
+    `start_application`, `submit_application`, `abort_application` and `resolve_application` run
+    inside the lock (start and submit refuse a headless run first, before any file is created;
+    abort and resolve on a job without an `apply/<job_id>/` folder run without the lock and create
+    nothing). A second command for the same job fails at once with `ApplyBusyError` (`LandedError`,
+    code `apply_busy`, exit 1, title 「这个岗位正在处理」, `details.job_id`; fix: wait, then
+    `apply preflight <job_id>`); nothing is changed. A lock file that cannot be opened (a symlink,
+    not a regular file) → `VaultError` `apply_lock_failed`. The lock goes away with the process
+    (the empty `.lock` file stays).
+  - **Never downgrade a sent submit.** `_save_session` re-reads `session.json` before writing: on
+    disk `SUBMITTED` may only stay `SUBMITTED`, `SUBMITTED_UNCONFIRMED` only become `SUBMITTED`;
+    otherwise `ConfirmationRequired` (`already_submitted` / `submit_unconfirmed`, exit 5) and the
+    file is left as it is. `start_application` also re-reads the state after filling and before
+    it writes the screenshot, packet or session.
+  - **CAPTCHA after the click.** Only while the form's submit button is still on the page does a
+    CAPTCHA (or an empty required field) after the click mean "not submitted"
+    (`REVIEW_REQUIRED`). A CAPTCHA page without the form is like any page without a confirmation:
+    `SUBMITTED_UNCONFIRMED` (`apply resolve` decides).
 
 ## 9. Stage 8 — experience layer
 
@@ -1492,6 +1883,43 @@ Deviations from / additions to the contract above (all backwards-compatible):
     prints the result line first; on failure (exit 1, no second error block) 下一步 is the rerun
     command with 「按上面每个渠道的「修复」处理后重新运行」 under it; `--json` keeps raising
     `notify_failed` with every result in `error.details.results`.
+- **Stage 9 UX fixes (doctor).** Supersedes the matching points above.
+  - `example_reason(path, root=None) -> str | None` (public): 「仍是示例内容（虚构候选人）」 when
+    a profile file equals its `.example` copy, 「仍含示例邮箱 @example.com」, else None (also when
+    unreadable). `Job_Preferences.md` is compared by what it searches for instead
+    (`preferences.same_searches` on both parsed files: keywords and locations), so a comment
+    or any other edited field does not hide the example: 「仍用示例的关键词和城市（虚构候选人）」;
+    None when either file does not parse. The reference is `<project>/vault_template/…/
+    Job_Preferences.example.md` (the vault's own copy only when the template is missing): a
+    user who edits the vault's example and copies it with the fix below is not refused. The profile checks, `scout.require_own_preferences`
+    and therefore `brief run` share it.
+  - `copy_example_command(path, root=None) -> str | None` (public): `cp -n <example> <path>`
+    run from the repository, or None without an `.example` copy. A missing `Job_Preferences.md`
+    is fixed with it even in the repository vault (`setup.sh` no longer copies it; the other
+    profile files keep `SETUP`), and `load_preferences` puts the same line in its error.
+  - `job_preferences` missing and still the example are the same level, ! (both only stop
+    /scout and the radar; `scout run` refuses both); the detail ends with
+    「：/scout 和晨报的岗位雷达不会运行」. The other profile files stay ✗ when missing. A
+    `Job_Preferences.md` that does not load (YAML or a field; `scout run` exits 4) is ✗, the
+    detail being `load_preferences`' `what` (without backticks or 「，/scout 没有开始」) plus the
+    same suffix, with the edit command and hint 「运行 landed scout run --dry-run 查看要改的地方」.
+  - `Probes` adds `home_uv() -> Path | None` (uv in `~/.local/bin` or `~/.cargo/bin`),
+    `login_shell() -> str` (`$SHELL`) and `system_zone() -> str | None` (`TZ`, else the
+    `/etc/localtime` link). uv installed there but not on `PATH` is an error whose fix is the line
+    `setup.sh` prints: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source
+    ~/.zshrc` (`~/.bash_profile` on macOS / `~/.bashrc` elsewhere for bash); curl-install only
+    when uv is nowhere.
+  - New Automation check `timezone` (「时区」), only when `LANDED_TIMEZONE` is set explicitly
+    (`"landed_timezone" in settings.model_fields_set`: shell or `.env`) and the system zone is
+    known: ✓ when it is the same zone (same key, or the same UTC offsets now / in January / in
+    July), else ! 「晨报日期按 LANDED_TIMEZONE（X），系统时区是 Y」 with fix `open -e <.env>` and
+    hint 「改成 LANDED_TIMEZONE=<system zone>」 (the exact line; ≤ 56 cells for every IANA name),
+    or fix `export LANDED_TIMEZONE=<system zone>` when the shell sets it (the shell wins over
+    `.env`). Never "delete the line": that only falls back to a default zone.
+  - `chrome_cdp` (info) fix is `uv run landed chrome launch`, as `landed chrome status` says.
+  - CLI `gmail status`: never set up (no `credentials.json`, no `token.json`) is info, like doctor
+    — rows `i`, result `i 未设置（可选）：还没有 credentials.json 和授权`, 下一步 「需要同步 Gmail 时，
+    按 … 然后运行 `landed setup gmail`（只读授权）」; the JSON fields are unchanged.
 
 ### Stage 8 part B — board, briefing, `/morning-brief`: as built (deviations from the contract above)
 
@@ -1626,6 +2054,12 @@ Deviations from / additions to the contract above (all backwards-compatible):
   --skip-scout」. Registration (cli.py,
   not edited by Stage 8B): add `cli_brief` to the `from landed_agent import (...)` list and
   `app.add_typer(cli_brief.brief_app, name="brief")`.
+- **Stage 9 UX fixes (brief).** A written brief ends with 「下一步：在 Obsidian 里打开上面这份晨报，
+  逐项处理今天的事」 (the dry-run and unscored-packet next steps are unchanged). When
+  `run_scout` raises `scout.EXAMPLE_PREFERENCES` (the example `Job_Preferences.md`), the scout
+  step is `attention` (a ! warning) with summary 「已跳过：求职偏好还是示例内容（虚构候选人），
+  没有抓取新岗位」, the error's fix, `code="example_preferences"` and `data["not_run"]`, so the
+  brief says the radar did not run; nothing is requested and the other steps run as usual.
 - **`landed vault board`** (`cli_vault.py`): JSON `vault`, `path` (vault-relative), `changed`,
   `cards`, `by_status`, `hidden_skip` (ints), `invalid` (vault-relative paths), `backup_path`
   (vault-relative or null; the human output warns with the backup path and
@@ -1675,3 +2109,169 @@ Deviations from / additions to the contract above (all backwards-compatible):
   the company or role instead), and `macos_command` lets a short first or second bullet give the
   room it does not need to the other one.
   Dashboard: the 7-day table's 备战手册 cell says 「—」, not 「待生成」, once the interview is over.
+
+### Guard hook limits (v1.0)
+
+`.claude/hooks/guard.py` (PreToolUse, kept Python 3.9-compatible for `/usr/bin/python3`) refuses
+file-tool and Bash writes into what only the landed CLI writes. Each area has its own message:
+
+- `Master_Resume.md` (iron rule 1);
+- `vault/.landed/apply/` and `vault/99_Attachments/Receipts/` (iron rule 4: use `landed apply
+  abort` / `apply resolve`);
+- `vault/.landed/intel/` (iron rule 9: use `landed intel search` / `intel fetch`);
+- SQLite files: `*.db`, `*.sqlite`, `*.sqlite3` anywhere, and the exact `LANDED_DB_PATH` with its
+  `-wal` / `-shm` / `-journal` files. To look inside, use `sqlite3 <db> 'select …'` or
+  `landed --json vault list`; to back up, copy to a name that does not end in `.db`.
+
+Every path is checked as written and as resolved (`~`, `..`, symlinks). Bash commands are read by a
+tokenizer: newlines and `\`-continuations are joined, `$'…'` is decoded, `$IFS` splits words, and
+`bash -c` / `su -c` / `eval` / `| sh` / `<<<` / `sh -s` are unpacked, up to three levels. Text piped
+into a shell is read as printed, with printf / `echo -e` / zsh `print` escapes decoded and a leading
+`--` / `-` dropped (`printf 'rm x\n' | sh`, `print -r -- 'rm x' | zsh`). Commands in `$(…)`,
+backticks and `<(…)` are checked too, also inside double quotes, `${…}` and an unquoted here-doc
+body (the shell runs them there). A substitution inside double quotes stays one piece of its word,
+exactly as the scanner found it, so quotes inside it do not split the word
+(`eval "$(echo 'sh -c "rm -rf vault"')"` hands eval the whole substitution).
+
+Where the shell runs what a substitution prints (`$(…)` or backticks as the command itself,
+`eval $(…)`, `eval "$(…)"`, `sh -c "$(…)"`, `sh <(…)`, `source <(…)`, `. <(…)`), that output is
+checked as commands too. It is computed when it comes from `echo`, `printf`, zsh `print` or `cat`
+of a here-doc or here-string, and the shell does not expand anything in it first. Otherwise
+(another program, `$x`, a nested `$(…)` or backticks, unbalanced quotes) the guard asks, for
+`eval`, `sh -c`, `source` / a shell reading `<(…)`, and a substitution that is the whole command
+(`$(curl …)`). It does not ask when
+the output is only the program's name (`$(which python3) -m pytest`) or is not run at all
+(`x=$(…)`, `cd "$(git rev-parse --show-toplevel)"`, a commit message built with `$(cat <<'EOF' …)`).
+
+Here-doc bodies are found by a scanner that skips quotes, `$'…'`, comments, `${…}` and arithmetic
+(`((…))`, `$((…))`, `$[…]`), so `echo ${x//<<}` or `$[1<<2]` is not taken for a here-doc. A body ends
+at the line that is exactly its delimiter (after leading tabs for `<<-`), as in bash and zsh. Text
+in a body is not a command (`cat <<'EOF' > notes.md`), but the guard still reads a body as commands
+when it is not sure where the body ends: the delimiter never comes, the here-doc sits inside
+`$(…)` or backticks (bash 3.2 and zsh end those differently), or the scan ends inside a quote or
+bracket. A body fed to an interpreter is checked as code, and so is the rest of the command after
+an interpreter line whose `<<` the scan did not take for a here-doc. These are writes:
+
+- redirects: `>`, `>>`, `&>`, and zsh's `>|` / `>!` / `>>!` / `>>|`;
+- `tee`, `touch`, `rm`, `truncate`, `dd of=`, `sed -i`, sed's `w` command and `s///w` flag, and
+  awk's `> "file"` and `system()`;
+- `cp` / `mv` / `ln` / `rsync` / `install` / `ditto` / `scp`: the target, and the source's name
+  inside the target when the target is or may be a directory (a trailing `/`, an existing
+  directory, two or more sources, `-t` / `--target-directory`, rsync). Options are parsed GNU/BSD
+  style, so `-sSo out`, `-oout`, `--output=out` and `rsync … --exclude foo` all read right;
+- a folder copied, moved or unpacked (`tar -x -C`, `unzip -d`) onto a folder that is or holds
+  Landed state: `vault/.landed/`, `vault/99_Attachments/`, or any folder that holds `.landed/`,
+  `vault/.landed/` or `99_Attachments/Receipts/` (the vault, the project folder, another checkout,
+  an earlier backup). This has its own message, which says the target already holds Landed state;
+- `curl -o` / `--output` / `-c` / `-D`, `wget -O` / `-P`, `tar -c -f <file>` and `tar -x -C <dir>`,
+  `unzip -d <dir>`, `patch <file>` / `-o` (and the files named in a here-doc diff), and
+  `python -m json.tool in out`;
+- `sqlite3` on a database (any non-option argument, and any file named by `attach` / `.open` /
+  `.backup` / `.output` …) with SQL that writes (`insert`, `update`, `delete`, `drop`, `alter`,
+  `create`, statement-initial `replace`, `vacuum`, `.import`, `.restore` …) or with SQL it cannot
+  see (`-init`, `< q.sql`, a pipe). String literals and comments are stripped first, so
+  `like '%update%'` and `replace(company, …)` are reads. Every sqlite3 value option (`-cmd`,
+  `-key`, `-nonce`, `-lookaside N N` …) is skipped correctly;
+- code that python / node / perl / ruby / php / … runs (`-c`, `-e`, a here-doc, `echo … |
+  python3`) and that both writes and names the protected path: `open()` with a `w` / `a` / `x` /
+  `+` mode, `os.open` with write flags, `Path(…).write_*` / `.open('w')` / `.replace(` /
+  `.rename(` / `.unlink(`, `os.remove` / `shutil.*`, node's `fs.*Sync` writes and
+  `createWriteStream`, perl's `open F, ">path"`; SQL passed to `.execute(` / `.executemany(` /
+  `.executescript(` (node: `.exec(` / `.prepare(`) that writes, judged on the call's string
+  literals with SQL quotes and comments dropped (all of the code's literals when the SQL is built
+  at run time); and a command passed to `os.system` / `subprocess.*` / `Popen` / `execSync` /
+  perl-ruby-php `system()`, when that command, read as a shell command, writes protected state, or
+  when it is built at run time (a variable, `+`, an f-string, `"$var"`) and the code names a
+  protected path.
+
+Reads stay allowed: `cat`, `jq`, `open(path)` / `json.load(open(path))`, `platform.system()`,
+`subprocess.run(['git', 'status'])`, `dict.update(…)`, `sqlite3.connect(db).execute('select …')`,
+`cp` out of the state to a name that is not a database, `sqlite3 … 'select …'`, `tar -t` /
+`unzip -l`, `test -f` / `ls` alone. The landed CLI itself (`uv run landed … --out …`) and commit
+messages are not affected. (A separate check, the apply prompt, still asks about a `python3 -c '…'`
+whose quoted code names a word `landed` next to spaces, such as a `vault/.landed/landed.db` path;
+the same code in a here-doc is not asked about.)
+
+Secrets are refused by their own name or by the name a symlink resolves to (Read / Grep / Bash
+too); only the exact `.env.example` is a template (`.env.example.bak`, `.env.production.local` are
+secrets). An existence check (`test -f .env`, `[ -e .env ]`, `ls -la`) passes only when it is the
+whole segment, so `ls x; cat .env` is refused.
+
+Git, gh and vault rules are read from the words of each command, quotes and backslashes removed,
+wherever the command runs: nested shells, substitutions, a here-doc or text fed to a shell, code's
+`os.system(…)`, and behind a runner (`uv run`, `uvx`, `xargs`, `find -exec`, `watch`, `parallel`,
+`poetry` / `pipx` / `hatch` / `pdm run`, `npx`, `xcrun`, `script` (also `script -c`), `sudo`, `doas`,
+`nice`, `nohup`, `time`, `timeout`, `caffeinate`, `arch -arm64`, `stdbuf` …). They are:
+
+- iron rule 7: force pushes (`--force`, `--force-with-lease`, `-f`, `+ref`) and pushes that delete
+  or prune remote refs (`--delete`, `-d`, `:ref`, `--mirror`, `--prune`);
+- the privacy gate: `--no-verify` (commit, push, merge, rebase, am, cherry-pick) and `commit -n`;
+- `git reset --hard`, `git clean -x` / `-X`, and `git commit` while the current branch is `main`
+  or `develop` (with `git -C <dir>`, the branch checked out in that folder; other commands such as
+  `git -C <develop-worktree> merge` are not affected);
+- `gh api` with `-X` / `--method` DELETE, PUT or PATCH, and `gh repo|release|secret|variable|ruleset
+  delete`;
+- deleting `vault/` or anything in it (`rm`, `rmdir`, `unlink`, `trash`, `shred`, `srm`,
+  `find vault … -delete` or `-exec rm`, `git rm` without `--cached`) and moving it (`mv` or `git mv`
+  with a vault source). The folder name is matched in any case (`Vault`, `VAULT`), as macOS file
+  names ignore case; a name that only contains it (`/tmp/vault-scratch`) is not the vault.
+
+So a flag counts however it is written: `"--delete"`, `'--force'`, `\--delete`, `--"force"`, `-"n"`,
+the refspecs `":main"` and `"+main"`, an abbreviation git accepts (`--forc`, `--del`, `--har`) or a
+flag after `--`. Text that only mentions a rule is not a command, so these stay allowed: an
+option's value (`git commit -m "fix: refuse git push --force"`, `git commit -F -n.txt`,
+`git tag -a v1 -m 'push --force docs'`, `git push -o "--force"`), a here-doc copied to a file
+(`cat > msg.txt <<'EOF'` with `rm -f vault/x` in it) and `echo` text.
+
+**Fail-safe by choice:**
+
+- Every `*.db` / `*.sqlite` / `*.sqlite3` file counts as the database, wherever it is, because
+  `LANDED_DB_PATH` may name any file and may be set only in `.env`, which the guard never reads. So
+  `cp vault/.landed/landed.db /tmp/landed-backup.db` is refused, and
+  `cp vault/.landed/landed.db /tmp/landed.db.bak` is the way to back it up.
+- Re-running a vault backup into the same folder is refused once that folder holds `.landed/`
+  (`rsync -a vault/ backup/`, `cp -R vault/. backup`), and so is copying another checkout over the
+  project (`rsync -a other/proj/ ./`): the guard cannot tell an old backup from live state. Back up
+  into a new, empty folder each time (a fresh dated one).
+- A command over 256 KB is not split into words (that took seconds): it is refused when its text
+  names protected state at all (`.landed/apply`, `.landed/intel`, `99_Attachments/Receipts`, a
+  `*.db` / `*.sqlite` name, `Master_Resume.md`, `LANDED_DB_PATH`'s file name), and its writes are
+  not checked otherwise. Everything else stays fast (a 1 MB word takes about 0.3 s).
+- Where the guard does not read words (a command over 256 KB, nesting deeper than three levels),
+  the git / gh / vault rules are searched in the raw text instead, so there a message that only
+  mentions `git push --force` is refused too.
+- Claude Code lets a call run when its hook times out, so the guard stops itself after 15 s and
+  asks the user instead (headless: denies).
+
+It is a tripwire, not a sandbox. Known limits:
+
+- **Hard links.** A hard link to `.env`, a session file or the database has its own name and path,
+  so neither the written nor the resolved path shows what it is.
+- **A protected folder that is itself a symlink to a folder with a different name** (for example
+  `vault/.landed/apply -> /data/sessions`): paths written through the link resolve to
+  `/data/sessions/…`, which no longer holds the protected name.
+- **Words the shell builds at run time:** variables (`$D/x.db`), globs (`.landed/ap*ly`), brace
+  expansion, and a path made by command substitution (`cp x "$(echo vault/.landed)/landed.db"`);
+  code that builds the path or the mode (`Path("vault") / ".landed" / "apply"`, `open(p, mode)`);
+  and a run-time command in code whose protected path is built in pieces too.
+- **Where a command runs, and names it does not spell out:** `cd` inside the command (paths
+  resolve against the session's cwd), `curl -O` and `wget` without `-O` (the name comes from the
+  URL), `tar -x` without `-C` and `unzip` without `-d` (names come from the archive), and `patch`
+  reading its diff from a file (`patch -i x.diff`, `patch < x.diff`).
+- **Commands read from files or other programs:** `sh script.sh`, `python3 script.py` (also a
+  script the same command writes first: `cat > x.sh <<'EOF' … EOF; sh x.sh`), `cat cmds.txt | sh`,
+  perl / ruby backticks, and node's async `require('child_process').exec(…)` / `spawn(…)` (only
+  `execSync` / `spawnSync` / `child_process.x(…)` are read). Writes behind `xargs`, `find -exec`,
+  `xcrun` and `script` are not followed either (the git / gh / vault rules are). For the same reason,
+  `sqlite3` on a database is refused when its SQL is not on the command line.
+- **Output run as a command that the guard cannot compute, when it is only part of the command**
+  (`$(cmd) args`, `if $(cmd); then`), and output run as a file (`sh $(…)`, `python3 <(…)`): not
+  asked about and not checked.
+- **git aliases:** `git -c alias.p='push --force' p` and aliases in the git config are not expanded.
+  `git branch -D` is allowed (local, and recoverable from the reflog).
+- **More than three levels of nesting** (`bash -c "sh -c '…'"`, `$(…)` inside `$(…)`): deeper
+  levels are not read.
+- **Commands over 256 KB** are only searched as text (see above).
+- **`LANDED_DB_PATH` counts only when it is set in the hook's own environment.** The guard never
+  reads `.env` to find it; a custom path set only in `.env` is protected only if its name ends in
+  `.db` / `.sqlite` / `.sqlite3`.

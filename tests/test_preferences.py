@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
 
+from landed_agent.doctor import copy_example_command
 from landed_agent.errors import SchemaValidationError, VaultError
 from landed_agent.preferences import (
     DEFAULT_THRESHOLDS,
@@ -14,6 +16,7 @@ from landed_agent.preferences import (
     JobPreferences,
     ScoringPrefs,
     load_preferences,
+    same_searches,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,10 +89,76 @@ def test_unknown_top_level_sections_are_kept(tmp_path: Path) -> None:
     assert prefs.model_extra == {"apply": {"mode": "assist"}}
 
 
-def test_missing_file_explains_setup(tmp_path: Path) -> None:
+def test_missing_file_gives_the_copy_line(landed_home: Path) -> None:
+    """setup.sh leaves Job_Preferences.md out on purpose: the fix is the exact `cp -n` line."""
+    template = landed_home / "vault_template" / "01_Profile_Base"
+    template.mkdir(parents=True)
+    shutil.copyfile(EXAMPLE, template / EXAMPLE.name)
+    path = landed_home / "vault" / "01_Profile_Base" / "Job_Preferences.md"
+    with pytest.raises(VaultError) as info:
+        load_preferences(path)
+    fix = info.value.fix
+    assert (
+        "在项目目录运行 `cp -n vault_template/01_Profile_Base/Job_Preferences.example.md "
+        "vault/01_Profile_Base/Job_Preferences.md`"
+    ) in fix
+    assert "setup.sh" not in fix and fix.endswith("，再把关键词和城市改成你自己的。")
+    assert fix.count("复制") == 1  # one copy step, one edit step
+    assert info.value.details["path"] == str(path)
+    path.parent.mkdir(parents=True)
+    (path.parent / EXAMPLE.name).write_text("示例\n", encoding="utf-8")
+    with pytest.raises(VaultError) as info:
+        load_preferences(path)
+    assert f"`{copy_example_command(path)}`" in info.value.fix  # the copy next to it first
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # reordered, other case
+        (
+            '"backend engineer", "software engineer payments", "distributed systems engineer"',
+            '"Distributed Systems Engineer", "backend engineer", "software engineer payments"',
+        ),
+        ('status: "H-1B (requires transfer sponsorship)"', 'status: "F-1 OPT"'),  # visa only
+        ("needs_sponsorship: true", "needs_sponsorship: false"),
+        ('"backend engineer"', '"ｂａｃｋｅｎｄ engineer"'),  # fullwidth letters
+        ('"backend engineer"', '"back\u200bend engineer"'),  # a zero-width space
+        ('"Seattle, WA"', '"Seattle,  WA"'),
+        ("min_salary_usd: 150000", "min_salary_usd: 90000"),
+    ],
+    ids=["order-case", "visa-status", "sponsorship", "fullwidth", "zero-width", "spaces", "filter"],
+)
+def test_the_same_searches_whatever_else_changed(tmp_path: Path, old: str, new: str) -> None:
+    text = EXAMPLE.read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    edited = load_preferences(write_text(tmp_path / "a.md", text.replace(old, new)))
+    assert same_searches(edited, load_preferences(EXAMPLE))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('"distributed systems engineer"', '"platform engineer"'),
+        ('["Seattle, WA", "Remote"]', '["Seattle, WA"]'),
+    ],
+    ids=["keyword", "city"],
+)
+def test_other_searches(tmp_path: Path, old: str, new: str) -> None:
+    text = EXAMPLE.read_text(encoding="utf-8")
+    edited = load_preferences(write_text(tmp_path / "b.md", text.replace(old, new)))
+    assert not same_searches(edited, load_preferences(EXAMPLE))
+
+
+def write_text(path: Path, text: str) -> Path:
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_missing_file_without_an_example(tmp_path: Path) -> None:
     with pytest.raises(VaultError) as info:
         load_preferences(tmp_path / "nope.md")
-    assert "setup.sh" in info.value.fix
+    assert "Job_Preferences.example.md" in info.value.fix and "cp -n" not in info.value.fix
     assert info.value.details["path"].endswith("nope.md")
 
 

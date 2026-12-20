@@ -26,9 +26,10 @@ it is copied to ``vault/.landed/board/backup/<stem>.<YYYYMMDD-HHMMSS>.md`` first
 permission, not UTF-8) or that is a symbolic link is never read through, backed up or replaced:
 :func:`refresh_board` raises :class:`~landed_agent.errors.VaultError` and leaves it as it is.
 One-line headings: ``🛬 已获 Offer`` (the English is not repeated when the Chinese holds it).
-Company and role are untrusted (scraped postings): :func:`safe_label` turns every character that
-could close the link, start a tag, a block reference, a Kanban date, a Dataview / Templater
-expression or a Tasks field into a harmless look-alike before ``vault_io.neutralize_markdown``.
+Company and role are untrusted (scraped postings): :func:`safe_label` (defined in ``vault_io``,
+which also uses it for the job note's H1, and re-exported here) turns every character that could
+close the link, start a tag, a block reference, a Kanban date, a Dataview / Templater expression
+or a Tasks field into a harmless look-alike before ``vault_io.neutralize_markdown``.
 Templates (``_*.md``) are skipped by ``vault_io.scan_jobs``; tier Skip jobs are left off the board.
 """
 
@@ -49,7 +50,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from landed_agent import ui, vault_io
 from landed_agent.config import VaultPaths, get_settings
 from landed_agent.errors import LandedError, VaultError
-from landed_agent.schemas import JobNote, JobRecord, JobStatus, Tier, single_line
+from landed_agent.schemas import JobNote, JobRecord, JobStatus, Tier
+from landed_agent.vault_io import plain_label, safe_label
 
 __all__ = [
     "BACKUP_DIR",
@@ -118,34 +120,6 @@ _SETTINGS: dict[str, object] = {
     "date-display-format": "YYYY-MM-DD",
 }
 
-# Characters with a meaning in a wikilink alias, a Kanban card, Dataview, Templater or Tasks are
-# swapped for a look-alike (never deleted silently, so "C#" stays readable as "C＃").
-_LABEL_MAP = str.maketrans(
-    {
-        "[": "(",
-        "]": ")",
-        "{": "(",
-        "}": ")",
-        "|": "/",
-        "\\": "/",
-        "#": "＃",
-        "^": "＾",
-        "`": "'",
-        "<": "‹",
-        ">": "›",
-        "%": "％",
-        "$": "＄",
-        "=": "＝",
-    }
-)
-# Tasks signifiers (and the 📆 / 🗓️ due-date variants Dataview reads) would turn a card into a
-# dated or prioritised task in every Tasks / Dataview query.
-_TASK_SIGNIFIERS = re.compile(
-    "[\U0001f4c5\U0001f4c6\U0001f5d3⏳\U0001f6eb✅➕❌\U0001f501\U0001f53a⏫\U0001f53c\U0001f53d⏬"
-    "\U0001f194⛔\U0001f3c1]\ufe0f?"
-)
-_INVISIBLE = re.compile("[\u200b\u200e\u200f\u2060\ufeff]")
-_TRAILING_PUNCT = " ,;:·-/–—、，；："
 _STEM_UNSAFE = re.compile(r"[\[\]|#^]")
 # File names keep a few characters (`` ` `` ``%`` ``$`` ``=`` ``{}`` ``~`` …) that must not appear
 # raw inside a link: such notes get a Markdown link with a URL-encoded destination instead.
@@ -177,47 +151,6 @@ class BoardRefresh(BaseModel):
 
 
 # ── text ────────────────────────────────────────────────────────────────────────────────────
-
-
-def _cut(text: str, limit: int) -> str:
-    """``text`` capped at ``limit`` characters (``…`` included), at a word boundary if possible."""
-    if limit <= 1 or len(text) <= limit:
-        return text if len(text) <= limit else "…"
-    head = text[: limit - 1]
-    if text[limit - 1] != " ":
-        space = head.rfind(" ")
-        if space >= limit // 3:
-            head = head[:space]
-    return head.rstrip(_TRAILING_PUNCT) + "…"
-
-
-def safe_label(text: str, *, limit: int | None = None) -> str:
-    """Untrusted text as one harmless line for a link alias, a card or a table cell.
-
-    The result has no line break, no ``[`` / ``]`` / ``|`` (cannot close a wikilink or a table
-    cell), no ``#`` tag, no ``^`` block id, no ``{`` (no Kanban ``@{date}``), no backtick or
-    ``=`` (no Dataview inline query), no ``<`` / ``%`` (no HTML, Templater or ``%%`` comment) and no
-    Tasks signifier emoji. ``vault_io.neutralize_markdown`` then defangs URI schemes, ``::`` and
-    ``~~~`` runs. ``limit`` caps the length (``…`` at a word boundary).
-    """
-    plain = _INVISIBLE.sub("", single_line(str(text)))
-    plain = _TASK_SIGNIFIERS.sub("", plain).translate(_LABEL_MAP).replace("::", "：")
-    plain = " ".join(plain.split())
-    if limit is not None:
-        plain = _cut(plain, limit)
-    return vault_io.neutralize_markdown(plain)
-
-
-def plain_label(text: str, *, limit: int | None = None) -> str:
-    """Untrusted text as one plain line for a notification or the terminal.
-
-    Line breaks, control / bidi characters and invisible marks are removed and whitespace
-    collapsed. Nothing is escaped: notification channels and the terminal show text, not
-    Markdown, so ``\\~`` or ``＃`` look-alikes would only be noise there. ``limit`` caps the
-    length (``…`` at a word boundary).
-    """
-    plain = " ".join(_INVISIBLE.sub("", single_line(str(text))).split())
-    return _cut(plain, limit) if limit is not None else plain
 
 
 def vault_rel(path: Path, vault: VaultPaths) -> str:

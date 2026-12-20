@@ -22,6 +22,7 @@ from typer.testing import CliRunner, Result
 from landed_agent import cli_ops, doctor, notifier, scheduler, ui
 from landed_agent.cli import LandedGroup, main
 from landed_agent.config import reset_settings_cache
+from tests.help_support import help_problems, render_help
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = {"COLUMNS": "200", "NO_COLOR": "1"}
@@ -227,35 +228,30 @@ def test_notify_test_without_channels_is_a_config_error(value: str) -> None:
 
 def test_notify_help_shows_a_readable_metavar() -> None:
     result = run("notify", "test", "--help")
-    assert "CHANNEL" in result.stdout
+    assert re.search(r"--channel\s+-c\s+<渠道>", result.stdout), result.stdout
+    assert "可选：macos / slack / feishu / discord / telegram" in result.stdout
     assert "list[str]" not in result.stdout
 
 
-@pytest.mark.parametrize("columns", ["60", "80"])
-def test_help_texts_are_never_clipped(columns: str) -> None:
-    env = {"COLUMNS": columns}
-    channel_help = run("notify", "test", "--help", env=env).stdout
+@pytest.mark.parametrize("columns", [60, 80])
+def test_help_texts_are_never_clipped(columns: int) -> None:
+    channel_help = run("notify", "test", "--help", env={"COLUMNS": str(columns)}).stdout
     words = set(re.findall(r"[a-z]+", channel_help))
     for name in ("macos", "slack", "feishu", "discord", "telegram"):
         assert name in words, (name, channel_help)
     for args in (
-        ("--help",),
-        ("notify", "--help"),
-        ("notify", "test", "--help"),
-        ("schedule", "--help"),
-        ("schedule", "install", "--help"),
-        ("schedule", "uninstall", "--help"),
-        ("schedule", "status", "--help"),
-        ("doctor", "--help"),
+        (),
+        ("notify",),
+        ("notify", "test"),
+        ("schedule",),
+        ("schedule", "install"),
+        ("schedule", "uninstall"),
+        ("schedule", "status"),
+        ("doctor",),
     ):
-        out = run(*args, env=env).stdout
-        mine = [
-            line
-            for line in out.splitlines()
-            if any(word in line for word in ("doctor", "notify", "schedule", "--channel", "--time"))
-            or args != ("--help",)
-        ]
-        assert not any("…" in line for line in mine), (args, out)
+        result = render_help(APP, args, columns)
+        assert result.exit_code == 0, result.output
+        assert not help_problems(result.output, columns), result.output
 
 
 # ── schedule ────────────────────────────────────────────────────────────────────────────────
@@ -435,11 +431,14 @@ def test_doctor_every_row_prints_its_own_command_and_hint(
 def test_doctor_next_step_names_how_many_items_share_the_command(
     tmp_path: Path, landed_home: Path
 ) -> None:
-    """The repository vault without profile files: setup.sh fixes all three."""
+    """The repository vault without profile files: setup.sh fixes two of them; it never
+    copies the example Job_Preferences.md (its searches must be the user's own)."""
     shutil.copytree(tmp_path / "vault", landed_home / "vault")
     out = run("doctor", env={"LANDED_VAULT_PATH": str(landed_home / "vault")}).stdout
-    assert "  下一步（简历母版等 3 项）：bash scripts/setup.sh" in out.splitlines()
-    assert out.count("修复：bash scripts/setup.sh") == 3  # each row still has its command
+    assert "  下一步（简历母版等 2 项）：bash scripts/setup.sh" in out.splitlines()
+    assert out.count("修复：bash scripts/setup.sh") == 2  # each row still has its command
+    example = "vault/01_Profile_Base/Job_Preferences.example.md"
+    assert f"修复：cp -n {example} vault/01_Profile_Base/Job_Preferences.md" in out
 
 
 def test_doctor_says_where_to_run_the_fixes(

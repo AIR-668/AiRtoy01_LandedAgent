@@ -694,7 +694,9 @@ def _parse_day(value: str | None) -> date | None:
     try:
         return date.fromisoformat(value)
     except ValueError as exc:
-        raise typer.BadParameter("日期格式应为 YYYY-MM-DD，例如 2026-12-19。") from exc
+        raise typer.BadParameter(
+            "日期格式应为 YYYY-MM-DD，例如 2026-12-19。", param_hint="--day"
+        ) from exc
 
 
 def _budget_data(settings: Settings, ledger: UsageLedger) -> dict[str, Any]:
@@ -734,7 +736,7 @@ def usage_command(
     ctx: typer.Context,
     day: Annotated[
         str | None,
-        typer.Option("--day", help="日期 YYYY-MM-DD，默认今天。Day to report (default: today)."),
+        typer.Option("--day", help="要查看的日期，默认今天。Day to report."),
     ] = None,
 ) -> None:
     """Show LLM calls, tokens and cost for a day (default: today)."""

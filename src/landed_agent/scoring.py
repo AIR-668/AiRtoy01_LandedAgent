@@ -30,6 +30,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from landed_agent import config
 from landed_agent.errors import LandedError, SchemaValidationError
 from landed_agent.llm import LLMClient
 from landed_agent.preferences import (
@@ -565,14 +566,15 @@ def build_claude_packet(
 ) -> dict[str, Any]:
     """The scoring packet Claude Code fills in during ``/scout`` (keyed by ``url_hash``).
 
-    ``scores_path`` is set by the caller once the file location is known. Each posting's
+    ``created`` defaults to today in ``LANDED_TIMEZONE``. ``scores_path`` is set by the caller
+    once the file location is known. Each posting's
     description is capped at 6,000 characters, the same as the OpenAI prompt. The packet holds
     no command to run: ``/scout`` takes commands and paths from the CLI's own JSON output only.
     """
     return {
         "type": PACKET_TYPE,
         "version": PACKET_VERSION,
-        "created": (created or date.today()).isoformat(),
+        "created": (created or config.today()).isoformat(),
         "instructions": _CLAUDE_INSTRUCTIONS,
         "rubric": RUBRIC,
         "weights": dict(prefs.scoring.weights),

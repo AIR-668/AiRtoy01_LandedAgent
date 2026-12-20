@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import functools
 import json
+import shlex
+import shutil
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +15,11 @@ import pytest
 import typer
 from typer.testing import CliRunner, Result
 
-from landed_agent import cli_scout, scout
+from landed_agent import cli_scout, cli_vault, scout, vault_io
 from landed_agent.cli import LandedGroup, main
 from landed_agent.config import Settings, reset_settings_cache
 from landed_agent.dedup_store import DedupStore
+from landed_agent.errors import VaultError
 from tests.scout_support import (
     FIXTURE,
     FakeJobspy,
@@ -31,6 +36,7 @@ def make_app() -> typer.Typer:
     root = typer.Typer(cls=LandedGroup, no_args_is_help=True, add_completion=False)
     root.callback()(main)
     root.add_typer(cli_scout.app, name="scout")
+    root.add_typer(cli_vault.app, name="vault")
     return root
 
 
@@ -219,6 +225,161 @@ def test_ingest_human_shows_tiers_top_cards_and_tailor(vault: Settings) -> None:
     assert "✓ 这个评分包已入库过：5 个岗位都已处理，没有新建笔记" in again.stdout
 
 
+def test_a_job_you_already_track_is_never_filed_again(vault: Settings) -> None:
+    """`vault new-job` never marks a job seen. When /scout finds that posting again, your note
+    (here Applied) is marked seen with its job ID and left untouched: not 新增, not in Top, no
+    /tailor hint and no 「/scout 发现岗位」 entry in its timeline."""
+    made, job = run_json(
+        "vault",
+        "new-job",
+        "--company",
+        "Contoso Payments",
+        "--role",
+        "Senior Backend Engineer, Payments",
+        "--url",
+        "https://jobs.example.com/contoso/1001/apply",
+    )
+    assert made.exit_code == 0, made.output
+    job_id = job["job_id"]
+    for status in ("Tailored", "Applied"):
+        moved = run("vault", "set-status", job_id, status)
+        assert moved.exit_code == 0, moved.output
+    record = vault_io.find_job(vault.paths, job_id)
+    before = record.path.read_text(encoding="utf-8")
+    _, data = run_json("scout", "run", "--fixture", str(FIXTURE), "--backend", "claude")
+    write_scores(data)
+    result, ingested = run_json("scout", "ingest", "--packet", data["packet_path"])
+    assert result.exit_code == 0, result.output
+    assert job_id not in ingested["created"] and len(ingested["created"]) == 2
+    assert ingested["by_tier"] == {"A": 0, "B": 2, "C": 1, "Skip": 1}
+    assert ingested["tracked"] == {job_id: record.path.relative_to(vault.paths.root).as_posix()}
+    assert all(card["job_id"] != job_id for card in ingested["top"])
+    assert "Contoso Payments" not in [card["company"] for card in ingested["top"]]
+    assert record.path.read_text(encoding="utf-8") == before  # untouched: no /scout entry
+    with closing(sqlite3.connect(vault.db_path)) as db:  # marked seen, linked to your note
+        rows = db.execute("SELECT job_id FROM jobs_seen WHERE company LIKE 'Contoso%'").fetchall()
+    assert rows == [(job_id,)]
+    again = run("scout", "ingest", "--packet", data["packet_path"])
+    assert "这个评分包已入库过" in again.stdout
+
+
+def test_a_tracked_job_in_the_human_report(vault: Settings) -> None:
+    made, job = run_json(
+        "vault",
+        "new-job",
+        "-c",
+        "Contoso Payments",
+        "-r",
+        "Senior Backend Engineer, Payments",
+        "--url",
+        "https://www.example.com/jobs/contoso/1001",  # the listing URL works too
+    )
+    assert made.exit_code == 0, made.output
+    _, data = run_json("scout", "run", "--fixture", str(FIXTURE), "--backend", "claude")
+    write_scores(data)
+    out = run("scout", "ingest", "--packet", data["packet_path"]).stdout
+    assert "✓ 新增 2 个岗位（B 2），已写入 02_Jobs/" in out
+    assert f"  已有笔记  {job['job_id']}（你已经在跟进，没有改动）\n" in out
+    assert "[A] 100  Contoso" not in out and f"/tailor {job['job_id']}" not in out
+    assert "  下一步：/tailor tailspin-toys-" in out
+
+
+def test_an_ingest_of_only_jobs_you_track(vault: Settings) -> None:
+    """One sentence for it (no repeat in the rows) and 下一步 is your note."""
+    made, job = run_json(
+        "vault", "new-job", "-c", "Contoso Payments", "-r", "Senior Backend Engineer, Payments"
+    )  # no --url: the same company + title is enough
+    assert made.exit_code == 0, made.output
+    _, data = run_json("scout", "run", "--fixture", str(FIXTURE), "--backend", "claude")
+    path = at(data, "packet_path")
+    packet = json.loads(path.read_text(encoding="utf-8"))
+    packet["jobs"] = [e for e in packet["jobs"] if e["job"]["company"] == "Contoso Payments"]
+    path.write_text(json.dumps(packet, ensure_ascii=False), encoding="utf-8")
+    write_scores(data)
+    out = run("scout", "ingest", "--packet", data["packet_path"]).stdout
+    assert "✓ 没有新岗位：找到的 1 个岗位都已有你的笔记\n" in out
+    assert f"  已有笔记  {job['job_id']}（你已经在跟进，没有改动）\n" in out
+    assert out.count("已经在跟进") == 1
+    assert f"  下一步：landed vault show {job['job_id']} 查看你已有的笔记\n" in out
+
+
+def test_an_ingest_after_the_seen_store_was_lost_names_your_notes(vault: Settings) -> None:
+    """The notes are in the vault but the seen DB is gone: not 「这个评分包已入库过」 (the store
+    knows nothing), but the notes the vault has; `in_vault` apart from `already_seen`."""
+    _, data = run_json("scout", "run", "--fixture", str(FIXTURE), "--backend", "claude")
+    path = at(data, "packet_path")
+    packet = json.loads(path.read_text(encoding="utf-8"))
+    keep = {"Contoso Payments", "Fabrikam Cloud"}  # A and B: each gets a note
+    packet["jobs"] = [e for e in packet["jobs"] if e["job"]["company"] in keep]
+    path.write_text(json.dumps(packet, ensure_ascii=False), encoding="utf-8")
+    write_scores(data)
+    _, first = run_json("scout", "ingest", "--packet", data["packet_path"])
+    assert len(first["created"]) == 2
+    vault.db_path.unlink()
+    out = run("scout", "ingest", "--packet", data["packet_path"]).stdout
+    assert "✓ 没有新岗位：找到的 2 个岗位都已有你的笔记\n" in out
+    assert "已入库过" not in out
+    # the rows count what the headline counts: 2 notes, under 已有笔记 (not 已处理过)
+    assert "  已有笔记  2 个之前由 /scout 建好（没有改动）\n" in out and "已处理过" not in out
+    vault.db_path.unlink()
+    _, again = run_json("scout", "ingest", "--packet", data["packet_path"])
+    assert again["in_vault"] == 2 and again["already_seen"] == 0 and again["created"] == []
+    third = run("scout", "ingest", "--packet", data["packet_path"]).stdout
+    assert "这个评分包已入库过：2 个岗位都已处理" in third  # now the seen store knows them
+
+
+def test_ingest_with_notes_that_fail_is_a_warning(vault: Settings) -> None:
+    """Notes that cannot be written are counted (`failed`) and the headline says so (!)."""
+    _, data = run_json("scout", "run", "--fixture", str(FIXTURE), "--backend", "claude")
+    write_scores(data)
+    companies = vault.paths.companies
+    companies.chmod(0o555)  # read-only 03_Companies
+    try:
+        result = run("scout", "ingest", "--packet", data["packet_path"])
+    finally:
+        companies.chmod(0o755)
+    assert result.exit_code == 0, result.output
+    out = result.stdout
+    assert "! 3 个 A/B 岗位的笔记没写完（另有 2 个 C / Skip 已处理）\n" in out
+    assert "评分完成" not in out and "✓" not in out
+    assert out.count("的岗位笔记已写入 `02_Jobs/") == 3 and out.count("公司笔记没写成") == 3
+    assert (
+        "  下一步：按上面的提示处理后重新运行 landed scout ingest --packet "
+        f"{data['packet_path']}，没写完的笔记会接着写完\n"
+    ) in out
+    retry, ingested = run_json("scout", "ingest", "--packet", data["packet_path"])
+    assert retry.exit_code == 0 and ingested["failed"] == 0 and len(ingested["created"]) == 3
+
+
+def test_notes_filed_next_to_one_that_failed_keep_the_retry(
+    vault: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two notes filed, Contoso's company note not written: 下一步 is still /tailor, and a hint
+    line under it names the rerun that finishes Contoso's note."""
+    original = vault_io.ensure_company_note
+
+    def contoso_fails(paths: Any, name: str, **kwargs: Any) -> Any:
+        if name == "Contoso Payments":
+            raise VaultError("磁盘已满。", why="test", fix="test")
+        return original(paths, name, **kwargs)
+
+    monkeypatch.setattr(vault_io, "ensure_company_note", contoso_fails)
+    _, data = run_json("scout", "run", "--fixture", str(FIXTURE), "--backend", "claude")
+    write_scores(data)
+    # 80 columns: the rerun command (ld.cmd) starts its own hint line, whole
+    narrow = {**ENV, "COLUMNS": "80"}
+    out = CliRunner().invoke(APP, ["scout", "ingest", "--packet", data["packet_path"]], env=narrow)
+    lines = out.stdout.splitlines()
+    assert "! 新增 2 个岗位（B 2），已写入 02_Jobs/；1 个 A/B 岗位的笔记没写完" in lines
+    assert any(line.startswith("  下一步：/tailor tailspin-toys-") for line in lines)
+    at_hint = lines.index("          没写完的笔记：按上面的提示处理后重新运行")
+    command = f"landed scout ingest --packet {data['packet_path']}"
+    assert lines[at_hint + 1].startswith(f"          {command}，")
+    monkeypatch.setattr(vault_io, "ensure_company_note", original)
+    _, ingested = run_json("scout", "ingest", "--packet", data["packet_path"])
+    assert [job_id.split("-")[0] for job_id in ingested["created"]] == ["contoso"]
+
+
 def test_claude_run_human_points_to_ingest(vault: Settings) -> None:
     result = run("scout", "run", "--fixture", str(FIXTURE))
     assert result.exit_code == 0, result.output
@@ -401,3 +562,71 @@ def test_ingest_without_scores_file(vault: Settings) -> None:
     _, data = run_json("scout", "run", "--fixture", str(FIXTURE))
     result, error = run_json("scout", "ingest", "--packet", data["packet_path"])
     assert result.exit_code == 1 and error["error"]["code"] == "file_not_found"
+
+
+# ── next steps that work (Stage 9 UX fixes) ─────────────────────────────────────────────────
+
+
+def _hinted_ingest(stdout: str) -> list[str]:
+    """The argv of the ingest command that `scout score`'s 下一步 names."""
+    line = next(line for line in stdout.splitlines() if line.startswith("  下一步："))
+    assert "Claude Code" in line.split("landed scout ingest")[0], line  # score first
+    command = "landed scout ingest" + line.split("landed scout ingest", 1)[1]
+    return shlex.split(command)[1:]
+
+
+@pytest.mark.parametrize("where", ["default", "outside", "state"])
+def test_score_next_step_scores_with_claude_then_ingests(
+    vault: Settings, tmp_path: Path, where: str
+) -> None:
+    """`scout score --backend claude` says to score with Claude first, then names an ingest
+    command that works as printed (also with `--out` outside the vault)."""
+    raw = raw_file(vault)
+    out = {
+        "default": [],
+        "outside": ["--out", str(tmp_path / "elsewhere" / "p.json")],
+        "state": ["--out", str(vault.paths.state_dir / "mine" / "p.json")],
+    }[where]
+    wide = {**ENV, "COLUMNS": "400"}
+    args = ["scout", "score", raw, "--backend", "claude", *out]
+    human = CliRunner().invoke(APP, args, env=wide)
+    assert human.exit_code == 0, human.output
+    argv = _hinted_ingest(human.stdout)
+    packet_path = Path(argv[argv.index("--packet") + 1])
+    packet = json.loads((vault.paths.root / packet_path).read_text(encoding="utf-8"))
+    Path(packet["scores_path"]).write_text(  # what Claude Code does with the packet
+        json.dumps(claude_scores(packet), ensure_ascii=False), encoding="utf-8"
+    )
+    result, ingested = run_json(*argv)
+    assert result.exit_code == 0, result.output
+    assert len(ingested["created"]) == 3 and ingested["by_tier"]["A"] == 1
+
+
+def test_score_openai_next_step_is_the_ingest_command(
+    vault: Settings, openai_client: FakeResponses
+) -> None:
+    raw = raw_file(vault)
+    human = run("scout", "score", raw)
+    line = next(line for line in human.stdout.splitlines() if line.startswith("  下一步："))
+    assert line.startswith("  下一步：landed scout ingest --packet ")
+
+
+def test_scout_run_with_the_example_preferences_explains_the_fix(vault: Settings) -> None:
+    profile = vault.paths.job_preferences.parent
+    shutil.copyfile(profile / "Job_Preferences.example.md", vault.paths.job_preferences)
+    result, data = run_json("scout", "run", "--dry-run")
+    assert result.exit_code == 1 and data["error"]["code"] == "example_preferences"
+    human = run("scout", "run")
+    assert human.exit_code == 1
+    assert human.stderr.splitlines()[0] == "✗ 求职偏好还是示例内容"
+    assert "仍用示例的关键词和城市（虚构候选人）" in human.stderr
+    assert "landed doctor" in human.stderr
+    ok, demo = run_json("scout", "run", "--fixture", str(FIXTURE))  # the offline demo still runs
+    assert ok.exit_code == 0 and demo["new"] == 5
+
+
+def test_the_notes_row_counts_yours_and_the_ones_scout_filed() -> None:
+    report = scout.ScoutReport(tracked={"contoso-x": "02_Jobs/x.md"}, in_vault=2)
+    assert cli_scout._tracked(report) == (
+        "contoso-x（你已经在跟进，没有改动）；另有 2 个之前由 /scout 建好（没有改动）"
+    )

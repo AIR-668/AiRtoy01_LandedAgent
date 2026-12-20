@@ -5,8 +5,17 @@ Global options go before the sub-command: ``landed --json -v config show``.
 Error handling lives in :class:`LandedGroup`: any :class:`~landed_agent.errors.LandedError`
 raised by any sub-command becomes the 3-part error panel on stderr (or ``{"ok": false,
 "error": {...}}`` on stdout with ``--json``) and exits with ``err.exit_code``; any other exception
-becomes a short friendly message (traceback only with ``--verbose``). Because the hook is the
-root group's ``invoke``, it works for the console script and for ``typer.testing.CliRunner``.
+becomes a short friendly message (traceback only with ``--verbose``). Click's usage errors (a bad
+value, a missing argument, an unknown option) get the same panel, translated by
+:func:`landed_agent.cli_help.describe_usage_error`, and exit 2. Because the hooks are the root
+group's ``make_context`` / ``invoke``, they work for the console script and for
+``typer.testing.CliRunner``.
+
+The help pages are formatted the same way everywhere: before the root group parses anything it
+calls :func:`landed_agent.cli_help.polish` on the whole command tree, which gives every option and
+argument one readable placeholder style (no ``<bool>`` after a flag, ``<YYYY-MM-DD>``,
+``<job_id>``, ``A|B|C|Skip`` …; DESIGN_SYSTEM §8.1), and help text folds at the cell edge
+instead of being cut with "…".
 
 Adding a module's commands later is one line in the registration block at the bottom:
 ``app.add_typer(<module>_app, name="<name>")``.
@@ -18,6 +27,7 @@ from typing import Annotated, Any
 
 import typer
 from typer._click import Context as ClickContext  # typer>=0.29 vendors Click as typer._click
+from typer._click.exceptions import ClickException, NoArgsIsHelpError
 from typer.core import TyperGroup
 
 from landed_agent import (
@@ -25,6 +35,7 @@ from landed_agent import (
     cli_apply,
     cli_brief,
     cli_gmail,
+    cli_help,
     cli_ops,
     cli_prep,
     cli_resume,
@@ -43,6 +54,7 @@ __all__ = ["AppContext", "LandedGroup", "app", "unexpected_error", "usage_error"
 _UNEXPECTED_WHY_MAX = 200
 _USAGE_EXIT_CODE = 2
 _JSON_FLAG = "--json"
+_VERBOSE_FLAGS = frozenset({"--verbose", "-v"})
 # Control-flow exceptions Typer itself handles (exit codes, Ctrl+C / Ctrl+D).
 _PASSTHROUGH: tuple[type[BaseException], ...] = (typer.Exit, typer.Abort, EOFError)
 
@@ -64,20 +76,36 @@ def unexpected_error(exc: BaseException) -> LandedError:
 
 
 def usage_error(exc: typer.TyperException, *, command_path: str = "landed") -> LandedError:
-    """Wrap a Typer/Click usage error (bad option, missing argument…) for JSON output."""
+    """Wrap a Typer/Click usage error (bad value, missing argument…) in a :class:`LandedError`.
+
+    The parts follow DESIGN_SYSTEM §7.3 (发生了什么 / 为什么 / 下一步, in Chinese) instead of
+    Click's English message; ``code`` stays ``usage_error`` (``cli_error`` for a non-usage Click
+    error) and ``details`` names the parameter and the value when they are known.
+    """
     is_usage = getattr(exc, "exit_code", 1) == _USAGE_EXIT_CODE
+    if isinstance(exc, ClickException):
+        parts = cli_help.describe_usage_error(exc, command_path)
+    else:
+        parts = cli_help.UsageParts(
+            "命令行出错，命令没有执行。",
+            cli_help.escape_controls(str(exc)),
+            f"运行 `{command_path} --help` 查看用法。",
+        )
     return LandedError(
-        "命令参数有误，命令没有执行。" if is_usage else "命令行出错，命令没有执行。",
-        why=exc.format_message(),
-        fix=f"运行 `{command_path} --help` 查看用法；全局选项 `--json` / `--verbose` "
-        "要写在子命令前面，例如 `landed --json config show`。",
+        parts.what,
+        why=parts.why,
+        fix=parts.fix,
         code="usage_error" if is_usage else "cli_error",
-        title="命令参数有误",
+        details=parts.details,
+        title="命令参数有误" if is_usage else "命令行出错",
     )
 
 
-def _json_usage_exit(exc: typer.TyperException, command_path: str) -> typer.Exit:
-    emit_error(usage_error(exc, command_path=command_path), json_mode=True)
+def _usage_exit(exc: typer.TyperException, command_path: str, flags: AppContext) -> typer.Exit:
+    """Print the translated usage error (panel, or JSON with ``--json``); return the exit."""
+    emit_error(
+        usage_error(exc, command_path=command_path), json_mode=flags.json, verbose=flags.verbose
+    )
     return typer.Exit(getattr(exc, "exit_code", _USAGE_EXIT_CODE))
 
 
@@ -96,8 +124,8 @@ def _flags(ctx: ClickContext) -> AppContext:
     )
 
 
-class LandedGroup(TyperGroup):
-    """Root command group that renders every error the Landed way."""
+class LandedGroup(cli_help.ReadableHelpCommand, TyperGroup):
+    """Root command group: readable help pages and every error rendered the Landed way."""
 
     def make_context(
         self,
@@ -106,15 +134,18 @@ class LandedGroup(TyperGroup):
         parent: ClickContext | None = None,
         **extra: Any,
     ) -> ClickContext:
-        """Parse the root options; with ``--json``, usage errors become a JSON error object."""
+        """Parse the root options; a usage error becomes the error panel (JSON with ``--json``)."""
+        if parent is None:
+            cli_help.polish(self)  # before parsing: `landed --help` prints during the parse
         json_requested = parent is None and _JSON_FLAG in args
         try:
             ctx = super().make_context(info_name, args, parent=parent, **extra)
         except typer.TyperException as exc:
-            if not json_requested:
-                raise
-            raise _json_usage_exit(exc, _command_path(exc, info_name or "landed")) from exc
-        ctx.meta[_JSON_FLAG] = json_requested
+            if isinstance(exc, NoArgsIsHelpError) and not json_requested:
+                raise  # `landed` alone prints the help page
+            flags = AppContext(json=json_requested, verbose=not _VERBOSE_FLAGS.isdisjoint(args))
+            raise _usage_exit(exc, _command_path(exc, info_name or "landed"), flags) from exc
+        ctx.meta[cli_help.JSON_MODE_KEY] = json_requested
         return ctx
 
     def invoke(self, ctx: ClickContext) -> Any:
@@ -124,9 +155,12 @@ class LandedGroup(TyperGroup):
         except _PASSTHROUGH:
             raise
         except typer.TyperException as exc:  # Click usage errors (exit 2) from sub-commands
-            if not (_flags(ctx).json or ctx.meta.get(_JSON_FLAG)):
-                raise
-            raise _json_usage_exit(exc, _command_path(exc, ctx.command_path)) from exc
+            flags = _flags(ctx)
+            json_mode = flags.json or bool(ctx.meta.get(cli_help.JSON_MODE_KEY))
+            if isinstance(exc, NoArgsIsHelpError) and not json_mode:
+                raise  # `landed vault` alone prints the group's help page
+            flags = AppContext(json=json_mode, verbose=flags.verbose)
+            raise _usage_exit(exc, _command_path(exc, ctx.command_path), flags) from exc
         except LandedError as err:
             flags = _flags(ctx)
             emit_error(err, json_mode=flags.json, verbose=flags.verbose)

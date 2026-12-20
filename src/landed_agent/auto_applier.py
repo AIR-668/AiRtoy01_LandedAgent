@@ -4,8 +4,10 @@ Safety model (iron rule 4, ROADMAP Stage 7):
 
 * Chrome is the isolated job-search profile, reached over CDP on **127.0.0.1 only**
   (:func:`check_loopback` refuses any other host, also for the WebSocket URL the endpoint
-  announces); ``DevToolsActivePort`` in ``CHROME_PROFILE_DIR`` shows whether the browser on
-  the port really is the job-search Chrome (:func:`verify_profile`).
+  announces). Whether the browser on the port really is the job-search Chrome is asked of
+  the operating system: the process listening on 127.0.0.1:<port> must have been started with
+  ``--user-data-dir=<CHROME_PROFILE_DIR>`` and that ``--remote-debugging-port``
+  (:func:`listening_commands`, :func:`verify_profile`).
 * :func:`start_application` installs both submit guards, fills the form, stops in
   ``REVIEW_REQUIRED`` and writes a review packet (no full phone / e-mail) + masked screenshot
   under ``vault/.landed/apply/<job_id>/`` (0700 folder, 0600 files). It remembers the tab
@@ -19,7 +21,9 @@ Safety model (iron rule 4, ROADMAP Stage 7):
   then lets :func:`form_filler.click_submit` click. A confirmed submit stores a receipt,
   moves the job to Applied (state machine), marks the dedup store and re-exports Excel.
   ``SUBMITTED_UNCONFIRMED`` (also any failure after the click) never becomes Applied.
-* ``APPLY_MODE=auto`` counts only from the user's own ``.env`` (:func:`effective_mode`).
+* ``APPLY_MODE=auto`` counts only from the user's own ``.env`` (a plain file) at the root of the
+  checkout this package runs from, never from the process environment, a ``LANDED_ENV_FILE`` or
+  a project root moved by ``$LANDED_HOME`` / the current directory (:func:`effective_mode`).
   Headless runs (``LANDED_HEADLESS``) never apply. Page text is untrusted data everywhere.
 * The browser-use engine is disabled in v1.0 (:func:`engine_disabled_error`).
 
@@ -32,6 +36,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
+import fcntl
+import functools
 import hashlib
 import hmac
 import ipaddress
@@ -45,6 +52,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -53,14 +61,22 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Concatenate, Literal, ParamSpec, Protocol, TypeAlias, TypeVar
 from urllib.parse import parse_qsl, urlsplit
 
+from dotenv import dotenv_values
 from pydantic import BaseModel, Field, ValidationError
 
 from landed_agent import vault_io
 from landed_agent.applicant_profile import ApplicantProfile, load_applicant_profile
-from landed_agent.config import Settings, VaultPaths
+from landed_agent.config import (
+    Settings,
+    VaultPaths,
+    env_file_path,
+    package_root,
+    parts_within,
+    project_root,
+)
 from landed_agent.dedup_store import DedupStore, normalize_url
 from landed_agent.errors import (
     BudgetExceededError,
@@ -117,6 +133,7 @@ __all__ = [
     "NONCE_TTL",
     "RESOLVE_CHECKS",
     "AbortResult",
+    "ApplyBusyError",
     "ApplyPlan",
     "ApplyResult",
     "ApplyStateCorruptError",
@@ -146,7 +163,9 @@ __all__ = [
     "example_profile_error",
     "find_chrome",
     "fit_text",
+    "job_lock",
     "launch_chrome",
+    "listening_commands",
     "load_packet",
     "page_key",
     "pending_unconfirmed",
@@ -158,6 +177,7 @@ __all__ = [
     "start_application",
     "submit_application",
     "submitted_result",
+    "unconfirmed_chrome_hint",
     "unconfirmed_error",
     "unknown_engine_error",
     "vault_display",
@@ -244,6 +264,8 @@ _STOPWORDS = frozenset(
 
 Connector = Callable[[str], AbstractAsyncContextManager[Any]]
 Probe = Callable[[str], Mapping[str, Any] | None]
+#: Command lines of the processes listening on 127.0.0.1:<port> (``None``: cannot tell).
+Owners = Callable[[int], list[str] | None]
 
 
 class ApplyStore(Protocol):
@@ -371,9 +393,12 @@ def chrome_command(chrome: str, port: int, profile_dir: Path) -> list[str]:
 class ChromeStatus(BaseModel):
     """Whether the job-search Chrome's debugging endpoint answers, and whether it is ours.
 
-    ``ours`` is True when the browser on the port is the one using ``CHROME_PROFILE_DIR``
-    (its ``DevToolsActivePort`` file names this port and this browser), False when something
-    else answers there, None when it cannot be verified.
+    ``ours`` is True when the process listening on the port was started with
+    ``--user-data-dir=<CHROME_PROFILE_DIR>`` and ``--remote-debugging-port=<port>``, False when
+    something else holds the port (or announces a WebSocket URL elsewhere), None when it cannot
+    be verified (no ``lsof`` / ``ps``, or a process ``lsof`` cannot see: another user's or
+    root's). Only True is used: preflight, ``chrome launch`` and ``apply submit`` refuse the
+    other two (fail closed).
     """
 
     running: bool
@@ -402,27 +427,176 @@ def _ws_problem(info: Mapping[str, Any], port: int) -> str:
     return ""
 
 
-def verify_profile(profile_dir: Path, info: Mapping[str, Any], port: int) -> bool | None:
-    """Whether the browser behind ``info`` uses ``profile_dir`` (None: cannot tell).
+_LSOF_PATHS = ("/usr/sbin/lsof", "/usr/bin/lsof", "/sbin/lsof", "/bin/lsof")
+_PS_PATHS = ("/bin/ps", "/usr/bin/ps")
+_INSPECT_TIMEOUT_S = 5.0
+#: Hosts of an ``lsof -Fn`` listening address that accept connections to 127.0.0.1.
+_IPV4_LOOPBACK_LISTEN = frozenset({"127.0.0.1", "*"})
 
-    Chrome writes ``<user-data-dir>/DevToolsActivePort`` (port, then the browser's
-    ``/devtools/browser/<id>`` path) when remote debugging starts; both must match.
-    """
-    marker = profile_dir.expanduser() / "DevToolsActivePort"
+
+def _system_tool(name: str, paths: Sequence[str]) -> str | None:
+    """The system ``lsof`` / ``ps``: well-known paths first (``uv run`` puts ``.venv/bin``
+    first on ``PATH``; cron's PATH lacks /usr/sbin), then ``PATH``."""
+    found = next((path for path in paths if os.access(path, os.X_OK)), None)
+    return found or shutil.which(name)
+
+
+def _utf8_env() -> dict[str, str]:
+    """The environment with a UTF-8 locale: under the C locale macOS ``ps`` vis-escapes
+    non-ASCII (``求职`` → ``M-fM-1M-^B…``), and the profile folder would not match."""
+    return {**os.environ, "LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"}
+
+
+def _command_line(
+    pid: int, ps: str, run: Callable[..., Any], options: Mapping[str, Any], proc: Path
+) -> str | None:
+    """The argv of ``pid`` joined by spaces: ``/proc/<pid>/cmdline`` on Linux (exact, any
+    bytes), else ``ps -ww -o command= -p <pid>`` with a UTF-8 locale."""
     try:
-        lines = marker.read_text(encoding="utf-8").split()
+        raw = (proc / str(pid) / "cmdline").read_bytes()
     except OSError:
-        return None
-    if len(lines) < 2:
-        return None
-    ws_path = urlsplit(str(info.get("webSocketDebuggerUrl") or "")).path
-    if not ws_path:
-        return None
-    return lines[0] == str(port) and lines[1] == ws_path
+        raw = b""
+    if raw.strip(b"\0"):
+        return raw.rstrip(b"\0").replace(b"\0", b" ").decode("utf-8", "replace")
+    shown = run([ps, "-ww", "-o", "command=", "-p", str(pid)], env=_utf8_env(), **options)
+    command = (shown.stdout or "").strip()
+    return command if shown.returncode == 0 and command else None
 
 
-def chrome_status(settings: Settings, *, probe: Probe | None = None) -> ChromeStatus:
-    """Probe ``127.0.0.1:<port>/json/version`` and check it is our Chrome (nothing started)."""
+def _listener_pids(lsof_fields: str) -> list[int]:
+    """PIDs in ``lsof -Fpn`` output whose listening address accepts 127.0.0.1 (``127.0.0.1`` or
+    ``*``; ``[::1]`` is another socket the CDP URL never reaches)."""
+    pids: list[int] = []
+    pid: int | None = None
+    for line in lsof_fields.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:]) if line[1:].isascii() and line[1:].isdigit() else None
+        elif line.startswith("n") and pid is not None:
+            host = line[1:].rpartition(":")[0]
+            if host in _IPV4_LOOPBACK_LISTEN and pid not in pids:
+                pids.append(pid)
+    return pids
+
+
+def listening_commands(
+    port: int, *, run: Callable[..., Any] = subprocess.run, proc: Path = Path("/proc")
+) -> list[str] | None:
+    """Command lines of the processes listening on TCP ``port`` for 127.0.0.1 (read-only).
+
+    ``lsof -nP -iTCP:<port> -sTCP:LISTEN -Fpn`` finds the PIDs; each command line (argv
+    joined by spaces) comes from ``/proc/<pid>/cmdline`` on Linux, else from
+    ``ps -ww -o command= -p <pid>`` run with a UTF-8 locale. No shell; the port is passed as an
+    int. ``None`` when it cannot be told: no ``lsof`` / ``ps``, a failure or timeout, or no
+    listener ``lsof`` can see (another user's or root's process is invisible to it).
+    """
+    number = int(port)
+    lsof, ps = _system_tool("lsof", _LSOF_PATHS), _system_tool("ps", _PS_PATHS)
+    if lsof is None or ps is None or not 1 <= number <= 65535:
+        return None
+    options: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": _INSPECT_TIMEOUT_S,
+        "check": False,
+    }
+    try:
+        found = run([lsof, "-nP", f"-iTCP:{number}", "-sTCP:LISTEN", "-Fpn"], **options)
+        pids = _listener_pids(found.stdout or "")
+        commands: list[str] = []
+        for pid in pids:
+            command = _command_line(pid, ps, run, options, proc)
+            if command is None:
+                return None  # gone or hidden: cannot tell
+            commands.append(command)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Cannot inspect the process on port %s: %s", number, type(exc).__name__)
+        return None
+    return commands or None
+
+
+def _flag_tail(command: str, flag: str) -> str | None:
+    """Text after the last ``--flag=`` (or ``-flag=``, which Chrome accepts too) that starts the
+    command line or follows a space; Chrome uses the last value of a repeated switch."""
+    matches = list(re.finditer(rf"(?:^| )--?{re.escape(flag)}=", command))
+    return command[matches[-1].end() :] if matches else None
+
+
+_MAX_PATH = 4096  # PATH_MAX on Linux (1024 on macOS): no longer value can be a folder
+
+
+def _is_dir(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except (OSError, ValueError):  # ENAMETOOLONG, EACCES, …: not a folder we can use
+        return False
+
+
+def _existing_dir(value: str) -> Path | None:
+    """The longest prefix of ``value`` cut at a space (or the whole) that is an existing
+    absolute directory: ``ps`` joins argv with spaces, so a path with spaces is ambiguous."""
+    value = value[: _MAX_PATH + 1]
+    cuts = sorted({m.start() for m in re.finditer(" ", value)} | {len(value)}, reverse=True)
+    for end in cuts:
+        candidate = Path(value[:end])
+        if end <= _MAX_PATH and candidate.is_absolute() and _is_dir(candidate):
+            return candidate
+    return None
+
+
+def _launched_as_ours(command: str, profile_dir: Path, port: int) -> bool:
+    command = command.split(" -- ", 1)[0]  # Chrome reads no switch after the terminator
+    port_tail = _flag_tail(command, "remote-debugging-port")
+    if port_tail is None or port_tail.split(" ", 1)[0] != str(port):
+        return False  # not a browser with this debugging port: something else holds it
+    data_tail = _flag_tail(command, "user-data-dir")
+    if not data_tail:
+        return False  # Chrome's default profile, never the job-search one
+    if not Path(data_tail).is_absolute():
+        return False  # we always launch with an absolute path: never the job-search Chrome
+    data_dir = _existing_dir(data_tail)
+    if data_dir is None:
+        return False
+    try:
+        return data_dir.samefile(profile_dir.expanduser())  # symlinks, case variants (APFS)
+    except OSError:
+        return False  # the job-search profile does not exist: not the browser using it
+
+
+def verify_profile(profile_dir: Path, port: int, commands: Sequence[str] | None) -> bool | None:
+    """Whether every process listening on 127.0.0.1:``port`` is the job-search Chrome.
+
+    ``commands`` come from :func:`listening_commands` (``None``: cannot tell). Each must carry
+    ``--remote-debugging-port=<port>`` and an absolute ``--user-data-dir`` that is
+    ``profile_dir`` (``samefile``: symlinks and case variants are the same folder). Chrome writes
+    ``<user-data-dir>/DevToolsActivePort`` only for ``--remote-debugging-port=0`` — which also
+    marks the browser as automation-controlled (``navigator.webdriver``) on every job site — so
+    on the fixed ``CHROME_CDP_PORT`` the process is the witness (docs/research/LIBRARY_APIS.md
+    §19).
+    """
+    if not commands:
+        return None
+    return all(_launched_as_ours(command, profile_dir, port) for command in commands)
+
+
+def unconfirmed_chrome_hint(port: int) -> tuple[str, str]:
+    """``(what, fix)`` for an endpoint whose process cannot be confirmed (``ours`` None)."""
+    return (
+        f"占用端口 {port} 的程序无法确认是求职 Chrome",
+        f"关闭它（`lsof -nP -iTCP:{port}` 查看；看不到时可能是别的用户的程序）"
+        "或在 `.env` 换 CHROME_CDP_PORT；Linux 上先安装 lsof",
+    )
+
+
+def chrome_status(
+    settings: Settings, *, probe: Probe | None = None, owners: Owners | None = None
+) -> ChromeStatus:
+    """Probe ``127.0.0.1:<port>/json/version`` and check it is our Chrome (nothing started).
+
+    ``owners`` (default :func:`listening_commands`) names the processes holding the port.
+    """
     url = cdp_url(settings)
     port = settings.chrome_cdp_port
     info = (probe or probe_cdp)(url)
@@ -430,9 +604,15 @@ def chrome_status(settings: Settings, *, probe: Probe | None = None) -> ChromeSt
     problem = ""
     if info is not None:
         problem = _ws_problem(info, port)
-        ours = False if problem else verify_profile(settings.chrome_profile_dir, info, port)
+        if not problem:
+            commands = (owners or listening_commands)(port)
+            ours = verify_profile(settings.chrome_profile_dir, port, commands)
+        else:
+            ours = False
         if ours is False and not problem:
-            problem = "这个端口上的浏览器没有使用 CHROME_PROFILE_DIR 里的求职用户目录"
+            problem = "占用这个端口的程序不是用 CHROME_PROFILE_DIR 里的求职用户目录启动的 Chrome"
+        elif ours is None:
+            problem = unconfirmed_chrome_hint(port)[0]
     return ChromeStatus(
         running=info is not None,
         port=port,
@@ -463,6 +643,35 @@ def _check_profile_dir(profile_dir: Path) -> None:
             )
 
 
+_NOT_OURS_FIX = (
+    "关闭那个浏览器（或那个程序），再运行 `landed chrome launch`；"
+    "也可以在 `.env` 中把 CHROME_CDP_PORT 换成别的端口"
+)
+
+
+def _refuse_unconfirmed(status: ChromeStatus) -> None:
+    """``ConfigError`` unless the endpoint is the confirmed job-search Chrome (fail closed)."""
+    if status.ours is True:
+        return
+    if status.ours is False:
+        raise ConfigError(
+            f"端口 {status.port} 上的浏览器不是求职 Chrome",
+            why=status.problem or "它没有使用求职用户目录。",
+            fix=_NOT_OURS_FIX + "。",
+            details={"port": status.port},
+            title="拒绝使用这个浏览器",
+        )
+    what, fix = unconfirmed_chrome_hint(status.port)
+    raise ConfigError(
+        what,
+        why="看不到占用这个端口的进程（可能是别的用户或 root 的程序，或系统没有 lsof），"
+        "只有确认是用求职用户目录启动的 Chrome 才会被使用。",
+        fix=fix + "。",
+        details={"port": status.port},
+        title="拒绝使用这个浏览器",
+    )
+
+
 def launch_chrome(
     settings: Settings,
     *,
@@ -470,28 +679,23 @@ def launch_chrome(
     popen: Callable[..., Any] | None = None,
     port_in_use: Callable[[int], bool] | None = None,
     finder: Callable[[], str | None] | None = None,
+    owners: Owners | None = None,
     wait_s: float = 15.0,
     sleep: Callable[[float], None] = time.sleep,
 ) -> ChromeStatus:
     """Start the isolated job-search Chrome (same behaviour as ``scripts/launch_chrome.sh``).
 
-    Already running → returned as is. A port held by another program, a missing Chrome or the
-    everyday Chrome profile are refused with a fix.
+    Already running → returned as is, but only when it is confirmed to be the job-search
+    Chrome: ``ours`` False (another browser) or None (its process cannot be seen) is refused.
+    A port held by another program, a missing Chrome or the everyday Chrome profile are
+    refused with a fix.
     """
     if is_headless():
         raise headless_error(command="landed chrome launch")
     probe = probe or probe_cdp
-    status = chrome_status(settings, probe=probe)
-    if status.running and status.ours is False:
-        raise ConfigError(
-            f"端口 {status.port} 上的浏览器不是求职 Chrome",
-            why=status.problem or "无法确认它使用的是求职用户目录。",
-            fix="关闭那个浏览器（或那个程序），再运行 `landed chrome launch`；"
-            "也可以在 `.env` 中把 CHROME_CDP_PORT 换成别的端口。",
-            details={"port": status.port},
-            title="拒绝使用这个浏览器",
-        )
+    status = chrome_status(settings, probe=probe, owners=owners)
     if status.running:
+        _refuse_unconfirmed(status)  # only the confirmed job-search Chrome is reused
         return status
     port = settings.chrome_cdp_port
     if (port_in_use or _port_in_use)(port):
@@ -525,8 +729,10 @@ def launch_chrome(
     )
     deadline = time.monotonic() + wait_s
     while True:
-        status = chrome_status(settings, probe=probe)
+        status = chrome_status(settings, probe=probe, owners=owners)
         if status.running:
+            if status.ours is False:
+                _refuse_unconfirmed(status)  # something else answered on the port
             return status.model_copy(update={"started": True, "command": command})
         if time.monotonic() >= deadline:
             break
@@ -810,10 +1016,45 @@ def _write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> None:
     _fsync_dir(path.parent)
 
 
+def _refuse_linked_dirs(folder: Path) -> None:
+    """``.landed``, ``.landed/apply`` and ``apply/<job_id>`` must be real folders, not links.
+
+    A planted symlink would send the lock, the session and the ``chmod 0700`` somewhere else.
+
+    Raises:
+        VaultError: ``apply_dir_unsafe``.
+    """
+    for directory in (folder.parent.parent, folder.parent, folder):
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            info = None
+        if info is None or stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise VaultError(
+                "无法使用这个岗位的投递工作目录，什么都没有做",
+                why=f"`{directory}` 是链接，或者不是普通文件夹：/apply 的进度只写进 vault 里"
+                "真实的 `.landed/apply/<job_id>/` 文件夹。",
+                fix=f"删除 `{directory}`（或换成普通文件夹）后重试。",
+                code="apply_dir_unsafe",
+                details={"path": str(directory)},
+            )
+
+
 def _private_dir(folder: Path) -> Path:
-    """Create ``folder`` (and ``.landed/apply``) readable only by the user (0700)."""
+    """Create ``folder`` (and ``.landed/apply``) readable only by the user (0700).
+
+    ``folder`` is ``apply_dir(vault, job_id)``; none of ``.landed``, ``apply`` and ``<job_id>``
+    may be a symlink (checked before and after creating them).
+
+    Raises:
+        VaultError: ``apply_dir_unsafe`` (a link), or the folder cannot be created.
+    """
+    _refuse_linked_dirs(folder)
     try:
         folder.mkdir(parents=True, exist_ok=True, mode=_PRIVATE_DIR)
+        _refuse_linked_dirs(folder)
         for directory in (folder.parent, folder):
             directory.chmod(_PRIVATE_DIR)
     except OSError as exc:
@@ -1074,25 +1315,258 @@ def _load_session(vault: VaultPaths, job_id: str) -> dict[str, Any] | None:
     return data
 
 
+#: States a saved session may only move on from to these (a submit was sent, or may have been).
+_NO_DOWNGRADE: dict[str, frozenset[str]] = {
+    "SUBMITTED": frozenset({"SUBMITTED"}),
+    "SUBMITTED_UNCONFIRMED": frozenset({"SUBMITTED_UNCONFIRMED", "SUBMITTED"}),
+}
+
+
+def _saved_state(path: Path) -> str | None:
+    """``guard.state`` of the session file on disk (``None``: no file, or not readable)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    guard = data.get("guard") if isinstance(data, dict) else None
+    state = guard.get("state") if isinstance(guard, dict) else None
+    return state if isinstance(state, str) else None
+
+
 def _save_session(vault: VaultPaths, job_id: str, session: Mapping[str, Any]) -> None:
-    _write_json(_private_dir(apply_dir(vault, job_id)) / SESSION_FILE, session)
+    """Write ``session.json``; a sent (or maybe sent) submit on disk is never written over.
+
+    The state on disk is read again first: SUBMITTED stays SUBMITTED and SUBMITTED_UNCONFIRMED
+    only becomes SUBMITTED, whatever an older copy of the session in memory says.
+
+    Raises:
+        ConfirmationRequired: ``already_submitted`` / ``submit_unconfirmed`` (exit 5).
+    """
+    path = _private_dir(apply_dir(vault, job_id)) / SESSION_FILE
+    on_disk = _saved_state(path)
+    guard = session.get("guard")
+    new = guard.get("state") if isinstance(guard, Mapping) else None
+    allowed = _NO_DOWNGRADE.get(on_disk or "")
+    if allowed is not None and new not in allowed:
+        logger.warning("Session of %s not written: %s on disk, %s in memory", job_id, on_disk, new)
+        if on_disk == ApplyState.SUBMITTED.value:
+            raise ConfirmationRequired(
+                "这份申请已经提交，投递记录没有被覆盖",
+                why="另一个命令已经记下了招聘网站的确认页面。",
+                fix=f"不会重复投递。用 `landed vault show {job_id}` 查看投递记录。",
+                code="already_submitted",
+                title="申请已经提交",
+                details={"job_id": job_id},
+            )
+        raise unconfirmed_error(job_id)
+    _write_json(path, session)
+
+
+LOCK_FILE = ".lock"
+_BUSY_ERRNOS = frozenset({errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK})
+
+
+class ApplyBusyError(LandedError):
+    """Another ``apply`` command is working on the same job (exit 1, ``apply_busy``).
+
+    Raised at once (never waits); nothing was changed. Retry when the other command is done.
+    """
+
+    code = "apply_busy"
+    title = "这个岗位正在处理"
+
+
+def _busy_error(job_id: str) -> ApplyBusyError:
+    return ApplyBusyError(
+        "这个岗位正在处理：另一个 /apply 命令正在填表、提交或记录结果，这次什么都没有做",
+        why="同一个岗位同时只能运行一个 apply start / submit / abort / resolve，"
+        "否则可能重复投递，或者覆盖刚记下的提交结果。",
+        fix=f"等另一个命令结束后再运行；用 `{AGENT_CLI} apply preflight {job_id}` 查看当前状态。",
+        details={"job_id": job_id},
+    )
+
+
+@contextlib.contextmanager
+def job_lock(vault: VaultPaths, job_id: str) -> Iterator[None]:
+    """Hold ``vault/.landed/apply/<job_id>/.lock`` exclusively for the duration of the block.
+
+    ``flock`` (non-blocking) on a 0600 file opened with ``O_NOFOLLOW``, in folders that are not
+    symlinks either (:func:`_private_dir`): a planted link is never followed. The lock goes away
+    with the process, so a crash never leaves it held (the empty file stays).
+
+    Raises:
+        ApplyBusyError: another command holds the lock.
+        VaultError: ``apply_dir_unsafe`` (a linked folder) or ``apply_lock_failed`` (the lock
+            file is a symlink, not a regular file, or cannot be opened).
+    """
+    path = _private_dir(apply_dir(vault, job_id)) / LOCK_FILE
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    shown = _vault_shown(path, vault)
+    try:
+        fd = os.open(path, flags, _PRIVATE_FILE)
+    except OSError as exc:
+        raise VaultError(
+            "无法锁定这个岗位的投递进度，什么都没有做",
+            why=f"`{shown}` 打不开（{type(exc).__name__}：{exc.strerror or exc}；它不能是链接）。",
+            fix=f"删除 `{shown}` 后重试（它只是一个空的锁文件）。",
+            code="apply_lock_failed",
+            details={"job_id": job_id, "path": shown},
+        ) from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise VaultError(
+                "无法锁定这个岗位的投递进度，什么都没有做",
+                why=f"`{shown}` 不是普通文件。",
+                fix=f"删除 `{shown}` 后重试（它只是一个空的锁文件）。",
+                code="apply_lock_failed",
+                details={"job_id": job_id, "path": shown},
+            )
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, _PRIVATE_FILE)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in _BUSY_ERRNOS:
+                raise _busy_error(job_id) from None
+            raise VaultError(
+                "无法锁定这个岗位的投递进度，什么都没有做",
+                why=f"{type(exc).__name__}：{exc.strerror or exc}",
+                fix="确认 vault 所在的磁盘支持文件锁、可以写入后重试。",
+                code="apply_lock_failed",
+                details={"job_id": job_id, "path": shown},
+            ) from exc
+        yield
+    finally:
+        os.close(fd)  # also releases the lock
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_JobCommand: TypeAlias = Callable[Concatenate[Settings, str, _P], _R]
+
+
+def _one_command_per_job(*, attended: bool) -> Callable[[_JobCommand[_P, _R]], _JobCommand[_P, _R]]:
+    """Run ``func(settings, ref, …)`` while holding the job's :func:`job_lock`.
+
+    ``attended``: refuse a headless run before anything is touched (no folder is created).
+    Not ``attended`` (abort, resolve): when the job has no ``apply/<job_id>/`` folder yet there
+    is nothing to protect, so the command runs without creating one.
+    """
+
+    def wrap(func: _JobCommand[_P, _R]) -> _JobCommand[_P, _R]:
+        @functools.wraps(func)
+        def locked(settings: Settings, ref: str, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+            if attended and is_headless():
+                raise headless_error(ref)
+            vault = settings.paths
+            job_id = vault_io.find_job(vault, ref).job.job_id
+            if not attended and not os.path.lexists(apply_dir(vault, job_id)):
+                # abort / resolve with nothing started: nothing to protect, and no empty folder
+                # (with a lock file) is left behind
+                return func(settings, ref, *args, **kwargs)
+            with job_lock(vault, job_id):
+                return func(settings, ref, *args, **kwargs)
+
+        return locked
+
+    return wrap
 
 
 def effective_mode(settings: Settings) -> tuple[Literal["assist", "auto"], str | None]:
     """``APPLY_MODE`` as the applier uses it, plus a warning when ``auto`` was ignored.
 
-    ``auto`` counts only when it comes from the user's own ``.env``. An ``APPLY_MODE`` in the
-    process environment (``APPLY_MODE=auto uv run …``, ``uv run --env-file …``) could be set by
-    whoever starts the command, so the applier then behaves as ``assist``.
+    ``auto`` counts only when it is written in the user's own ``.env`` at the root of the checkout
+    this package runs from (:func:`~landed_agent.config.package_root`). Anyone who starts the
+    command could set it any other way, so each of these means ``assist`` (with a warning):
+    ``APPLY_MODE`` in the process environment (``APPLY_MODE=auto uv run …``, ``uv run --env-file
+    …``); a project root moved elsewhere (``$LANDED_HOME``, or a ``pyproject.toml`` named
+    landed-agent in the current directory); a ``LANDED_ENV_FILE`` other than that ``.env`` (it
+    still supplies every other setting); and a ``.env`` that is a symlink, a hard link, not a
+    regular file, or lies inside the vault (an agent may write there).
     """
     if settings.apply_mode != "auto":
         return "assist", None
+    problem = _auto_refusal(settings)
+    if problem is None:
+        return "auto", None
+    return "assist", f"APPLY_MODE=auto 已忽略（按 assist 处理）：{problem}"
+
+
+def _auto_refusal(settings: Settings) -> str | None:
+    """Why ``APPLY_MODE=auto`` does not count in this run (``None``: it counts)."""
     if any(name.upper() == "APPLY_MODE" for name in os.environ):
-        return "assist", (
-            "APPLY_MODE=auto 来自命令的环境变量，已忽略（按 assist 处理）："
-            "自动模式只能在你自己的 `.env` 文件里设置。"
+        return "它来自命令的环境变量；自动模式只能写在你自己的 `.env` 文件里。"
+    own, problem = _trusted_env_file()
+    if own is None:
+        return problem
+    problem = _env_file_problem(own, settings.paths.root)
+    if problem is None and not _auto_in(own):
+        problem = "项目根目录的 `.env` 里没有写 `APPLY_MODE=auto`。"
+    return problem
+
+
+def _trusted_env_file() -> tuple[Path | None, str | None]:
+    """``(<checkout>/.env, None)`` when this run reads that file, else ``(None, why not)``."""
+    anchor = package_root()
+    if anchor is None:
+        return None, "没有找到 Landed 程序所在的项目目录（不是从源码目录运行），自动模式不可用。"
+    if not _same_path(project_root(), anchor):
+        return None, (
+            f"这次的项目目录不是 Landed 程序所在的 `{anchor}`（`LANDED_HOME` 或当前目录里的另一个 "
+            "`pyproject.toml` 改变了它）；自动模式只认程序目录里的 `.env`。"
         )
-    return "auto", None
+    own = anchor / ".env"
+    if os.environ.get("LANDED_ENV_FILE", "").strip() and not _same_path(env_file_path(), own):
+        return None, (
+            "它来自 LANDED_ENV_FILE 指向的文件；自动模式只能写在项目根目录你自己的 `.env` 里，"
+            "别的文件谁都可能写。"
+        )
+    return own, None
+
+
+def _env_file_problem(env_file: Path, vault_root: Path) -> str | None:
+    """Why ``env_file`` cannot be trusted for auto mode (``None``: a plain file of its own)."""
+    try:
+        info = env_file.lstat()
+    except OSError:
+        return "项目根目录没有 `.env` 文件。"
+    if stat.S_ISLNK(info.st_mode):
+        return "项目根目录的 `.env` 是一个链接，它指向的文件可能被别人改写；请换成普通文件。"
+    if not stat.S_ISREG(info.st_mode):
+        return "项目根目录的 `.env` 不是普通文件。"
+    if info.st_nlink > 1:
+        return (
+            "项目根目录的 `.env` 有硬链接（同一份内容还在别处），可能被别人改写；请换成普通文件。"
+        )
+    try:  # by device and inode: `VAULT` is `vault` on a case-insensitive disk
+        inside = parts_within(env_file, vault_root) is not None
+    except (OSError, RuntimeError):
+        inside = True
+    if inside:
+        return (
+            "`.env` 在 vault 里面，vault 里的文件谁都可能写；vault 不能是项目文件夹本身或它的上级"
+            "（默认的 `<项目>/vault` 就可以）。"
+        )
+    return None
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except (OSError, RuntimeError):  # a symlink loop
+        return False
+
+
+def _auto_in(env_file: Path) -> bool:
+    """``APPLY_MODE=auto`` is written in ``env_file`` itself (not only in the settings object)."""
+    try:
+        values = dotenv_values(env_file, encoding="utf-8") if env_file.is_file() else {}
+    except (OSError, UnicodeDecodeError):
+        return False
+    return any(
+        key.upper() == "APPLY_MODE" and (value or "").strip().lower() == "auto"
+        for key, value in values.items()
+    )
 
 
 def _command_path(path: Path) -> str:
@@ -1474,15 +1948,15 @@ def preflight(
     chrome = chrome_status(settings, probe=probe)
     endpoint = chrome.cdp_url
     checks.append(_chrome_check(chrome))
-    if chrome.running and chrome.ours is None:
+    if chrome.running and chrome.ours is None:  # fail closed: never fill an unconfirmed browser
+        what, fix = unconfirmed_chrome_hint(chrome.port)
         checks.append(
             PreflightCheck(
                 key="chrome_profile",
                 label="Chrome 用户目录",
                 ok=False,
-                level="warning",
-                detail="无法确认这个 Chrome 用的是求职用户目录（CHROME_PROFILE_DIR）",
-                fix="用 `landed chrome launch` 启动求职 Chrome，不要用别的方式打开调试端口。",
+                detail=what,
+                fix=fix + "。",
             )
         )
     engine_check = _engine_check(engine_name)
@@ -2221,6 +2695,20 @@ def _invalidate_previous(vault: VaultPaths, job_id: str, previous: Mapping[str, 
         _save_session(vault, job_id, {**previous, "nonce_used": True})
 
 
+def _refuse_if_sent(vault: VaultPaths, job: JobNote) -> None:
+    """``already_submitted`` / ``submit_unconfirmed`` when the saved session says a submit was
+    sent or may have been (a damaged session raises ``apply_state_corrupt``)."""
+    current = _load_session(vault, job.job_id)
+    if current is None:
+        return
+    state = SubmitGuard.from_dict(current.get("guard", {}), headless=False).state
+    if state is ApplyState.SUBMITTED:
+        raise already_submitted_error(job.job_id, job.status, verb="重新填表")
+    if state in _UNCONFIRMED_STATES:
+        raise unconfirmed_error(job.job_id)
+
+
+@_one_command_per_job(attended=True)
 def start_application(  # noqa: PLR0915
     settings: Settings,
     ref: str,
@@ -2244,10 +2732,16 @@ def start_application(  # noqa: PLR0915
     previous run is reused (``reload`` loads the page again in that same tab). Returns the
     packet with a fresh one-time ``nonce``; any earlier nonce stops working.
 
+    Runs while holding the job's :func:`job_lock` (as do submit, abort and resolve). The saved
+    state is read again before the packet and session are written: a SUBMITTED or
+    SUBMITTED_UNCONFIRMED session is never replaced.
+
     Raises:
         HeadlessApplyError: ``LANDED_HEADLESS`` is set.
+        ApplyBusyError: another apply command is working on this job (exit 1).
         PreflightError: a preflight check failed (``details["checks"]``).
         ConfigError: the browser-use engine was asked for (disabled in v1.0).
+        ConfirmationRequired: a submit was recorded while the form was being filled.
     """
     if is_headless():
         raise headless_error(ref)
@@ -2360,6 +2854,9 @@ def start_application(  # noqa: PLR0915
         )
 
     result = asyncio.run(run())
+    # Read the saved state again before writing anything: a submit recorded meanwhile (only
+    # possible by going around the job lock) is never written over with a fresh review.
+    _refuse_if_sent(vault, job)
     created = _now(now)
     folder = _private_dir(apply_dir(vault, job.job_id))
     screenshot = folder / REVIEW_PNG
@@ -2760,6 +3257,34 @@ def _held_signals() -> list[int]:
     return [n for n in _DEFERRED_SIGNALS if n in waiting]
 
 
+def _require_confirmed_chrome(settings: Settings, job_id: str, probe: Probe | None) -> None:
+    """``chrome_not_confirmed`` unless the port is still held by the job-search Chrome."""
+    chrome = chrome_status(settings, probe=probe)
+    if chrome.ours is True:
+        return
+    again = f"重新运行 `landed apply start {job_id}`（这个确认码已经用过）。"
+    if not chrome.running:
+        why = f"{chrome.cdp_url} 没有响应：求职 Chrome 可能已经关闭。"
+        fix = f"用 `landed chrome launch` 打开求职 Chrome，然后{again}"
+    elif chrome.ours is False:
+        why = chrome.problem + "。"
+        fix = f"{_NOT_OURS_FIX}；然后{again}"
+    else:
+        why = chrome.problem + "。"
+        fix = (
+            f"{unconfirmed_chrome_hint(chrome.port)[1]}；然后用 `landed chrome launch` 打开"
+            f"求职 Chrome，{again}"
+        )
+    raise SubmitBlockedError(
+        "没有确认是求职 Chrome，没有提交",
+        why=why,
+        fix=fix,
+        code="chrome_not_confirmed",
+        details={"port": chrome.port, "running": chrome.running, "ours": chrome.ours},
+    )
+
+
+@_one_command_per_job(attended=True)
 def submit_application(  # noqa: PLR0912, PLR0915
     settings: Settings,
     ref: str,
@@ -2771,6 +3296,7 @@ def submit_application(  # noqa: PLR0912, PLR0915
     now: datetime | None = None,
     confirm_timeout_s: float = CONFIRM_TIMEOUT_S,
     poll_s: float = 0.5,
+    probe: Probe | None = None,
 ) -> ApplyResult:
     """Submit the reviewed form (the one-time ``nonce`` proves a fresh review exists).
 
@@ -2784,16 +3310,23 @@ def submit_application(  # noqa: PLR0912, PLR0915
     confirmation is awaited: SUBMITTED → receipt in ``99_Attachments/Receipts/<job_id>/``,
     ``receipt`` link, status Applied (state machine, timeline, ``applied_date``), dedup store,
     Excel. Otherwise SUBMITTED_UNCONFIRMED (evidence kept, never Applied; also whenever
-    anything fails after the click) or back to REVIEW_REQUIRED (e.g. a CAPTCHA appeared).
+    anything fails after the click, and a CAPTCHA page whose form and submit button are gone) or
+    back to REVIEW_REQUIRED (a CAPTCHA or an empty required field on the form that is still there).
 
     ``decided_by="auto"`` needs ``APPLY_MODE=auto`` from the user's ``.env`` (see
     :func:`effective_mode`) and a real profile; it works only when the page has no open
     reason at all and never had a CAPTCHA (:meth:`SubmitGuard.can_submit`).
 
+    Before connecting, the browser on the port must still be the confirmed job-search Chrome
+    (:func:`chrome_status` ``ours`` True); otherwise ``chrome_not_confirmed`` and nothing is
+    submitted (the nonce is already used, as for any refusal after it).
+
     Raises:
         HeadlessApplyError: ``LANDED_HEADLESS`` is set.
-        SubmitBlockedError: no packet, wrong / used / expired nonce, already applied, open hard
-            reasons, tab closed or changed, no clickable submit button (nothing was clicked).
+        SubmitBlockedError: no packet, wrong / used / expired nonce, already applied, the
+            job-search Chrome not confirmed, open hard reasons, tab closed or changed, no
+            clickable submit button (nothing was clicked).
+        ApplyBusyError: another apply command is working on this job (exit 1).
     """
     if is_headless():
         raise headless_error(ref)
@@ -2837,6 +3370,7 @@ def submit_application(  # noqa: PLR0912, PLR0915
             fix=f"重新运行 `landed apply start {job_id}`。",
             details={"state": guard.state.value},
         )
+    _require_confirmed_chrome(settings, job_id, probe)
     own_store = store is None
     active: ApplyStore = store or DedupStore(settings.db_path)
     try:
@@ -2906,8 +3440,11 @@ def submit_application(  # noqa: PLR0912, PLR0915
                         if confirmed:
                             guard.mark_submitted(confirmed=True, note="confirmation page seen")
                         else:
-                            captcha = await detect_captcha(page)
+                            # "Not submitted" only while the form is still there: a CAPTCHA page
+                            # without the submit button may come after the form went out, so it
+                            # is unclear like any other page without a confirmation.
                             still_form = await find_submit_button(page) is not None
+                            captcha = await detect_captcha(page) if still_form else None
                             missing = await unfilled_required_fields(page) if still_form else []
                             if captcha is not None and not captcha.solved:
                                 guard.require_review(ReviewReason.CAPTCHA, note="after the click")
@@ -3206,6 +3743,7 @@ def _record_submitted(
 # ── abort ───────────────────────────────────────────────────────────────────────────────────
 
 
+@_one_command_per_job(attended=False)
 def abort_application(settings: Settings, ref: str, *, now: datetime | None = None) -> AbortResult:
     """Stop the current application (nothing is submitted; the browser is left as it is).
 
@@ -3215,6 +3753,7 @@ def abort_application(settings: Settings, ref: str, *, now: datetime | None = No
 
     Raises:
         ConfirmationRequired: ``already_submitted`` or ``submit_unconfirmed`` (exit 5).
+        ApplyBusyError: another apply command is working on this job (exit 1).
     """
     vault = settings.paths
     record = vault_io.find_job(vault, ref)
@@ -3418,6 +3957,7 @@ def submitted_result(settings: Settings, ref: str) -> ApplyResult | None:
     )
 
 
+@_one_command_per_job(attended=False)
 def resolve_application(
     settings: Settings,
     ref: str,
@@ -3442,6 +3982,7 @@ def resolve_application(
         HeadlessApplyError: ``LANDED_HEADLESS`` is set.
         ConfirmationRequired: ``already_submitted`` — ``submitted=False`` after a
             confirmation page was seen (exit 5).
+        ApplyBusyError: another apply command is working on this job (exit 1).
     """
     vault = settings.paths
     record = vault_io.find_job(vault, ref)

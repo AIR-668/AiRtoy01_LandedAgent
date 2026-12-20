@@ -26,6 +26,8 @@ step() {
   fi
 }
 
+# --locked: fail when uv.lock no longer matches pyproject.toml (never rewrite it silently).
+step "uv sync --locked" uv sync --locked --all-extras --quiet
 step "ruff check" uv run ruff check .
 step "ruff format --check" uv run ruff format --check .
 step "mypy src" uv run mypy src
@@ -33,7 +35,8 @@ step "pytest (with coverage)" uv run pytest -q --cov --cov-report=term-missing:s
 step "privacy gate" python3 scripts/check_privacy.py --all
 
 if command -v gitleaks >/dev/null 2>&1; then
-  step "gitleaks (full history)" gitleaks git --redact --verbose --exit-code 1 .
+  # --log-opts="--all": every branch and tag, not only the commits reachable from HEAD.
+  step "gitleaks (full history)" gitleaks git --redact --verbose --exit-code 1 --log-opts="--all" .
 else
   echo "${YELLOW}! gitleaks skipped — install with brew install gitleaks${RESET}"
 fi

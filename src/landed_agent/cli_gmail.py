@@ -31,7 +31,7 @@ from rich.padding import Padding
 from rich.table import Table
 from rich.text import Text
 
-from landed_agent import ui, vault_io
+from landed_agent import cli_help, ui, vault_io
 from landed_agent.config import Settings, VaultPaths, get_settings
 from landed_agent.config import today as config_today
 from landed_agent.dedup_store import DedupStore
@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 
 #: Below this terminal width the sync result uses two lines per job instead of a table.
 WIDE_LAYOUT_COLUMNS = 100
-_NEXT = "下一步："
+_NEXT = ui.NEXT_LABEL
 _PENDING_PREVIEW = 5
 _ROLE_MIN = 12
 _SUMMARY_MIN = 16
@@ -92,7 +92,8 @@ def _print(renderable: RenderableType, left: int = 2) -> None:
 
 
 def _next_step(text: str | Text) -> None:
-    _print(Text.assemble((_NEXT, "ld.muted"), text))
+    """``下一步：…`` at column 2; wrapped lines line up after the label (backtick code whole)."""
+    ui.print_next_step(text, indent=2)
 
 
 def _short_path(path: Path | str) -> str:
@@ -290,11 +291,11 @@ def setup_gmail_command(
     ctx: typer.Context,
     force: Annotated[
         bool,
-        typer.Option("--force", help="已经授权也重新授权。Re-authorise even if a token works."),
+        typer.Option("--force", help="已经授权也重新授权。Re-authorise."),
     ] = False,
     no_browser: Annotated[
         bool,
-        typer.Option("--no-browser", help="不自动打开浏览器，只打印授权链接。Print the URL only."),
+        typer.Option("--no-browser", help="不打开浏览器，只打印授权链接。Print the URL only."),
     ] = False,
 ) -> None:
     """Explain the Google Cloud steps, run the local OAuth flow and save ``token.json``."""
@@ -362,13 +363,21 @@ def setup_gmail_command(
 
 
 def _status_next(status: CredentialStatus) -> str | None:
-    if not status.credentials_exists and not status.token_exists:
-        return f"按 {USER_GUIDE_REF}创建 Desktop OAuth 客户端，然后运行 `{SETUP_COMMAND}`"
+    if _not_set_up(status):
+        return (
+            f"需要同步 Gmail 时，按 {USER_GUIDE_REF}创建 Desktop OAuth 客户端，"
+            f"然后运行 `{SETUP_COMMAND}`（只读授权）"
+        )
     if not status.authorized:
         return f"运行 `{SETUP_COMMAND}` 完成只读授权"
     if status.expired and not status.has_refresh_token:
         return f"运行 `{SETUP_COMMAND} --force` 重新授权"
     return None
+
+
+def _not_set_up(status: CredentialStatus) -> bool:
+    """Gmail was never set up: optional, nothing is broken (``landed doctor`` says i too)."""
+    return not status.credentials_exists and not status.token_exists
 
 
 def _usable(status: CredentialStatus) -> bool:
@@ -414,8 +423,7 @@ def status_command(
         bool,
         typer.Option(
             "--check-account",
-            help="联网读取一次授权的邮箱地址（打码显示；可能顺带刷新访问令牌）。"
-            "Show the authorised account.",
+            help="会联网：读取授权的邮箱（打码），可能刷新 token。Show the account.",
         ),
     ] = False,
 ) -> None:
@@ -450,9 +458,10 @@ def status_command(
         grid.add_column(no_wrap=True)
         grid.add_column(no_wrap=True)
         grid.add_column(overflow="fold")
+        optional = _not_set_up(status)
         for ok, label, detail in _check_rows(status):
             level = "success" if ok else ("warning" if ok is None else "error")
-            token = ui.LEVEL_TOKENS[level]
+            token = ui.LEVEL_TOKENS["info" if optional else level]
             grid.add_row(Text(ui.glyph(token), style=token.rich_style), Text(label), Text(detail))
         if check is not None:
             level = "success" if check.account else ("error" if check.revoked else "warning")
@@ -468,9 +477,11 @@ def status_command(
         if ready:
             ui.print_success("已授权（只读），可以同步 Gmail")
         elif status.authorized:
-            console.print(_level_text("error", "授权已过期或已失效，暂时不能同步 Gmail"))
+            ui.print_level("error", "授权已过期或已失效，暂时不能同步 Gmail")
+        elif optional:  # the same level and words as `landed doctor`
+            ui.print_info("未设置（可选）：还没有 credentials.json 和授权")
         else:
-            console.print(_level_text("error", "尚未授权，暂时不能同步 Gmail"))
+            ui.print_level("error", "尚未授权，暂时不能同步 Gmail")
         if next_step:
             _next_step(next_step)
         elif not check_account:
@@ -693,7 +704,8 @@ def _print_sync(report: SyncReport, vault: VaultPaths, today: date, *, fixture: 
 
 @gmail_app.command(
     "sync",
-    help="同步最近 N 天的求职邮件（只读）：分类、更新岗位状态、写待人工确认。Sync job e-mail.",
+    help="只读同步最近 N 天的求职邮件，更新岗位状态。Sync job e-mail.\n\n"
+    "证据不足的邮件不改状态，写进今日晨报的「待人工确认」。",
 )
 def sync_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     ctx: typer.Context,
@@ -704,36 +716,39 @@ def sync_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     dry_run: Annotated[
         bool,
         typer.Option(
-            "--dry-run", help="只预览，不写任何文件、不标记邮件、不调用模型。Preview only."
+            "--dry-run", help="只预览：仍会联网，但不写文件、不标记邮件、不用模型。Preview only."
         ),
     ] = False,
     fixture: Annotated[
         Path | None,
         typer.Option(
             "--fixture",
-            help="用录制的假邮件 JSON 离线预览（不联网、不用模型、不写文件）。Offline replay.",
+            metavar=cli_help.FILE,
+            help="用录制的假邮件 JSON 离线预览：不联网、不用模型、不写文件。Offline replay.",
         ),
     ] = None,
     no_llm: Annotated[
         bool,
         typer.Option(
             "--no-llm",
-            help="只用本地规则分类，不把任何邮件主题或摘要发给 OpenAI。Rules only.",
+            help="只用本地规则分类：邮件主题和摘要都不发给 OpenAI。Rules only.",
         ),
     ] = False,
     apply_fixture: Annotated[
         bool,
         typer.Option(
             "--apply-fixture",
-            help="把 --fixture 的结果真正写入 vault（只用于演示 vault；无人值守模式下拒绝）。"
-            "Write the fixture replay.",
+            help="把 --fixture 的结果写进 vault：只用于演示 vault，无人值守时拒绝。"
+            "Write the replay.",
         ),
     ] = False,
 ) -> None:
     """Classify recent job mail and move each matched job through the status state machine."""
     flags = ui.app_context(ctx)
     if apply_fixture and fixture is None:
-        raise typer.BadParameter("`--apply-fixture` 只能和 `--fixture` 一起使用。")
+        raise typer.BadParameter(
+            "`--apply-fixture` 只能和 `--fixture` 一起使用。", param_hint="--apply-fixture"
+        )
     if apply_fixture and _headless():
         raise _headless_error("把示例邮件写入 vault")
     settings = get_settings()
@@ -797,12 +812,14 @@ def _classify_table(cells: list[list[Text]], width: int) -> Table:
 
 @gmail_app.command(
     "classify",
-    help="离线调试：对 JSON 邮件跑预过滤、规则分类和岗位匹配（不联网、不用模型）。Debug offline.",
+    help="离线调试：用 JSON 邮件试跑分类和岗位匹配（不联网）。Debug offline.\n\n"
+    "依次跑预过滤、规则分类和岗位匹配，不用模型。",
 )
 def classify_command(
     ctx: typer.Context,
     messages_path: Annotated[
-        Path, typer.Argument(help="邮件 JSON（格式同 --fixture）。Messages JSON.")
+        Path,
+        typer.Argument(metavar="<邮件.json>", help="邮件 JSON（格式同 --fixture）。Messages JSON."),
     ],
 ) -> None:
     """Show what the pre-filter, the rules and the matcher make of recorded messages."""

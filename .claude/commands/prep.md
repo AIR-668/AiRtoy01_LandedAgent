@@ -61,9 +61,13 @@ uv run landed --json intel fetch --from <results_path from the search JSON>
   `fixture_in_vault`). Never pass `--fixture-dir` or `--offline` yourself. Local, intranet and
   look-alike hosts are
   refused before anything is sent, and so are page sub-requests (scripts, images, XHR) to them.
-  Redirect hops and crawl4ai's robots.txt request are not checked before they are sent: a public
-  page that redirects to a local host still causes that request; Landed only drops what comes
-  back (a page whose final address is not public is never kept).
+  robots.txt is read by Landed itself (no redirects to other hosts, local addresses refused), and
+  a page it does not allow is skipped with the reason in `failed[]`; so is a page whose
+  robots.txt cannot be read (timeout, 5xx, 401 / 403, compressed or malformed answer). Report
+  those reasons as they are; do not retry them another way. In-browser redirect hops are
+  not checked before they are sent: a public page that redirects to a local host still causes
+  that request; Landed only drops what comes back (a page whose final address is not public is
+  never kept).
 - Then start the `intel-researcher` (Task) with company, role, stage, date and the list of
   `{url, title, cache_file, suspicious}` of the fetched docs. It reads those files with Read and
   returns one `IntelSummary` JSON object (shape below). Do not add facts it did not source.

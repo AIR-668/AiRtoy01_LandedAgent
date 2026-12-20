@@ -25,9 +25,9 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from landed_agent import vault_io
+from landed_agent import auto_applier, vault_io
 from landed_agent.auto_applier import cdp_connector as real_cdp_connector
-from landed_agent.config import VaultPaths, get_settings, reset_settings_cache
+from landed_agent.config import VaultPaths, get_settings, project_root, reset_settings_cache
 from landed_agent.schemas import JobStatus
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,7 +75,7 @@ def write_pdf(path: Path) -> Path:
 
 @dataclass
 class FakeSite:
-    """Route handler serving fixtures for ``https://apply.example.test/<path>``.
+    """Route handler serving fixtures for ``https://<host>/<path>`` (``apply.example.test``).
 
     ``pages`` maps a path to a fixture file name; any non-GET request is recorded in ``posts``
     and answered with ``post_page`` (a confirmation page by default).
@@ -83,6 +83,7 @@ class FakeSite:
 
     pages: dict[str, str] = field(default_factory=dict)
     post_page: str = "confirmation.html"
+    host: str = "apply.example.test"
     posts: list[tuple[str, str]] = field(default_factory=list)
     aborted: list[str] = field(default_factory=list)
 
@@ -98,7 +99,7 @@ class FakeSite:
                 status=200, content_type="text/html", body=fixture_html(self.post_page)
             )
             return
-        name = self.pages.get(parts.path) if parts.hostname == "apply.example.test" else None
+        name = self.pages.get(parts.path) if parts.hostname == self.host else None
         if name is None:
             self.aborted.append(parts.path)
             await route.abort()
@@ -121,6 +122,29 @@ def write_receipt(
         header = ["Landed Agent 投递回执", f"job_id: {txt_job_id or job_id}", "", "---", ""]
         (folder / "receipt.txt").write_text("\n".join(header) + "确认页\n", encoding="utf-8")
     return png
+
+
+#: The applier's real lsof + ps inspection, captured before any test replaces it.
+real_listening_commands = auto_applier.listening_commands
+
+
+def no_process_inspection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unit tests never run lsof / ps: the process on the CDP port is reported as the
+    job-search Chrome of the current settings (``--user-data-dir=<CHROME_PROFILE_DIR>``, which
+    :func:`make_apply_vault` creates). Tests inject other owners where they need them; the
+    tests on the test Chromium put :data:`real_listening_commands` back."""
+
+    def job_search_chrome(port: int) -> list[str]:
+        profile = get_settings().chrome_profile_dir
+        return [f"/x/Chrome --remote-debugging-port={port} --user-data-dir={profile}"]
+
+    monkeypatch.setattr(auto_applier, "listening_commands", job_search_chrome)
+
+
+def can_inspect_processes() -> bool:
+    """``lsof`` and ``ps`` exist (the process check on the test Chromium needs both)."""
+    tool = auto_applier._system_tool
+    return bool(tool("lsof", auto_applier._LSOF_PATHS) and tool("ps", auto_applier._PS_PATHS))
 
 
 def chromium_executable() -> str | None:
@@ -263,6 +287,42 @@ def page_on(context: Any, path: str) -> Any:
 REAL_LOOKING_EMAIL = "avery.lin" + "@" + "lin-family" + ".test"
 
 
+def trust_test_root(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make the test's ``$LANDED_HOME`` the checkout auto mode trusts (``package_root``).
+
+    Without it ``effective_mode`` compares against the real checkout of this package and refuses
+    auto (the test root is elsewhere), which is exactly what production must do."""
+    root = project_root()
+    monkeypatch.setattr("landed_agent.auto_applier.package_root", lambda: root)
+    return root
+
+
+def enable_auto_mode(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``APPLY_MODE=auto`` in the user's own ``.env`` at the trusted root: the only place it
+    counts (never the process environment, a ``LANDED_ENV_FILE`` or a moved root). Returns the
+    file."""
+    env = trust_test_root(monkeypatch) / ".env"
+    env.write_text("APPLY_MODE=auto\n", encoding="utf-8")
+    reset_settings_cache()
+    return env
+
+
+def write_applicant_profile(root: Path, *, example_profile: bool = False) -> Path:
+    """``Applicant_Profile.json`` in the vault at ``root``, from the fictional template profile.
+
+    Its ``example.com`` e-mail is swapped for :data:`REAL_LOOKING_EMAIL`, as a user's real profile
+    would look; ``example_profile=True`` keeps the template as it is (submitting is then refused).
+    """
+    profile = root / "01_Profile_Base"
+    target = profile / "Applicant_Profile.json"
+    shutil.copyfile(profile / "Applicant_Profile.example.json", target)
+    if not example_profile:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        data["email"] = REAL_LOOKING_EMAIL
+        target.write_text(json.dumps(data), encoding="utf-8")
+    return target
+
+
 def make_apply_vault(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -285,17 +345,14 @@ def make_apply_vault(
     shutil.copytree(TEMPLATE, root)
     profile = root / "01_Profile_Base"
     shutil.copyfile(profile / "Master_Resume.example.md", profile / "Master_Resume.md")
-    shutil.copyfile(profile / "Applicant_Profile.example.json", profile / "Applicant_Profile.json")
-    if not example_profile:
-        data = json.loads((profile / "Applicant_Profile.json").read_text(encoding="utf-8"))
-        data["email"] = REAL_LOOKING_EMAIL
-        (profile / "Applicant_Profile.json").write_text(json.dumps(data), encoding="utf-8")
+    write_applicant_profile(root, example_profile=example_profile)
     monkeypatch.setenv("LANDED_VAULT_PATH", str(root))
     monkeypatch.setenv("LANDED_DB_PATH", str(tmp_path / "landed.db"))
     monkeypatch.setenv("CHROME_PROFILE_DIR", str(chrome_profile or tmp_path / "chrome-profile"))
     if cdp_port is not None:
         monkeypatch.setenv("CHROME_CDP_PORT", str(cdp_port))
     reset_settings_cache()
+    get_settings().chrome_profile_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     vault = get_settings().paths
     pdf = write_pdf(vault.resumes / RESUME_NAME)
     link = f"[[{pdf.relative_to(vault.root).as_posix()}]]"

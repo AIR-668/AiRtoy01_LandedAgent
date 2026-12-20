@@ -32,7 +32,8 @@ from landed_agent.errors import LandedError
 __all__ = ["brief_app"]
 
 brief_app = typer.Typer(
-    help="晨报：同步、抓取、备战、写今日晨报并推送（只读，不会投递）。Morning brief.",
+    help="每日晨报（只读，不会投递）。Morning brief.\n\n"
+    "同步 Gmail、抓取新岗位、更新备战手册，写今日晨报并推送通知。",
     no_args_is_help=True,
 )
 
@@ -43,7 +44,8 @@ _COMMAND_INDENT = 4  # a fix command too long for the fix column gets its own li
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 _COLON = "：:"  # moves up after 「运行」: 「运行：」, then the command
 _LEAD_PUNCT = "，,；;。"  # dropped: the command's own line already ends that clause
-_NEXT = "下一步："
+#: What to do after a written brief (the path above it is a link to the file).
+_OPEN_BRIEF = "在 Obsidian 里打开上面这份晨报，逐项处理今天的事"
 _ONLINE = "联网：Gmail（只读）+ 招聘网站；离线加 --skip-gmail --skip-scout"
 
 
@@ -147,12 +149,10 @@ def _notify_line(result: briefing.MorningBrief, *, no_notify: bool) -> Text:
     return Text(" · ").join(parts)
 
 
-def _next_step(command: str, *hints: str) -> None:
-    lead = Text.assemble(" " * _INDENT, (_NEXT, "ld.muted"))
-    indent = _INDENT + cell_len(_NEXT)
-    ui.print_hanging(lead, Text.assemble((command, "ld.cmd")), indent=indent)
-    for hint in hints:
-        ui.print_hanging(Text(" " * indent), Text(hint, style="ld.muted"), indent=indent)
+def _next_step(command: str | Text, *hints: str) -> None:
+    """``下一步：`` + a command (a ``str``, never split) or a sentence (a ``Text``), hints below."""
+    body = Text(command, style="ld.cmd") if isinstance(command, str) else command
+    ui.print_next_step(body, hints=hints, indent=_INDENT)
 
 
 def _print_failure(err: LandedError, *, verbose: bool) -> None:
@@ -216,6 +216,8 @@ def _print_result(result: briefing.MorningBrief, vault: VaultPaths, options: _Op
             "/morning-brief --skip-gmail",
             f"在 Claude Code 里运行：Claude 给抓到的 {scout['unscored']} 个岗位评分并导入",
         )
+    elif brief.written:
+        _next_step(Text(_OPEN_BRIEF))
 
 
 @brief_app.command(
