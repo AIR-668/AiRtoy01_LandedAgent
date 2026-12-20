@@ -13,8 +13,9 @@ client_secret*.json
 # Local databases
 *.db
 *.db-journal
-*.sqlite
-*.sqlite3
+*.db-wal
+*.db-shm
+*.sqlite*
 # Claude Code local overrides
 .claude/settings.local.json
 
