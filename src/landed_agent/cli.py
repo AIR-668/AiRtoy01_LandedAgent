@@ -23,6 +23,7 @@ Adding a module's commands later is one line in the registration block at the bo
 
 from __future__ import annotations
 
+import sys
 from typing import Annotated, Any
 
 import typer
@@ -41,6 +42,7 @@ from landed_agent import (
     cli_resume,
     cli_scout,
     cli_vault,
+    features,
 )
 from landed_agent.config import config_app
 from landed_agent.errors import LandedError
@@ -55,8 +57,25 @@ _UNEXPECTED_WHY_MAX = 200
 _USAGE_EXIT_CODE = 2
 _JSON_FLAG = "--json"
 _VERBOSE_FLAGS = frozenset({"--verbose", "-v"})
+_HELP_FLAGS = frozenset({"--help", "-h"})
 # Control-flow exceptions Typer itself handles (exit codes, Ctrl+C / Ctrl+D).
 _PASSTHROUGH: tuple[type[BaseException], ...] = (typer.Exit, typer.Abort, EOFError)
+
+
+def use_utf8_output() -> None:
+    """On Windows, write stdout/stderr as UTF-8 so Chinese text survives a pipe or a redirect.
+
+    A Windows console already shows Unicode, but piped output (``landed --json … > out.json``)
+    uses the ANSI code page, where most Chinese characters cannot be encoded. Streams that a
+    test runner swapped in (no ``reconfigure``) are left alone; macOS and Linux are untouched.
+    """
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        encoding = str(getattr(stream, "encoding", "") or "").lower().replace("-", "")
+        if reconfigure is not None and encoding != "utf8":
+            reconfigure(encoding="utf-8", errors="replace")
 
 
 def unexpected_error(exc: BaseException) -> LandedError:
@@ -136,6 +155,7 @@ class LandedGroup(cli_help.ReadableHelpCommand, TyperGroup):
     ) -> ClickContext:
         """Parse the root options; a usage error becomes the error panel (JSON with ``--json``)."""
         if parent is None:
+            use_utf8_output()
             cli_help.polish(self)  # before parsing: `landed --help` prints during the parse
         json_requested = parent is None and _JSON_FLAG in args
         try:
@@ -147,6 +167,16 @@ class LandedGroup(cli_help.ReadableHelpCommand, TyperGroup):
             raise _usage_exit(exc, _command_path(exc, info_name or "landed"), flags) from exc
         ctx.meta[cli_help.JSON_MODE_KEY] = json_requested
         return ctx
+
+    def resolve_command(
+        self, ctx: ClickContext, args: list[str]
+    ) -> tuple[str | None, Any, list[str]]:
+        """Find the sub-command; a v1.x group (``features.V1X_GROUPS``) runs only with
+        ``LANDED_ENABLE_V1X=1``. Its help pages stay readable either way."""
+        name, command, rest = super().resolve_command(ctx, args)
+        if name in features.V1X_GROUPS and _HELP_FLAGS.isdisjoint(rest):
+            features.require_v1x(name)
+        return name, command, rest
 
     def invoke(self, ctx: ClickContext) -> Any:
         """Run the command; turn exceptions into the error panel / JSON error + exit code."""
@@ -232,9 +262,11 @@ app.add_typer(cli_gmail.setup_app, name="setup")
 app.add_typer(cli_gmail.gmail_app, name="gmail")
 app.add_typer(cli_prep.intel_app, name="intel")
 app.add_typer(cli_prep.prep_app, name="prep")
-app.add_typer(cli_apply.chrome_app, name="chrome")
-app.add_typer(cli_apply.apply_app, name="apply")
+# v1.x features (landed_agent.features): hidden from `landed --help`, refused unless
+# LANDED_ENABLE_V1X=1
+app.add_typer(cli_apply.chrome_app, name="chrome", hidden=True)
+app.add_typer(cli_apply.apply_app, name="apply", hidden=True)
 app.add_typer(cli_ops.notify_app, name="notify")
-app.add_typer(cli_ops.schedule_app, name="schedule")
+app.add_typer(cli_ops.schedule_app, name="schedule", hidden=True)
 app.command("doctor", help=cli_ops.DOCTOR_HELP)(cli_ops.doctor_command)
 app.add_typer(cli_brief.brief_app, name="brief")

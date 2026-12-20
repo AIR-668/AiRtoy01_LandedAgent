@@ -21,6 +21,7 @@ from typer.testing import CliRunner, Result
 
 from landed_agent import cli_ops, doctor, notifier, scheduler, ui
 from landed_agent.cli import LandedGroup, main
+from landed_agent.cli import app as cli_app
 from landed_agent.config import reset_settings_cache
 from tests.help_support import help_problems, render_help
 
@@ -254,9 +255,23 @@ def test_help_texts_are_never_clipped(columns: int) -> None:
         assert not help_problems(result.output, columns), result.output
 
 
-# ── schedule ────────────────────────────────────────────────────────────────────────────────
+# ── schedule (v1.x: CI only, run with LANDED_ENABLE_V1X=1) ─────────────────────────────────
 
 
+def test_schedule_group_is_off_and_hidden_in_v1_0() -> None:
+    result, data = run_json("schedule", "status")
+    assert result.exit_code == 2
+    assert data["error"]["code"] == "feature_disabled"
+    assert "LANDED_ENABLE_V1X=1" in data["error"]["fix"]
+    assert "uv run landed brief run" in data["error"]["fix"]
+    root_help = CliRunner().invoke(cli_app, ["--help"], env=ENV).stdout
+    for group in ("schedule", "apply", "chrome"):
+        assert f"│ {group} " not in root_help
+    assert "│ brief " in root_help
+    assert run("schedule", "install", "--help").exit_code == 0  # help stays readable
+
+
+@pytest.mark.v1x
 def test_schedule_install_status_uninstall(_offline: dict[str, Any]) -> None:
     agents: Path = _offline["agents"]
     result, data = run_json("schedule", "install", "--time", "07:45")
@@ -284,6 +299,7 @@ def test_schedule_install_status_uninstall(_offline: dict[str, Any]) -> None:
     assert "每日晨报没有安装，不需要卸载" in again.stdout
 
 
+@pytest.mark.v1x
 def test_schedule_uninstall_next_step_is_a_pure_command() -> None:
     assert run("schedule", "install").exit_code == 0
     lines = run("schedule", "uninstall").stdout.splitlines()
@@ -291,6 +307,7 @@ def test_schedule_uninstall_next_step_is_a_pure_command() -> None:
     assert "          想恢复每天自动运行时用这条命令" in lines
 
 
+@pytest.mark.v1x
 def test_schedule_install_human_output_says_what_it_will_not_do() -> None:
     result = run("schedule", "install")
     assert result.exit_code == 0, result.output
@@ -304,6 +321,7 @@ def test_schedule_install_human_output_says_what_it_will_not_do() -> None:
     assert "下次运行" in status.stdout
 
 
+@pytest.mark.v1x
 def test_schedule_status_warns_when_the_last_run_failed(landed_home: Path) -> None:
     assert run("schedule", "install", "--time", "07:00").exit_code == 0
     logs = landed_home / "logs" / "daily"
@@ -322,6 +340,7 @@ def test_schedule_status_warns_when_the_last_run_failed(landed_home: Path) -> No
     assert (data["level"], data["fix"]) == ("warning", "tail -n 40 logs/daily/2026-12-19.log")
 
 
+@pytest.mark.v1x
 @pytest.mark.parametrize("value", ["7pm", "24:00", "08:61"])
 def test_schedule_install_rejects_bad_times(_offline: dict[str, Any], value: str) -> None:
     result = run("schedule", "install", "--time", value)
@@ -340,6 +359,7 @@ def test_schedule_install_rejects_bad_times(_offline: dict[str, Any], value: str
     assert "。 " not in error["why"] + error["fix"]
 
 
+@pytest.mark.v1x
 @pytest.mark.parametrize("value", ["1", "true", "yes"])
 @pytest.mark.parametrize("command", ["install", "uninstall"])
 def test_schedule_changes_are_refused_headless(
@@ -352,6 +372,7 @@ def test_schedule_changes_are_refused_headless(
     assert not _offline["agents"].exists()
 
 
+@pytest.mark.v1x
 def test_schedule_status_when_not_installed() -> None:
     result = run("schedule", "status")
     assert result.exit_code == 0
@@ -396,7 +417,9 @@ def test_doctor_human_checklist(tmp_path: Path, landed_home: Path) -> None:
     assert "  ! 简历母版" in out
     assert "Master_Resume.md 仍是示例内容" in out
     assert "      修复：cp -n .env.example .env && chmod 600 .env" in out
-    assert "      启用：uv run landed schedule install --time 08:00" in out
+    assert "      启用：uv run landed brief run" in out  # the daily schedule is v1.x
+    assert "schedule install" not in out
+    assert "求职 Chrome" not in out  # /apply is v1.x: no debugging-port check
     assert re.search(
         r"^结果：\d+ 项正常 · \d+ 项可选未启用 · \d+ 项警告 · \d+ 项需要修复$", out, re.M
     )
@@ -422,8 +445,9 @@ def test_doctor_every_row_prints_its_own_command_and_hint(
         assert check["hint"] is None or check["hint"] in out, check
     shared = [c for c in fixes if c["fix"] == "open -e .env"]
     assert len(shared) >= 3  # OpenAI, 面经搜索, Slack, Discord
+    # the applicant profile is only checked with the v1.x features on (/apply reads it)
     profile = [c for c in fixes if c["key"] in {"master_resume", "applicant_profile"}]
-    assert len(profile) == 2
+    assert len(profile) == 1
     assert all(c["fix"] for c in profile)
     assert "下一步（" in out
 
@@ -431,10 +455,12 @@ def test_doctor_every_row_prints_its_own_command_and_hint(
 def test_doctor_next_step_names_how_many_items_share_the_command(
     tmp_path: Path, landed_home: Path
 ) -> None:
-    """The repository vault without profile files: setup.sh fixes two of them; it never
-    copies the example Job_Preferences.md (its searches must be the user's own)."""
+    """The repository vault without profile files: setup.sh fixes two of them (the applicant
+    profile is checked with the v1.x features on); it never copies the example
+    Job_Preferences.md (its searches must be the user's own)."""
     shutil.copytree(tmp_path / "vault", landed_home / "vault")
-    out = run("doctor", env={"LANDED_VAULT_PATH": str(landed_home / "vault")}).stdout
+    env = {"LANDED_VAULT_PATH": str(landed_home / "vault"), "LANDED_ENABLE_V1X": "1"}
+    out = run("doctor", env=env).stdout
     assert "  下一步（简历母版等 2 项）：bash scripts/setup.sh" in out.splitlines()
     assert out.count("修复：bash scripts/setup.sh") == 2  # each row still has its command
     example = "vault/01_Profile_Base/Job_Preferences.example.md"

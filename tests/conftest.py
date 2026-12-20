@@ -14,7 +14,15 @@ import pytest
 
 from landed_agent.config import Settings, VaultPaths, get_settings, reset_settings_cache
 from landed_agent.logging_setup import clear_registered_secrets
-from tests.local_ports import LOCAL_PORT_SKIP, LOCAL_PORT_TESTS
+from tests.local_ports import (
+    BROWSER_MARKS,
+    BROWSER_SKIP,
+    BROWSER_TESTS,
+    LOCAL_PORT_SKIP,
+    LOCAL_PORT_TESTS,
+    V1X_SKIP,
+    V1X_TESTS,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _ENV_NAME = re.compile(r"^\s*#?\s*([A-Z][A-Z0-9_]*)\s*=", re.MULTILINE)
@@ -101,15 +109,40 @@ def _guarded_gethostbyname_ex(host: str) -> Any:
     return _real_gethostbyname_ex(host)
 
 
+#: Test modules that cover only the v1.x features (assisted applications, the daily schedule):
+#: every test in them is ``v1x``. Single v1.x tests elsewhere carry ``@pytest.mark.v1x``.
+V1X_MODULES = frozenset(
+    {
+        "test_applicant_profile.py",
+        "test_apply_support.py",
+        "test_auto_applier.py",
+        "test_cli_apply.py",
+        "test_form_filler.py",
+        "test_submit_guard.py",
+        "test_scheduler.py",
+        "test_run_daily.py",
+    }
+)
+
+
+@pytest.hookimpl(tryfirst=True)  # before `-m` selection reads the markers
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Skip ``@pytest.mark.local_port`` tests unless ``LANDED_LOCAL_PORT_TESTS=1`` (CI only)."""
+    """Skip ``@pytest.mark.local_port`` tests unless ``LANDED_LOCAL_PORT_TESTS=1``,
+    ``@pytest.mark.v1x`` tests unless ``LANDED_V1X_TESTS=1`` and the tests that start a real
+    browser (``browser``, ``pdf``, ``e2e``) unless ``LANDED_BROWSER_TESTS=1`` (all CI only)."""
     del config
-    if LOCAL_PORT_TESTS:
-        return
-    skip = pytest.mark.skip(reason=LOCAL_PORT_SKIP)
+    skip_port = pytest.mark.skip(reason=LOCAL_PORT_SKIP)
+    skip_v1x = pytest.mark.skip(reason=V1X_SKIP)
+    skip_browser = pytest.mark.skip(reason=BROWSER_SKIP)
     for item in items:
-        if "local_port" in item.keywords:
-            item.add_marker(skip)
+        if item.path.name in V1X_MODULES:
+            item.add_marker(pytest.mark.v1x)
+        if not LOCAL_PORT_TESTS and "local_port" in item.keywords:
+            item.add_marker(skip_port)
+        elif not BROWSER_TESTS and not BROWSER_MARKS.isdisjoint(item.keywords):
+            item.add_marker(skip_browser)
+        elif not V1X_TESTS and "v1x" in item.keywords:
+            item.add_marker(skip_v1x)
 
 
 #: The local zone every test runs in. LANDED_TIMEZONE defaults to the computer's own zone, so
@@ -118,14 +151,19 @@ TEST_TZ = "America/Los_Angeles"
 
 
 @pytest.fixture(autouse=True)
-def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+def _isolate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, request: pytest.FixtureRequest
+) -> Iterator[None]:
     """Fresh LANDED_HOME, no settings env vars, clean caches, no network (connect + DNS), and
-    the same local time zone on every machine (tests that need another one set ``TZ``)."""
+    the same local time zone on every machine (tests that need another one set ``TZ``).
+    ``@pytest.mark.v1x`` tests run with the v1.x features switched on."""
     home = tmp_path / "landed_home"
     home.mkdir()
     monkeypatch.setenv("LANDED_HOME", str(home))
     for name in (*ENV_NAMES, *_EXTRA_ENV):
         monkeypatch.delenv(name, raising=False)
+    if request.node.get_closest_marker("v1x") is not None:
+        monkeypatch.setenv("LANDED_ENABLE_V1X", "1")
     monkeypatch.setenv("TZ", TEST_TZ)
     time.tzset()  # the C library (datetime.now().astimezone()) follows TZ too
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect)

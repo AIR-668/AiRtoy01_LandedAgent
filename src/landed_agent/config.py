@@ -13,6 +13,7 @@ import contextlib
 import math
 import os
 import re
+import sys
 import tomllib
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
@@ -419,6 +420,8 @@ class Settings(BaseSettings):
     # Interview intel
     tavily_api_key: SecretStr | None = None
     exa_api_key: SecretStr | None = None
+    # v1.x features (assisted applications, the daily schedule): off in v1.0, see features.py
+    landed_enable_v1x: bool = False
     # Applying
     apply_mode: Literal["assist", "auto"] = "assist"
     apply_engine: Literal["playwright", "browser-use"] = "playwright"
@@ -428,7 +431,10 @@ class Settings(BaseSettings):
     resume_renderer: Literal["auto", "weasyprint", "chromium"] = "auto"
     resume_template: str = "modern_clean"
     # Notifications
-    notify_channels: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["macos"])
+    # macOS notifications exist only on a Mac; elsewhere no channel until the user picks one
+    notify_channels: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["macos"] if sys.platform == "darwin" else []
+    )
     slack_webhook_url: SecretStr | None = None
     feishu_webhook_url: SecretStr | None = None
     discord_webhook_url: SecretStr | None = None

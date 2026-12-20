@@ -1,7 +1,7 @@
 """scripts/setup.sh: syntax, and the 下一步 hint when uv lands in a folder that is not on PATH.
 
 The script runs from a copy in a temporary project (so it never touches this checkout) with a
-fake ``uv`` and a fake ``curl``: nothing is downloaded or installed.
+fake ``uv`` and a fake ``brew``: nothing is downloaded or installed.
 """
 
 from __future__ import annotations
@@ -18,14 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "setup.sh"
 SYSTEM_PATH = "/usr/bin:/bin"
 FAKE_UV = '#!/bin/sh\n[ "$1" = "--version" ] && echo "uv 0.0.0 (fake)"\nexit 0\n'
-# Stands in for `curl -LsSf https://astral.sh/uv/install.sh`: prints an "installer" for `sh`.
-FAKE_CURL = """#!/bin/sh
-cat <<'INSTALLER'
+# Stands in for `brew install uv`: puts a fake uv in a folder that is not on the user's PATH.
+FAKE_BREW = """#!/bin/sh
+[ "$1" = "install" ] && [ "$2" = "uv" ] || exit 1
 mkdir -p "$HOME/.local/bin"
 printf '%s\\n' '#!/bin/sh' '[ "$1" = "--version" ] && echo "uv 0.0.0 (fake)"' 'exit 0' \\
   > "$HOME/.local/bin/uv"
 chmod +x "$HOME/.local/bin/uv"
-INSTALLER
 """
 BASH_RC = "~/.bash_profile" if platform.system() == "Darwin" else "~/.bashrc"
 
@@ -59,7 +58,7 @@ def run_setup(
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     tools = tmp_path / "tools"
-    _executable(tools / "curl", FAKE_CURL)
+    _executable(tools / "brew", FAKE_BREW)
     if uv_on_path:
         _executable(tools / "uv", FAKE_UV)
     if uv_in_home:
@@ -75,6 +74,14 @@ def run_setup(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
+
+
+def test_setup_installs_tools_with_a_package_manager_only() -> None:
+    """CLAUDE.md, SOC-safe habits: never pipe a downloaded script into a shell."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "curl" not in text
+    assert "| sh" not in text and "| bash" not in text
+    assert "brew install uv" in text
 
 
 def test_setup_script_parses() -> None:

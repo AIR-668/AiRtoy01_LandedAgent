@@ -24,3 +24,20 @@ def require_local_ports() -> None:
     """Skip the calling test or fixture unless local-port tests are enabled (CI)."""
     if not LOCAL_PORT_TESTS:
         pytest.skip(LOCAL_PORT_SKIP)
+
+
+#: Tests that start a real browser: Playwright Chromium for the résumé PDF (``pdf``), the browser
+#: tests (``browser``) and the end-to-end rehearsal (``e2e``). The development machine never
+#: starts one in a test (安全红线 in CLAUDE.md); ``LANDED_BROWSER_TESTS=1`` is set only in CI.
+BROWSER_TESTS = os.environ.get("LANDED_BROWSER_TESTS") == "1"
+BROWSER_MARKS = frozenset({"browser", "pdf", "e2e"})
+BROWSER_SKIP = (
+    "starts a real browser (PDF renderer / e2e): runs in GitHub Actions only"
+    " (LANDED_BROWSER_TESTS=1)"
+)
+
+#: v1.x features (assisted applications, the daily schedule) are off in v1.0 and developed on a
+#: personal computer only; their tests (``@pytest.mark.v1x``) run where ``LANDED_V1X_TESTS=1`` is
+#: set, which only the CI workflow does. They run with ``LANDED_ENABLE_V1X=1``.
+V1X_TESTS = os.environ.get("LANDED_V1X_TESTS") == "1"
+V1X_SKIP = "v1.x feature (/apply, daily schedule): runs in GitHub Actions only (LANDED_V1X_TESTS=1)"

@@ -28,8 +28,11 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 if command -v uv >/dev/null 2>&1; then
   ok "已找到 uv（$(uv --version)）"
 else
-  warn "没有找到 uv，正在用官方安装脚本安装"
-  curl -LsSf https://astral.sh/uv/install.sh | sh || fail "uv 安装失败。修复：手动安装（brew install uv）后重新运行。"
+  # Package managers only, never a downloaded install script (CLAUDE.md, SOC-safe habits).
+  command -v brew >/dev/null 2>&1 \
+    || fail "没有找到 uv。修复：先安装 Homebrew（https://brew.sh），再运行 brew install uv，然后重新运行本脚本（详见 docs/DEPLOY_GUIDE.md）。"
+  warn "没有找到 uv，正在用 Homebrew 安装（brew install uv）"
+  brew install uv || fail "uv 安装失败。修复：手动运行 brew install uv 后重新运行。"
   export PATH="$HOME/.local/bin:$PATH"
   command -v uv >/dev/null 2>&1 || fail "装好后仍找不到 uv。修复：打开一个新终端，或把 ~/.local/bin 加进 PATH，然后重新运行。"
   ok "uv 已安装"

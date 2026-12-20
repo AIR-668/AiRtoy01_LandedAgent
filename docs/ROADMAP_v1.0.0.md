@@ -449,6 +449,41 @@ Refs: #12
 
 ---
 
+## 第 7 部分：v1.0 范围收敛与发布后规则（2026-12-20 起生效）
+
+**v1.0 只保留四个核心流程**，每个都能在本机用 CLI 从头到尾跑通：
+
+| 核心流程 | 命令 | 斜杠命令 |
+| :--- | :--- | :--- |
+| 搜索岗位 | `landed scout run / score / ingest` | `/scout` |
+| 整理信息 | `landed vault …`、`landed export excel`、`landed intel …`、`landed prep …` | `/prep` |
+| 生成申请材料 | `landed resume facts / audit / build / ats / preview` | `/tailor` |
+| 追踪申请状态 | `landed vault set-status`、`landed gmail …`、`landed brief run`、`landed vault board` | `/sync-gmail`、`/morning-brief` |
+
+**挪到 v1.x 的两项**：`/apply` 辅助投递（`landed apply`、`landed chrome`）和每日定时任务
+（`landed schedule`、`scripts/run_daily.sh`、LaunchAgent）。
+
+- 代码保留，**默认关闭**：`.env` 里 `LANDED_ENABLE_V1X=1` 才能运行（`landed_agent/features.py`），
+  否则退出码 2、错误码 `feature_disabled`；`landed --help` 和 README 功能列表里不再出现，
+  `landed doctor` 不再检查求职 Chrome、申请资料和定时任务。
+- 相关测试打 `v1x` 标记（`tests/conftest.py` 的 `V1X_MODULES` 加单个用例上的 `@pytest.mark.v1x`），
+  **只在 CI 里运行**（`LANDED_V1X_TESTS=1`，并自动打开 `LANDED_ENABLE_V1X`），开发机上跳过。
+- **这两项只在个人电脑上开发和测试**：不在公司或受终端安全监控的电脑上开发、手动运行或调试
+  （它们会启动带调试端口的浏览器、安装系统级定时任务）。
+
+**功能冻结**：v1.0.0 发布之后、v1.1 开始之前**冻结新功能，只修 bug**。
+
+- 只接受 `fix/*` 分支（从 `release/v1.0.0` 或 `main` 切出，`--no-ff` 合回），以及文档、测试、
+  依赖安全更新；新功能、新命令、新配置项一律记到 v1.1 的待办里。
+- v1.0 用户试用（`docs/RC2_TEST_CHECKLIST.md`）发现的问题按 bug 处理；属于新需求的
+  （例如求职信生成）进 v1.1。
+
+**发布分支**：按 Git Flow，`develop` → `release/v1.0.0`（只做版本号、CHANGELOG 和 bug 修复），
+候选标签 `v1.0.0-rc.N` 打在 `release/v1.0.0` 上；维护者测试通过并确认后才合并到 `main`
+并打 `v1.0.0`，然后合回 `develop`。
+
+---
+
 ## 启动口令（粘贴到 Claude Code）
 
 ```

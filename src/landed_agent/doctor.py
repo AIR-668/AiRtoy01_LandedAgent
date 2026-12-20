@@ -55,12 +55,14 @@ from landed_agent.scheduler import status as schedule_status
 from landed_agent.vault_io import vault_missing_what
 
 __all__ = [
+    "EXAMPLE_RESUME_FIX",
     "GROUPS",
     "HINT_MAX_CELLS",
     "Check",
     "Probes",
     "copy_example_command",
     "example_reason",
+    "example_resume_warning",
     "run_checks",
     "run_outcome",
     "schedule_check",
@@ -87,6 +89,7 @@ CDP_TIMEOUT_S = 0.5
 SETUP = "bash scripts/setup.sh"
 SYNC = "uv sync --all-extras"
 INSTALL_SCHEDULE = "uv run landed schedule install --time {at}"
+CHROMIUM_INSTALL = "uv run playwright install chromium"
 _REQUIRED_PACKAGES = (
     "pydantic",
     "pydantic_settings",
@@ -184,6 +187,19 @@ def shell_path(path: Path | str, root: Path) -> str:
         relative = target.resolve().relative_to(Path.home().resolve()).as_posix()
         return '"$HOME"/' + shlex.quote(relative)
     return shlex.quote(str(_resolved(target)))
+
+
+def edit_file_command(target: str) -> str:
+    """Open the already quoted ``target`` in a text editor: TextEdit on macOS (``open -e``),
+    Notepad on Windows (the same line works in PowerShell, which reads ``'…'`` literally)."""
+    return f"notepad {target}" if sys.platform == "win32" else f"open -e {target}"
+
+
+def open_url_command(url: str) -> str:
+    """Open ``url`` (an Obsidian link) with its app: ``open`` on macOS, ``Start-Process`` in
+    PowerShell on Windows."""
+    quoted = shlex.quote(url)
+    return f"Start-Process {quoted}" if sys.platform == "win32" else f"open {quoted}"
 
 
 def _display_path(path: Path | str, root: Path) -> str:
@@ -314,6 +330,27 @@ class Probes:
     platform_name: str = field(default_factory=lambda: sys.platform)
 
 
+#: Package-manager installs only (CLAUDE.md, SOC-safe habits: never ``curl … | sh``).
+_INSTALLS: dict[str, dict[str, str]] = {
+    "uv": {
+        "darwin": "brew install uv",
+        "win32": "winget install --id astral-sh.uv -e",
+        "other": "pipx install uv",
+    },
+    "claude": {
+        "darwin": "brew install --cask claude-code",
+        "win32": "winget install Anthropic.ClaudeCode",
+        "other": "npm install -g @anthropic-ai/claude-code",
+    },
+}
+
+
+def install_command(program: str, platform_name: str) -> str:
+    """The package-manager command that installs ``program`` on ``platform_name``."""
+    commands = _INSTALLS[program]
+    return commands.get(platform_name, commands["other"])
+
+
 def _check(  # noqa: PLR0917 - table-like constructor, one row per call
     key: str,
     group: Group,
@@ -335,11 +372,15 @@ def _check(  # noqa: PLR0917 - table-like constructor, one row per call
     )
 
 
-def _program_check(key: str, group: Group, probes: Probes, *, missing: Check) -> Check:
+def _program_check(
+    key: str, group: Group, probes: Probes, *, missing: Check, scheduled: bool = True
+) -> Check:
     """``missing`` when ``key`` is not on ``PATH``; a warning when the scheduled run cannot
-    find it; success otherwise."""
+    find it (only with the v1.x daily schedule switched on); success otherwise."""
     if not probes.which(key):
         return missing
+    if not scheduled:
+        return _check(key, group, missing.name, "success", "已安装")
     if probes.daily_which(key):
         return _check(key, group, missing.name, "success", "已安装（定时晨报也能找到）")
     return _check(
@@ -367,7 +408,8 @@ def _missing_uv(probes: Probes) -> Check:
             "uv",
             "error",
             "找不到 uv（安装依赖和运行 landed 都要用它）",
-            "curl -LsSf https://astral.sh/uv/install.sh | sh",
+            install_command("uv", probes.platform_name),
+            "用包管理器安装，装好后新开一个终端",
         )
     try:
         folder = "$HOME/" + found.parent.relative_to(Path.home()).as_posix()
@@ -389,7 +431,7 @@ def _missing_uv(probes: Probes) -> Check:
     )
 
 
-def _core(probes: Probes) -> Iterable[Check]:
+def _core(probes: Probes, *, scheduled: bool = True) -> Iterable[Check]:
     major, minor, micro = probes.python_version
     if (major, minor) >= MIN_PYTHON:
         yield _check("python", "Core", "Python", "success", f"Python {major}.{minor}.{micro}")
@@ -402,7 +444,7 @@ def _core(probes: Probes) -> Iterable[Check]:
             f"Python {major}.{minor}.{micro}，需要 3.11 或更新版本",
             "uv python install 3.12 && uv sync --all-extras",
         )
-    yield _program_check("uv", "Core", probes, missing=_missing_uv(probes))
+    yield _program_check("uv", "Core", probes, missing=_missing_uv(probes), scheduled=scheduled)
     missing = [name for name in _REQUIRED_PACKAGES if not probes.has_module(name)]
     yield (
         _check(
@@ -512,7 +554,8 @@ def example_reason(path: Path, root: Path | None = None) -> str | None:
     ``Job_Preferences.md`` is compared by the searches it runs instead (keywords and locations,
     against ``vault_template``'s example, :func:`_example_searches`):
     ``"仍用示例的关键词和城市（虚构候选人）"``. ``landed doctor``, ``scout run`` and ``brief run``
-    share this rule.
+    share this rule, and so do ``resume facts`` / ``resume build`` and the scoring of ``scout``
+    for ``Master_Resume.md`` (:func:`example_resume_warning`).
     """
     root = root or project_root()
     try:
@@ -529,6 +572,28 @@ def example_reason(path: Path, root: Path | None = None) -> str | None:
     return None
 
 
+#: The fix of :func:`example_resume_warning` (the commands that read the Master Résumé).
+EXAMPLE_RESUME_FIX = (
+    "在 Obsidian 里打开 `01_Profile_Base/Master_Resume.md`，换成你自己的经历和事实"
+    "（格式照示例，每条事实带 ID），再重新运行这条命令。"
+)
+
+
+def example_resume_warning(path: Path, root: Path | None = None) -> tuple[str, str] | None:
+    """``(what, fix)`` while ``Master_Resume.md`` still holds the example (:func:`example_reason`,
+    the rule ``landed doctor`` uses), else None (also when it is missing or unreadable).
+
+    ``resume facts``, ``resume build`` and the scoring of ``scout run`` / ``scout score`` add it
+    as a warning (never an error): their output is the fictional candidate's until the user
+    replaces the file. ``--json`` lists it as one ``warnings`` entry, ``what。fix``.
+    """
+    why = example_reason(path, root)
+    if why is None:
+        return None
+    what = f"{Path(path).name} {why}：简历和评分用的是示例里虚构候选人的经历，不是你的"
+    return what, EXAMPLE_RESUME_FIX
+
+
 def _edit_command(path: Path, settings: Settings, root: Path) -> tuple[str, str]:
     """``(fix, where)``: Markdown opens in Obsidian, anything else in TextEdit.
 
@@ -537,8 +602,8 @@ def _edit_command(path: Path, settings: Settings, root: Path) -> tuple[str, str]
     """
     if path.suffix == ".md" and _inside(path, settings.paths.root):
         url = notifier.obsidian_url(settings.paths, path)
-        return f"open {shlex.quote(url)}", "在 Obsidian 中"
-    return f"open -e {shell_path(path, root)}", "在文本编辑器里"
+        return open_url_command(url), "在 Obsidian 中"
+    return edit_file_command(shell_path(path, root)), "在文本编辑器里"
 
 
 def _vault_fix(settings: Settings, root: Path) -> str:
@@ -610,7 +675,7 @@ def _profile_check(key: str, path: Path, settings: Settings, root: Path) -> Chec
             name,
             "error",
             f"{path.name} 不是 UTF-8 文本",
-            f"open -e {shell_path(path, root)}",
+            edit_file_command(shell_path(path, root)),
             "另存为 UTF-8 编码的纯文本",
         )
     except OSError as exc:
@@ -684,6 +749,8 @@ def _data(settings: Settings, root: Path) -> Iterable[Check]:
         )
     )
     for key in _PROFILE_FILES:
+        if key == "applicant_profile" and not settings.landed_enable_v1x:
+            continue  # only /apply (v1.x) reads the applicant profile
         yield _profile_check(key, getattr(paths, key), settings, root)
 
 
@@ -706,7 +773,7 @@ def _gmail(settings: Settings) -> Check:
     status = credential_status(settings)
     name = "Gmail"
     setup = f"uv run {SETUP_COMMAND}"
-    guide = "open docs/USER_GUIDE.md"
+    guide = edit_file_command("docs/DEPLOY_GUIDE.md")  # 附录 B 配置凭证
     if status.authorized:
         if status.expired and not status.has_refresh_token:
             return _check(
@@ -737,7 +804,7 @@ def _gmail(settings: Settings) -> Check:
             "error",
             status.credentials_problem or "credentials.json 无效",
             guide,
-            "按「配置凭证」一章重新下载 credentials.json",
+            "按「附录 B 配置凭证」重新下载 credentials.json",
         )
     if status.credentials_exists:
         return _check(
@@ -887,7 +954,7 @@ def _budget(settings: Settings, today: date, root: Path) -> Check:
     budget = settings.llm_daily_budget_usd
     detail = f"今天 ${spent:,.2f} / 上限 ${budget:,.2f}"
     hint = "00:00 自动恢复；确需时调高 LLM_DAILY_BUDGET_USD"
-    fix = f"open -e {shell_path(env_file_path(), root)}"
+    fix = edit_file_command(shell_path(env_file_path(), root))
     if budget <= 0 or spent >= budget:
         return _check("budget", "Credentials", name, "warning", detail + "，已用完", fix, hint)
     if spent >= budget * BUDGET_WARN_RATIO:
@@ -897,7 +964,7 @@ def _budget(settings: Settings, today: date, root: Path) -> Check:
 
 def _credentials(settings: Settings, today: date, root: Path, probes: Probes) -> Iterable[Check]:
     env_file = env_file_path()
-    edit_env = f"open -e {shell_path(env_file, root)}"
+    edit_env = edit_file_command(shell_path(env_file, root))
     example = shell_path(root / ".env.example", root)
     target = shell_path(env_file, root)
     yield (
@@ -961,8 +1028,20 @@ def _credentials(settings: Settings, today: date, root: Path, probes: Probes) ->
 # ── Browser ─────────────────────────────────────────────────────────────────────────────────
 
 
+def _pango_fix(platform_name: str) -> tuple[str, str | None]:
+    """How to get WeasyPrint's pango: Homebrew on macOS; Windows simply uses Chromium."""
+    if platform_name == "darwin":
+        return "brew install pango", None
+    if platform_name == "win32":
+        return CHROMIUM_INSTALL, "Windows 上不必装 pango：简历 PDF 用 Chromium 渲染"
+    return CHROMIUM_INSTALL, "或者用系统的包管理器安装 pango（例如 libpango-1.0-0）"
+
+
 def _browser(settings: Settings, probes: Probes) -> Iterable[Check]:
     renderers = probes.renderers()
+    needs = "简历 PDF 备用渲染器"
+    if settings.landed_enable_v1x:
+        needs += "、/apply 需要"
     yield (
         _check("chromium", "Browser", "Chromium", "success", "Playwright Chromium 已安装")
         if "chromium" in renderers
@@ -971,10 +1050,11 @@ def _browser(settings: Settings, probes: Probes) -> Iterable[Check]:
             "Browser",
             "Chromium",
             "warning",
-            "Playwright Chromium 未安装（简历 PDF 备用渲染器、/apply 需要）",
-            "uv run playwright install chromium",
+            f"Playwright Chromium 未安装（{needs}）",
+            CHROMIUM_INSTALL,
         )
     )
+    pango_fix, pango_hint = _pango_fix(probes.platform_name)
     yield (
         _check("weasyprint", "Browser", "WeasyPrint", "success", "可用（pango 已安装）")
         if "weasyprint" in renderers
@@ -989,9 +1069,12 @@ def _browser(settings: Settings, probes: Probes) -> Iterable[Check]:
                 if "chromium" in renderers
                 else "，简历 PDF 无法生成"
             ),
-            "brew install pango",
+            pango_fix,
+            pango_hint,
         )
     )
+    if not settings.landed_enable_v1x:
+        return  # /apply is a v1.x feature: no Chrome debugging-port check in v1.0
     port = settings.chrome_cdp_port
     yield (
         _check("chrome_cdp", "Browser", "求职 Chrome", "success", f"已打开（端口 {port}）")
@@ -1094,7 +1177,7 @@ def _mcp(root: Path) -> Check:
             name,
             "warning",
             ".mcp.json 不是有效的 JSON",
-            "open -e .mcp.json",
+            edit_file_command(".mcp.json"),
             "对照 .mcp.json.example 修正格式",
         )
     names = sorted(str(server) for server in servers)
@@ -1110,7 +1193,7 @@ def _mcp(root: Path) -> Check:
             name,
             "warning",
             "这些服务器还是示例占位符：" + ", ".join(placeholders),
-            "open -e .mcp.json",
+            edit_file_command(".mcp.json"),
             "把 <your-…> 换成 ${…} 引用，或删掉不用的服务器",
         )
     literal = sorted(str(server) for server, config in servers.items() if _literal_secrets(config))
@@ -1121,7 +1204,7 @@ def _mcp(root: Path) -> Check:
             name,
             "warning",
             "密钥直接写在了 .mcp.json 里：" + ", ".join(literal),
-            "open -e .mcp.json",
+            edit_file_command(".mcp.json"),
             reference_hint,
         )
     shown = ", ".join(names) if names else "没有服务器"
@@ -1218,7 +1301,18 @@ def schedule_check(state: ScheduleStatus, *, root: Path | None = None) -> Check:
 
 
 def _automation(settings: Settings, root: Path, probes: Probes) -> Iterable[Check]:
-    if probes.platform_name != "darwin":
+    scheduled = settings.landed_enable_v1x
+    if not scheduled:  # the daily schedule is a v1.x feature: nothing is probed in v1.0
+        yield _check(
+            "schedule",
+            "Automation",
+            "定时晨报",
+            "info",
+            "v1.x 功能，v1.0 默认关闭",
+            "uv run landed brief run",
+            "v1.0 里每天手动运行这条命令生成晨报",
+        )
+    elif probes.platform_name != "darwin":
         yield schedule_check(
             ScheduleStatus(
                 plist_path="",
@@ -1241,11 +1335,14 @@ def _automation(settings: Settings, root: Path, probes: Probes) -> Iterable[Chec
             "Automation",
             "Claude Code",
             "warning",
-            "找不到 claude：斜杠命令和定时晨报都用不了",
-            "curl -fsSL https://claude.ai/install.sh | bash",
+            "找不到 claude：斜杠命令和定时晨报都用不了"
+            if scheduled
+            else "找不到 claude：斜杠命令（/scout、/tailor 等）用不了，landed 命令照常可用",
+            install_command("claude", probes.platform_name),
         ),
+        scheduled=scheduled,
     )
-    yield _python_check(probes)
+    yield _python_check(probes, scheduled=scheduled)
     yield _mcp(root)
     yield from _timezone(settings, probes, root)
 
@@ -1291,7 +1388,7 @@ def _timezone(settings: Settings, probes: Probes, root: Path) -> Iterable[Check]
                 "warning",
                 # the note's cause only: its 「在 .env 里设置…」 half is this row's fix and hint
                 (zone.note or "没有找到本机时区的名字").split("；", 1)[0],
-                f"open -e {shell_path(env_file_path(), root)}",
+                edit_file_command(shell_path(env_file_path(), root)),
                 _tz_hint(zone.note),
             )
         return
@@ -1306,7 +1403,7 @@ def _timezone(settings: Settings, probes: Probes, root: Path) -> Iterable[Check]
         fix = f"export LANDED_TIMEZONE={shlex.quote(system)}"
         hint = "再把 shell 配置里那一行改成同一个时区"
     else:
-        fix = f"open -e {shell_path(env_file_path(), root)}"
+        fix = edit_file_command(shell_path(env_file_path(), root))
         hint = f"改成 LANDED_TIMEZONE={system}"
     yield _check(
         "timezone",
@@ -1319,9 +1416,14 @@ def _timezone(settings: Settings, probes: Probes, root: Path) -> Iterable[Check]
     )
 
 
-def _python_check(probes: Probes) -> Check:
-    """The guard hook (``.claude/hooks/guard.py``) runs as ``python3`` in every session."""
+def _python_check(probes: Probes, *, scheduled: bool = True) -> Check:
+    """The guard hooks (``.claude/hooks/guard.py``, ``scripts/hooks/soc_guard.py``) run as
+    ``python3`` in every Claude Code session."""
     name = "python3"
+    install = {
+        "darwin": "xcode-select --install",
+        "win32": "winget install --id Python.Python.3.12 -e",
+    }.get(probes.platform_name, "sudo apt install python3")
     check = _program_check(
         "python3",
         "Automation",
@@ -1332,9 +1434,12 @@ def _python_check(probes: Probes) -> Check:
             name,
             "error",
             "找不到 python3：安全检查（guard hook）无法运行",
-            "xcode-select --install",
-            "装好后再自检；没有它，Claude Code 的每一步都会被拦下",
+            install,
+            "装好后再自检；没有它，Claude Code 的每一步都会被拦下"
+            if probes.platform_name != "win32"
+            else "装好后在 Git Bash 里确认 python3 --version 能运行（docs/DEPLOY_GUIDE.md）",
         ),
+        scheduled=scheduled,
     )
     stub = probes.daily_which("python3") == _MACOS_PYTHON_STUB
     if check.level == "success" and stub and not probes.developer_tools():
@@ -1348,9 +1453,8 @@ def _python_check(probes: Probes) -> Check:
             "装好后安全检查（guard hook）才能运行",
         )
     if check.level == "success":
-        return _check(
-            "python3", "Automation", name, "success", "已安装（安全检查和定时晨报都能找到）"
-        )
+        found_by = "安全检查和定时晨报都能找到" if scheduled else "安全检查能找到"
+        return _check("python3", "Automation", name, "success", f"已安装（{found_by}）")
     return check
 
 
@@ -1380,7 +1484,7 @@ def run_checks(
     root = root or project_root()
     day = today or config_today(settings)
     checks = [
-        *_core(probes),
+        *_core(probes, scheduled=settings.landed_enable_v1x),
         *_data(settings, root),
         *_credentials(settings, day, root, probes),
         *_browser(settings, probes),

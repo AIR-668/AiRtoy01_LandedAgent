@@ -6,6 +6,11 @@ allowed-tools: Bash(uv run landed --json apply preflight:*), Bash(uv run landed 
 
 # /apply $ARGUMENTS
 
+**v1.x feature, off in v1.0.** Run `uv run landed --json apply preflight $ARGUMENTS` first. If it
+fails with `feature_disabled`, stop and tell the user (in Chinese): assisted applications come in
+v1.x; in v1.0 they apply on the job site themselves and then record it with
+`uv run landed vault set-status <job_id> Applied`. Never suggest setting `LANDED_ENABLE_V1X`.
+
 Safety contract (never break it):
 - Default `APPLY_MODE=assist`: **you never submit without the user's explicit "提交 / submit" in
   this chat, given after they saw the full review below.** Silence, "looks good", "ok" to a
