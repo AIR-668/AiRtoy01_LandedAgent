@@ -45,7 +45,6 @@ HEADLESS_ENV = scheduler.HEADLESS_ENV
 # Help texts keep every run of CJK text short: rich wraps help only at spaces, so a long run
 # without spaces is cut off with "…" at 60–80 columns.
 DOCTOR_HELP = "一键自检，每项给出修复命令。Diagnose the installation."
-_NEXT = "下一步"
 _ENABLE_LABEL = "启用："
 _CD_LABEL = "先进入仓库根目录："
 _FIX_INDENT = 6
@@ -141,16 +140,12 @@ def _cd_line() -> None:
 def _next_step(
     command: str, hint: str | None = None, *, context: str | None = None, cd: bool = True
 ) -> None:
-    """``  下一步：<command>`` — the line holds only the command (safe to copy whole); the
-    explanation goes on a muted line under it, the context into the label."""
+    """``  下一步：<command>`` (``ui.print_next_step``) — the line holds only the command (safe
+    to copy whole); the explanation goes on a muted line under it, the context into the label
+    (``下一步（简历母版）：``)."""
     if cd:
         _cd_line()
-    label = f"{_NEXT}（{context}）：" if context else f"{_NEXT}："
-    lead = Text.assemble("  ", (label, "ld.muted"))
-    indent = 2 + cell_len(label)
-    ui.print_hanging(lead, _command(command), indent=indent)
-    if hint:
-        ui.print_hanging(Text(" " * indent), Text(hint, style="ld.muted"), indent=indent)
+    ui.print_next_step(_command(command), hints=[hint] if hint else (), context=context or None)
 
 
 def _command(text: str) -> Text:

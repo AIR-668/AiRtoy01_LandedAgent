@@ -56,8 +56,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-_FIX = "修复："
-_NEXT = "下一步："
+_FIX = ui.FIX_LABEL
 _DATE_FORMATS = ["%Y-%m-%d"]
 _REF_HELP = "job_id、文件名或路径。Job ID or path."
 #: Status values: `<状态>` in the help, the values listed under it (case-insensitive).
@@ -159,18 +158,24 @@ def _print_issues(issues: list[ValidationIssue], vault: VaultPaths, level: str) 
         console.print(Padding(Text.assemble((_FIX, "ld.muted"), issue.fix), (0, 0, 0, 4)))
 
 
-def _next_step(text: str) -> None:
-    ui.get_console().print(Padding(Text.assemble((_NEXT, "ld.muted"), text), (0, 0, 0, 2)))
+def _next_step(*parts: str, hint: str | None = None) -> None:
+    """``下一步：…`` (``ui.print_next_step``; + a muted hint below). Parts alternate plain text and
+    commands (odd positions are commands: ``ld.cmd``, never split across lines)."""
+    body = Text.assemble(
+        *((part, "ld.cmd" if index % 2 else "") for index, part in enumerate(parts))
+    )
+    ui.print_next_step(body, hints=[hint] if hint else ())
 
 
-def _board_next(console: Console, command: str, hint: str | None = None) -> None:
-    """``下一步：<command>`` (+ a muted hint below), printed without padding."""
-    indent = 2 + cell_len(_NEXT)
-    lead = Text.assemble("  ", (_NEXT, "ld.muted"))
-    ui.print_hanging(lead, Text(command, style="ld.cmd"), indent=indent, console=console)
-    if hint:
-        body = Text(hint, style="ld.muted")
-        ui.print_hanging(Text(" " * indent), body, indent=indent, console=console)
+def _print_path(path: Path, vault: VaultPaths) -> None:
+    """The note's vault-relative path at column 2, never split (it may run past the edge)."""
+    ui.print_hanging(Text("  "), _path_text(path, vault), indent=2)
+
+
+def _print_detail(label: str, value: Text) -> None:
+    """``  label  value``, wrapped under the value without padding; ids and paths stay whole."""
+    lead = Text.assemble("  ", (label, "ld.muted"), "  ")
+    ui.print_hanging(lead, value, indent=cell_len(lead.plain))
 
 
 def _day(value: datetime | None) -> date:
@@ -441,11 +446,16 @@ def list_command(
                     "没有符合条件的岗位。" if filtered else "vault 里还没有岗位。", style="ld.muted"
                 )
             )
-            _next_step(
-                "去掉筛选条件再试一次。"
-                if filtered
-                else "运行 `landed vault new-job --company … --role …` 新建一个，或用 /scout 搜索。"
-            )
+            if filtered:
+                _next_step("去掉筛选条件再试一次。")
+            else:
+                _next_step(
+                    "运行 ",
+                    "landed vault new-job --company … --role …",
+                    " 新建一个，或用 ",
+                    "/scout",
+                    " 搜索。",
+                )
         else:
             console.print(_jobs_table(shown, today, console))
             console.print(
@@ -1043,17 +1053,11 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     }
 
     def human() -> None:
-        console = ui.get_console()
         ui.print_success(f"已新建岗位笔记：{_label(job)}")
-        console.print(Padding(_path_text(path, vault), (0, 0, 0, 2)))
-        console.print(Padding(Text.assemble(("job_id  ", "ld.muted"), job.job_id), (0, 0, 0, 2)))
+        _print_path(path, vault)
+        _print_detail("job_id", Text(job.job_id, style=ui.KEEP_STYLE))
         if company_created:
-            console.print(
-                Padding(
-                    Text.assemble(("已创建公司页  ", "ld.muted"), _path_text(company_path, vault)),
-                    (0, 0, 0, 2),
-                )
-            )
+            _print_detail("已创建公司页", _path_text(company_path, vault))
         if job_id != base_id:
             ui.print_warning(
                 f"已经有 job_id 为 `{base_id}` 的岗位，新笔记的 job_id 加了后缀。",
@@ -1062,7 +1066,7 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         if refresh.warning:
             ui.print_warning(refresh.warning, fix="稍后运行 `landed vault board` 重新生成看板。")
         _print_board_backup(refresh.backup_path, vault)
-        _next_step(f"/tailor {job.job_id}")
+        _next_step("", f"/tailor {job.job_id}")
 
     ui.emit(data, json_mode=flags.json, human=human)
 
@@ -1072,7 +1076,7 @@ def new_job_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
 
 @app.command(
     "set-status",
-    help="修改岗位状态：按状态机校验，写入时间线和状态历史。Change a job's status.",
+    help="修改岗位状态：做状态检查，写入时间线和状态历史。Change a job's status.",
 )
 def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     ctx: typer.Context,
@@ -1090,7 +1094,7 @@ def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
         bool,
         typer.Option(
             "--force",
-            help="手动纠错：跳过状态机校验，时间线会注明 manual override。Manual override.",
+            help="手动纠错：跳过状态检查，时间线会注明是手动改的。Manual override.",
         ),
     ] = False,
 ) -> None:
@@ -1158,31 +1162,23 @@ def set_status_command(  # noqa: PLR0917 - Typer maps parameters to CLI options
     }
 
     def human() -> None:
-        console = ui.get_console()
         if not changed:
             ui.print_info(f"「{_label(job)}」的状态已经是 {status_label(old)}，没有做任何修改。")
             return
         ui.print_success(
             f"已把「{_label(job)}」从 {status_label(old)} 改为 {status_label(job.status)}"
         )
-        console.print(Padding(_path_text(record.path, vault), (0, 0, 0, 2)))
+        _print_path(record.path, vault)
         if entry is not None:
-            console.print(
-                Padding(Text.assemble(("时间线  ", "ld.muted"), entry.render()), (0, 0, 0, 2))
-            )
+            _print_detail("时间线", Text(entry.render()))
         if job.applied_date and before.job.applied_date is None:
-            console.print(
-                Padding(
-                    Text.assemble(("投递日期  ", "ld.muted"), job.applied_date.isoformat()),
-                    (0, 0, 0, 2),
-                )
-            )
+            _print_detail("投递日期", Text(job.applied_date.isoformat()))
         if forced:
-            ui.print_warning("这次修改跳过了状态机校验，时间线已标记 (manual override)。")
+            ui.print_warning("这次修改跳过了状态检查，时间线里已注明是手动改的。")
         if refresh.warning:
             ui.print_warning(refresh.warning, fix="稍后运行 `landed vault board` 重新生成看板。")
         _print_board_backup(refresh.backup_path, vault)
-        _next_step(f"`landed vault show {job.job_id}` 查看完整时间线")
+        _next_step("", f"landed vault show {job.job_id}", " 查看完整时间线")
 
     ui.emit(data, json_mode=flags.json, human=human)
 
@@ -1235,10 +1231,10 @@ def board_command(ctx: typer.Context) -> None:
                 f"{len(result.invalid)} 篇岗位笔记格式有误，没有放进看板。",
                 fix="运行 `landed vault validate` 查看并修复。",
             )
-            _board_next(console, "landed vault validate")
+            _next_step("", "landed vault validate")
         elif not result.cards:
-            _board_next(
-                console, "/scout", "在 Claude Code 里运行 `/scout`，找到的 A / B 岗位会出现在看板上"
+            _next_step(
+                "", "/scout", hint="在 Claude Code 里运行 `/scout`，找到的 A / B 岗位会出现在看板上"
             )
 
     ui.emit(data, json_mode=flags.json, human=human)
