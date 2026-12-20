@@ -1,7 +1,8 @@
 # Landed Agent 命令参考
 
 > 本文列出每条 Claude Code 斜杠命令和每个 `landed` 子命令：用途、选项、示例、退出码和错误码。
-> 选项全部来自 `uv run landed … --help`（版本 `1.0.0a0`）。出错时怎么办，见 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)。
+> 选项全部来自 `uv run landed … --help`（v1.0）。出错时怎么办，见 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)。
+> 示例输出都来自示例 vault（虚构的求职者和公司），路径换成了 `/Users/user/…`，较长的部分用「…」省略。
 
 ## 目录
 
@@ -44,8 +45,10 @@ uv run landed --json vault list
 | `--version` | 显示版本号并退出 |
 | `--help`, `-h` | 显示帮助并退出 |
 
-> 帮助里布尔开关显示为 `<bool>`（例如 `--dry-run <bool>`）。这只是类型说明：直接写 `--dry-run`，不要在后面加值。
-> 状态值不分大小写：`--status OA` 和 `--status oa` 一样。
+> 帮助里尖括号是要你填的值：`<job_id>`、`<状态>`、`<YYYY-MM-DD>`、`<文件>`、`<路径>`；`[必填]` 表示必须写，
+> `[默认 …]` 是不写时的值。开关（例如 `--dry-run`、`--force`）后面不加值。
+> 状态值和评级不分大小写：`--status OA` 和 `--status oa` 一样。
+> 选项写错时报 `usage_error`（退出码 2，标题「命令参数有误」），命令没有执行；拼错的子命令会提示最接近的写法。
 
 ### 输出、JSON 与错误字段
 
@@ -88,15 +91,29 @@ uv run landed --json vault list
 
 ### 环境变量
 
+这些只在终端里设置（不写进 `.env`）：
+
 | 变量 | 作用 |
 | :--- | :--- |
 | `LANDED_ENV_FILE` | 从另一个文件读设置，例如放在仓库外的密钥文件：`LANDED_ENV_FILE=~/secrets/landed.env uv run landed doctor`。文件名以 `.env` 结尾，guard hook 才会禁止 Agent 读取它 |
+| `LANDED_HOME` | 项目根目录（默认：当前目录往上找到的 Landed 仓库）。一般不用设置 |
 | `LANDED_HEADLESS` | 无人值守模式（定时任务会设成 `1`）。投递、授权、安装定时任务等命令会拒绝运行 |
 | `LANDED_THEME` | 终端配色：`auto`（默认）/ `dark` / `light` / `ansi` / `none` |
 | `NO_COLOR` | 设置后不输出任何颜色 |
 | `LANDED_ASCII` | 设为 `1` 时，`✓ ✗ →` 等字形换成 ASCII |
 
-其他设置（`LLM_DAILY_BUDGET_USD`、`APPLY_MODE`、`NOTIFY_CHANNELS` 等）都在 `.env` 里，说明见 `.env.example`。
+下面这些写在 `.env` 里（也可以在终端里临时设置），完整说明见 `.env.example`：
+
+| 设置 | 默认值 | 作用 |
+| :--- | :--- | :--- |
+| `LANDED_VAULT_PATH` | `vault`（仓库里） | vault 的位置 |
+| `LANDED_DB_PATH` | `vault/.landed/landed.db` | 本机 SQLite 数据库（已处理的邮件、状态历史、LLM 用量） |
+| `LANDED_TIMEZONE` | 系统时区 | 「今天」、晨报日期和 `--date` 检查用的时区（IANA 名称，例如 `America/New_York`） |
+| `LLM_DAILY_BUDGET_USD` | `2` | 每天 OpenAI 花费上限（美元） |
+| `APPLY_MODE` | `assist` | 投递模式，见 [第 10 节](#10-投递chrome--apply) |
+| `NOTIFY_CHANNELS` | `macos` | 通知渠道，逗号分隔；空值、`none`、`off` 表示关闭 |
+
+密钥和 Google / OpenAI 控制台的操作步骤见 [USER_GUIDE 第 5 节「配置凭证」](USER_GUIDE.md)。
 
 ---
 
@@ -183,8 +200,10 @@ uv run landed --json vault list
 
 - 调用：`scout run` → （Claude 后端时）Claude 按 `.claude/commands/scout.md` 的评分标准写评分文件 → `scout ingest`。
 - 结果：A/B 岗位在 `02_Jobs/` 有笔记，公司笔记在 `03_Companies/`；C / Skip 只记为已处理。需要签证担保而 JD 写明不提供时，强制 Skip。
-- 需要 `vault/01_Profile_Base/Job_Preferences.md`。
-- 常见错误：`vault_error`（没有求职偏好）、`schema_invalid`（4）、`llm_unavailable`、`external_service`（所有站点都失败）、`missing_dependency`。预算用完不会让 `/scout` 失败：已评分的岗位照常入库，其余放进评分包。
+- 需要 `vault/01_Profile_Base/Job_Preferences.md`。`setup.sh` 不会替你生成它，先复制示例再改成你自己的关键词和城市：
+  `cp -n vault/01_Profile_Base/Job_Preferences.example.md vault/01_Profile_Base/Job_Preferences.md`。
+- 关键词和城市还是示例内容时，不会抓取（`example_preferences`）。`--fixture` 的演示不受影响。
+- 常见错误：`vault_error`（没有求职偏好）、`example_preferences`、`schema_invalid`（4）、`llm_unavailable`、`external_service`（所有站点都失败）、`missing_dependency`。预算用完不会让 `/scout` 失败：已评分的岗位照常入库，其余放进评分包。
 
 ### `/tailor`
 
@@ -202,7 +221,8 @@ uv run landed --json vault list
 
 1. `vault show` 读取岗位和 JD，`resume facts --out vault/.landed/facts.json` 生成事实库。
 2. Claude 写草稿 `vault/.landed/tailored/<job_id>.json`：每一行引用 1–3 个同一段经历的事实 ID。
-3. `resume audit` 做确定性审计，只读的 `resume-auditor` 复审，最多 3 轮。审计不通过就不生成 PDF。
+3. `resume audit` 做确定性审计，只读的 `resume-auditor` 复审，最多 3 轮。审计不通过就不生成 PDF：
+   母版简历里没有的数字、日期、名称和工具都会被拦下。
 4. `resume build --job <job_id>` 生成 1 页 PDF，存到 `99_Attachments/Resumes/`，状态 Discovered → Tailored，
    ATS 覆盖率写进「匹配度诊断」，并重新导出 Excel。
 5. 回复 PDF 路径、页数、ATS 覆盖率前后对比、真实存在的缺口（不会写进简历），下一步 `/apply <job_id>`。
@@ -233,7 +253,8 @@ uv run landed --json vault list
    - **放弃**：`apply abort`，不会提交。
 5. 提交后：状态变成 Applied，回执存到 `99_Attachments/Receipts/`，Excel 更新。
 
-- 联网（打开招聘网页）。无人值守时拒绝。默认 `APPLY_MODE=assist`，永远不会自己点提交。
+- 联网（打开招聘网页）。无人值守时拒绝。`/apply` 只用辅助模式（`APPLY_MODE=assist`，默认）：永远不会自己点提交。
+  自动模式见 [第 10 节](#10-投递chrome--apply)。
 - 验证码、登录、注册、开放式问题、未知必填项和最终提交按钮都会停下来。Claude 不解验证码、不登录、不勾同意框。
 - 申请资料还是示例数据时，可以试填，但不能提交。
 - 「提交未确认」（`submit_unconfirmed`）：点了提交但没看到确认页面，可能已经送达。请你到邮箱或招聘网站确认，
@@ -256,7 +277,9 @@ uv run landed --json vault list
 
 1. `gmail status`（不联网）：没授权时，请你在自己的终端里运行 `uv run landed setup gmail`，然后停下。
 2. `gmail sync`：本机规则先分类；只有规则拿不准的邮件把主题和摘要发给 OpenAI（设置了 Key 时）。
-   只有强证据才改状态，其余放进今日晨报的「待人工确认」。
+   看不准的邮件不会自动改状态，会列在今日晨报「待人工确认」一节的「邮件待确认」里，由你决定。
+   拒信、OA 和面试邀请在规则明确时会自动更新状态；Offer 从不自动更新：像 Offer 的邮件一律进「邮件待确认」，
+   你确认后运行 `uv run landed vault set-status <job_id> Offer`。
 3. `export excel`。
 4. 对新的 OA / 面试邀请，按日期最近的顺序最多运行 3 次 `/prep`，其余列为下一步。
 
@@ -330,32 +353,50 @@ uv run landed --json vault list
 uv run landed doctor
 ```
 
-输出示例（虚构路径，节选）：
+刚运行完 `setup.sh`、复制了 `Job_Preferences.md` 时的输出（节选）：
 
 ```text
-Landed Agent 环境自检  2026-12-19 08:02
-✗ 有 1 项需要修复，对应的功能暂时用不了
+Landed Agent 环境自检  2026-12-20 08:02
+! 可以使用，有 4 项警告
 核心 Core
-  ✓ Python       Python 3.12.1
+  ✓ Python       Python 3.12.16
   ✓ uv           已安装（定时晨报也能找到）
+  ✓ 依赖包       landed 1.0.0 · 11 个核心依赖齐全
 数据 Data
-  ✓ vault        vault（11 个目录齐全）
+  ✓ vault        /Users/user/AIR01_LandedAgent/vault（11 个目录齐全）
   ! 简历母版     Master_Resume.md 仍是示例内容（虚构候选人）
+      修复：open 'obsidian://open?vault=vault&file=01_Profile_Base%2FMaster_Resume'
+            在 Obsidian 中把示例内容换成你的真实信息
+  ! 申请资料     Applicant_Profile.json 仍是示例内容（虚构候选人）
+  ! 求职偏好     Job_Preferences.md 仍用示例的关键词和城市（虚构候选人）：/scout 和晨报的岗位雷达不会运行
 凭证 Credentials
   i OpenAI       未设置：评分与邮件分类改用 Claude，不花 OpenAI 额度
-  ✗ Gmail        尚未授权：没有 credentials.json
-      修复：open docs/USER_GUIDE.md
-            按「配置凭证」一章下载 credentials.json，再运行自检
+  ✓ LLM 预算     今天 $0.00 / 上限 $2.00
+  ! 面经搜索     未设置搜索密钥：/prep 不会搜索网上的面经
+  i Gmail        未设置（可选）：还没有 credentials.json 和授权
+      启用：uv run landed setup gmail
+            需要同步 Gmail 时再设置（只读授权）
 浏览器 Browser
   ✓ Chromium     Playwright Chromium 已安装
   i WeasyPrint   未找到 pango，简历 PDF 改用 Chromium 渲染
       启用：brew install pango
+  i 求职 Chrome  求职 Chrome 没有打开（只有 /apply 需要）
+自动化 Automation
+  i 定时晨报     未安装：不会每天自动生成晨报（可选，只读，不会投递）
+  …
+结果：11 项正常 · 6 项可选未启用 · 4 项警告 · 0 项需要修复
+✓ 正常  i 可选未启用  ! 警告（能用，但有限制）  ✗ 需要修复
+  下一步（简历母版）：open 'obsidian://open?vault=vault&file=01_Profile_Base%2FMaster_Resume'
 ```
 
-- `✓` 正常 · `i` 可选未启用 · `!` 能用但有限制 · `✗` 需要修复。
+- `✓` 正常 · `i` 可选未启用 · `!` 能用但有限制 · `✗` 需要修复。没设置 Gmail、OpenAI 只是 `i`，不算错误。
+- 分组：核心 Core（Python、uv、依赖包、可选组件）· 数据 Data（vault、简历母版、申请资料、求职偏好）·
+  凭证 Credentials（.env、OpenAI、LLM 预算、面经搜索、Gmail、通知）· 浏览器 Browser（Chromium、WeasyPrint、求职 Chrome）·
+  自动化 Automation（定时晨报、Claude Code、python3、MCP 配置；需要时还有「时区」）。
+- 「时区」一行只在两种情况出现：`.env` 或终端里设置了 `LANDED_TIMEZONE`，或者本机时区读不准（不是整小时、没有时区名）。
 - 退出码：`0` = 没有 ✗（可以有 !）；`1` = 至少一项 ✗，错误码 `doctor_failed`，`error.fix` 是最重要的那条修复命令。
 - JSON：`checks[]`（`key, group, name, ok, level, detail, fix, hint`）和 `summary`（`passed, optional, warnings, errors, healthy, next_fix, next_hint, next_check`）。
-- 修复命令都从仓库根目录运行。
+- 修复命令都从仓库根目录运行。只检查设置是否存在，不读取密钥的值。
 
 ### `landed config show`
 
@@ -412,7 +453,7 @@ uv run landed --json llm budget
 ## 5. 岗位笔记与导出：vault · export
 
 岗位笔记在 `vault/02_Jobs/`，状态只写在每篇笔记的 frontmatter 里。下面的命令是修改它们的唯一正确方式。
-`<ref>` 可以是 `job_id`、文件名或路径。
+`<job_id>` 可以是 `job_id`、文件名或路径。
 
 ### `landed vault validate`
 
@@ -445,7 +486,18 @@ uv run landed vault validate
 uv run landed vault list --status OA --status Screen
 ```
 
-- 终端太窄时不显示 `job_id`；加宽终端或用 `uv run landed --json vault list` 查看。
+```text
+岗位（2）
+公司                岗位                          评级   匹配分   状态       截止/面试日
+──────────────────────────────────────────────────────────────────────────────────────────
+Tailspin Payments   Senior Backend Engineer, P…   [A]        90   # OA       2026-12-24（还剩 4 天）
+  tailspin-payments-senior-backend-engineer-payments-core-20261210
+Fabrikam AI         Senior Software Engineer, …   [A]        88   ☎ Screen   2026-12-22（还剩 2 天）
+  fabrikam-ai-senior-software-engineer-ml-platform-20261208
+共 2 个岗位，按发现日期从新到旧排列。
+```
+
+- 每个岗位下面一行是它的 `job_id`，终端再窄也不会省略；公司和岗位名太长时用「…」截断。
 
 ### `landed vault show`
 
@@ -455,7 +507,7 @@ uv run landed vault list --status OA --status Screen
 
 | 参数 | 说明 |
 | :--- | :--- |
-| `<ref>` | 必填。`job_id`、文件名或路径 |
+| `<job_id>` | 必填。`job_id`、文件名或路径 |
 
 ```bash
 uv run landed vault show fabrikam-ai-senior-software-engineer-ml-platform-20261208
@@ -476,16 +528,30 @@ uv run landed vault show fabrikam-ai-senior-software-engineer-ml-platform-202612
 | `--url` | 投递链接 |
 | `--location` | 地点 |
 | `--source` | 来源：LinkedIn、Indeed、Referral、Manual…，默认 `Manual` |
-| `--tier` | 评级 `a` / `b` / `c` / `skip`，默认 `C` |
+| `--tier` | 评级 `A` / `B` / `C` / `Skip`（不分大小写），默认 `C` |
 | `--score` | 匹配分 0–100 |
-| `--jd-file` | JD 文本或 Markdown 文件，原样引用归档进笔记 |
+| `--jd-file` | JD 文本或 Markdown 文件，原样引用归档进笔记。**只读 `vault/.landed/jd/` 里的文件**，最大 1 MB |
 | `--date` | 发现日期 `YYYY-MM-DD`，默认今天 |
 
+先把 JD 放进 `vault/.landed/jd/`，再新建笔记：
+
 ```bash
-uv run landed vault new-job --company "Globex Logistics" --role "Platform Engineer" --url "https://jobs.example.com/globex/123" --jd-file ~/Downloads/globex_jd.md
+mkdir -p vault/.landed/jd
+cp ~/Downloads/globex_jd.md vault/.landed/jd/
+uv run landed vault new-job --company "Globex Logistics" --role "Platform Engineer" --url "https://jobs.example.com/globex/123" --jd-file vault/.landed/jd/globex_jd.md
 ```
 
-- 常见错误：`vault_error`（同一个 `job_id` 已经存在）、`schema_invalid`（公司名无效）、`jd_file_unreadable`。
+```text
+✓ 已新建岗位笔记：Globex Logistics · Platform Engineer
+  vault/02_Jobs/2026-12-20_Globex-Logistics_Platform-Engineer.md
+  job_id globex-logistics-platform-engineer-20261220
+  下一步：/tailor globex-logistics-platform-engineer-20261220
+```
+
+- 同一天同一个岗位再建一次不会报错：新笔记的 `job_id` 加上 `-2`、`-3` 后缀，并给出警告（JSON 里有 `duplicate_of`）。
+- 新建和改状态后都会刷新投递进度看板（JSON 里的 `board_refreshed`、`board_warning`）。
+- 常见错误：`jd_file_not_allowed`（2，文件不在 `vault/.landed/jd/` 里，`fix` 给出复制命令）、`jd_file_too_large`（2，超过 1 MB）、
+  `jd_file_unreadable`（不是 UTF-8 文本或读不了）、`schema_invalid`（4，例如公司名无效）。
 
 ### `landed vault set-status`
 
@@ -495,18 +561,29 @@ uv run landed vault new-job --company "Globex Logistics" --role "Platform Engine
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `<ref>` | 必填。岗位 |
-| `<status>` | 必填。新状态（不分大小写） |
+| `<job_id>` | 必填。`job_id`、文件名或路径 |
+| `<状态>` | 必填。新状态（不分大小写） |
 | `--note`, `-n` | 写进时间线的备注 |
-| `--date` | 时间线日期 `YYYY-MM-DD`，默认今天 |
-| `--force` | 跳过状态机校验（手动纠错），时间线会标记 `(manual override)` |
+| `--date` | 时间线日期 `YYYY-MM-DD`，默认今天（按 `LANDED_TIMEZONE`）。**不能晚于今天** |
+| `--force` | 手动纠错：跳过状态检查，时间线会注明「手动改，跳过了状态检查」 |
 
 ```bash
 uv run landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-20261208 Onsite --note "约在 12-30 终面"
 ```
 
-- 合法顺序：Discovered → Tailored → Applied → OA / Screen → Onsite → Offer；任何进行中的状态都可以改成 Rejected 或 Ghosted。
-- 不合法时：`invalid_transition`（退出码 1），笔记不会被修改，`fix` 会告诉你可以改成哪些状态。
+```text
+✓ 已把「Fabrikam AI · Senior Software Engineer, ML Platform」从 初面 Screen 改为 终面 Onsite
+  vault/02_Jobs/2026-12-08_Fabrikam-AI_Senior-Software-Engineer-ML-Platform.md
+  时间线  - **2026-12-20**：状态 Screen → Onsite（约在 12-30 终面）
+  下一步：landed vault show fabrikam-ai-senior-software-engineer-ml-platform-20261208 查看完整时间线
+```
+
+- 合法顺序：Discovered → Tailored → Applied → OA / Screen → Onsite → Offer（OA 和 Screen 可以互换）；
+  任何进行中的状态都可以改成 Rejected 或 Ghosted，Ghosted 之后收到回音还能改回 OA / Screen / Onsite / Offer。
+- 不合法时：`invalid_transition`（退出码 1），笔记不会被修改，`fix` 会给出可以改成的状态和一条 `--force` 命令。
+- 用了 `--force` 时，时间线写成「（约在 12-30 终面；手动改，跳过了状态检查）」，终端多一行
+  「! 这次修改跳过了状态检查，时间线里已注明是手动改的。」。只在你本人要求时使用。
+- `--date` 是将来的日期：`future_date`（退出码 2），状态没有修改。将来的面试或截止日写进笔记的 `next_deadline`。
 - 投递结果不要用它记录：用 `/apply` 或 `apply resolve`。
 
 ### `landed vault board`
@@ -518,6 +595,12 @@ uv run landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-
 ```bash
 uv run landed vault board
 ```
+
+```text
+i 投递进度看板已是最新：7 张卡片，分布在 7 列
+```
+
+- 你在看板里手写的内容会先备份到 `vault/.landed/board/backup/`（JSON 里的 `backup_path`），再重写。`vault new-job` 和 `vault set-status` 会自动刷新它。
 
 ### `landed export excel`
 
@@ -533,13 +616,26 @@ uv run landed vault board
 uv run landed export excel
 ```
 
-- 常见错误：`vault_error`（`--out` 不以 `.xlsx` 结尾，或指向 vault 里不允许的位置；或者找不到 `02_Jobs/`）。
+```text
+✓ 已导出 7 个岗位（已发现 1 · …）
+  vault/99_Attachments/Exports/tracker.xlsx
+```
+
+- 常见错误：`vault_error`（`--out` 不以 `.xlsx` 结尾：「导出文件必须以 .xlsx 结尾」；`--out` 指向 vault 里不允许的位置：
+  「不能把 Excel 导出到 vault 的这个位置」；或者找不到 `02_Jobs/`）。
 
 ---
 
 ## 6. 简历：resume
 
 简历只从 `vault/01_Profile_Base/Master_Resume.md` 的事实里来。整个流程不联网：PDF 渲染离线进行，禁用 JavaScript。
+
+`resume` 的命令不经确认就能运行，所以它们只把文件写到给生成文件留的位置：
+
+- `--out` 的扩展名要和命令一致（`.json` / `.pdf` / `.png`），否则 `invalid_output_path`（1）。
+- `resume build` 和 `resume preview` 的 `--out` 只能在 `vault/99_Attachments/Resumes/` 或 `vault/.landed/` 里，
+  否则 `path_not_allowed`（2）。默认位置在输入文件旁边：输入文件在 vault 外时（例如 `~/Downloads/x.pdf`），要用 `--out` 指定。
+- 永远不写 `01_Profile_Base/`（`vault_error`），也不写 `vault/.landed/apply/`、`vault/.landed/intel/`、`99_Attachments/Receipts/`（`path_not_allowed`，2）。
 
 ### `landed resume facts`
 
@@ -569,14 +665,18 @@ uv run landed resume facts --out vault/.landed/facts.json
 
 | 参数 | 说明 |
 | :--- | :--- |
-| `<tailored_path>` | 必填。定制简历 JSON，例如 `vault/.landed/tailored/<job_id>.json` |
+| `<草稿.json>` | 必填。定制简历草稿 JSON，例如 `vault/.landed/tailored/<job_id>.json` |
 
 ```bash
 uv run landed resume audit vault/.landed/tailored/litware-cloud-software-engineer-ii-storage-services-20261219.json
 ```
 
-- 不通过：退出码 `4`，错误码 `fact_audit_failed`，逐条列出无法追溯的数字、日期、名称或工具。
-- `warnings`：引用的事实里没有出现的词。确定性审计判断不了，`/tailor` 会交给 `resume-auditor` 复审。
+```text
+✓ 事实审计通过：15 条内容都能追溯到母版简历
+```
+
+- 不通过：退出码 `4`，错误码 `fact_audit_failed`。母版简历里没有的数字、日期、名称和工具都会被拦下，每一条都列出来。
+- `warnings`：确定性审计拿不准的地方。它们不挡 PDF，`/tailor` 会交给只读的 `resume-auditor` 复审。
 - 其他错误：`file_not_found`、`schema_invalid`（4）。
 
 ### `landed resume build`
@@ -587,20 +687,23 @@ uv run landed resume audit vault/.landed/tailored/litware-cloud-software-enginee
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `<tailored_path>` | 必填。定制简历 JSON |
-| `--template` | 模板名，见 `landed resume templates` |
+| `<草稿.json>` | 必填。定制简历草稿 JSON |
+| `--template` | 模板名，见 `landed resume templates`。默认用草稿里的 `template`（没写时 `modern_clean`） |
 | `--renderer` | `auto` / `weasyprint` / `chromium`。`auto` 在没有 pango 时改用 Chromium |
 | `--fit` / `--no-fit` | 超出一页时自动收紧版式、删去低优先级要点，默认 `--fit` |
 | `--job` | 岗位 `job_id`：PDF 存进 `99_Attachments/Resumes/`，状态改为 Tailored，ATS 表写进「匹配度诊断」，重新导出 Excel |
-| `--out` | PDF 输出路径（带 `--job` 时必须在 `99_Attachments/Resumes/` 里） |
+| `--out` | PDF 输出路径（见本节开头；带 `--job` 时必须在 `99_Attachments/Resumes/` 里） |
 | `--replace` | 岗位已经投递时也换成新简历；旧 PDF 保留，新文件另存为 `_v2` |
 
 ```bash
 uv run landed resume build vault/.landed/tailored/litware-cloud-software-engineer-ii-storage-services-20261219.json --job litware-cloud-software-engineer-ii-storage-services-20261219
 ```
 
+- 成功时第一行是「✓ 简历已生成：1 页 · 模板 modern_clean · chromium · 事实审计通过（15 条）」，下面是 PDF 路径。
+  `/tailor` 会把收紧后的草稿另存为 `<job_id>.final.json`。
 - 常见错误：`fact_audit_failed`（4）、`render_failed`（没有可用的渲染器、模板不存在）、
-  `confirmation_required`（5，岗位已经是 Applied 或之后的状态）、`job_mismatch`（JSON 的 `job_id` 和 `--job` 对不上）。
+  `confirmation_required`（5，岗位已经是 Applied 或之后的状态）、`job_mismatch`（JSON 的 `job_id` 和 `--job` 对不上）、
+  `path_not_allowed`（2）。
 
 ### `landed resume ats`
 
@@ -619,7 +722,7 @@ ATS 关键词覆盖率：母版简历 → 定制简历。
 uv run landed resume ats --job litware-cloud-software-engineer-ii-storage-services-20261219 --keywords "Go,Kubernetes"
 ```
 
-- 常见错误：`render_failed`（这个岗位还没有简历 PDF）、`job_not_found`。
+- 常见错误：`render_failed`（「这个岗位还没有定制简历 PDF」，或笔记里的 `resume_pdf` 指向的文件不存在）、`job_not_found`。
 
 ### `landed resume preview`
 
@@ -629,12 +732,13 @@ uv run landed resume ats --job litware-cloud-software-engineer-ii-storage-servic
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `<pdf>` | 必填。PDF 路径 |
-| `--out` | PNG 输出路径，默认放在 PDF 旁边 |
+| `<PDF>` | 必填。PDF 路径 |
+| `--out` | PNG 输出路径，默认放在 PDF 旁边。PDF 在 vault 外时必须指定（只能写到 `vault/99_Attachments/Resumes/` 或 `vault/.landed/`） |
 | `--page` | 页码，从 1 开始，默认 `1` |
 
 ```bash
 uv run landed resume preview vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II.pdf
+uv run landed resume preview ~/Downloads/old_resume.pdf --out vault/.landed/old_resume.png
 ```
 
 ### `landed resume templates`
@@ -674,21 +778,26 @@ uv run landed resume templates
 
 ```bash
 uv run landed scout run --limit 10
+uv run landed scout run --fixture tests/fixtures/scout/jobspy_rows.json --dry-run
 ```
 
+用录制数据试运行（不联网）的输出：
+
 ```text
-✓ 新增 3 个岗位（A 1 · B 2），已写入 02_Jobs/
-  漏斗      抓取 12 → 过滤后 7 → 去重后 5（新岗位）
-  过滤掉    职级 2 · 公司黑名单 1 · 薪资 1 · 关键词 1；重复 2
-  评级      A 1 · B 2 · C 1 · Skip 1（C 级只记录为已处理，不建笔记）
-  下一步：/tailor <job_id> 为最匹配的岗位定制简历
+Landed Agent · scout run  2026-12-20
+✓ 试运行完成：5 个新岗位待评分（没有写入笔记，也没有标记为已处理）
+  漏斗    抓取 12 → 过滤后 7 → 去重后 5（新岗位）
+  过滤掉  职级 2 · 公司黑名单 1 · 薪资 1 · 关键词 1；重复 2
+  …
 ```
 
 - JSON 关键字段：`queries, fetched, filtered_out, duplicates, new`（漏斗）、`by_tier`、`created`、`notes`、`top`、
   `skipped`、`rejected`、`candidates`、`errors`（每个失败站点一条）、`scoring_error`、`cost_usd`、`packet_path`、`scores_path`、`raw_path`。
-- Claude 后端：写出评分包 `packet_path`，在 `/scout` 里评分后用 `scout ingest` 入库。
+- Claude 后端：写出评分包 `packet_path`（「✓ 已生成评分包：5 个新岗位等待 Claude 评分」），在 `/scout` 里评分后用 `scout ingest` 入库。
 - 预算用完不会让命令失败：`scoring_error.code = "budget_exceeded"`，已评分的岗位已入库，其余在评分包里。
-- 常见错误：`vault_error`（没有 `Job_Preferences.md`）、`schema_invalid`（4）、`llm_unavailable`、`external_service`、`missing_dependency`、`config_error`。
+- `Job_Preferences.md` 还是示例的关键词和城市时，不抓取，报 `example_preferences`（1）。`--fixture` 不受影响。
+- 常见错误：`vault_error`（没有 `Job_Preferences.md`，`fix` 给出 `cp -n` 复制示例的命令）、`example_preferences`、
+  `schema_invalid`（4）、`llm_unavailable`、`external_service`、`missing_dependency`、`config_error`。
 
 ### `landed scout score`
 
@@ -698,13 +807,16 @@ uv run landed scout run --limit 10
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `<raw>` | 必填。`scout run` 写出的 `<date>_raw.json`，或 jobspy 结果 |
+| `<岗位文件>` | 必填。`scout run` 写出的 `<date>_raw.json`，或 jobspy 结果 |
 | `--backend` | `auto`（默认）/ `openai` / `claude` |
-| `--out` | 评分包路径：vault 外、或 `vault/.landed/` 下的新 `.json` 文件；不会覆盖已有文件 |
+| `--out` | 评分包路径：vault 外、或 `vault/.landed/` 下的新 `.json` 文件；不会覆盖已有文件（默认文件名已存在时加 `-2`） |
 
 ```bash
 uv run landed scout score vault/.landed/scout/2026-12-19_raw.json --backend claude
 ```
+
+- 常见错误：`vault_error`（`--out` 在 vault 的其他位置）、`path_not_allowed`（2，`--out` 在 `vault/.landed/apply/` 等受保护的目录）、
+  `llm_unavailable`（`--backend openai` 但没有 OpenAI Key）。
 
 ### `landed scout ingest`
 
@@ -721,13 +833,20 @@ uv run landed scout score vault/.landed/scout/2026-12-19_raw.json --backend clau
 uv run landed scout ingest --packet .landed/scout/2026-12-19_packet.json
 ```
 
-- 常见错误：`scores_missing`、`file_not_found`、`schema_invalid`（评分文件格式不对，退出码 4）。
+```text
+✓ 新增 2 个岗位（A 1 · B 1），已写入 02_Jobs/
+  …
+```
+
+- 同一个评分包再入库一次：「✓ 这个评分包已入库过：5 个岗位都已处理，没有新建笔记」。
+- 常见错误：`file_not_found`（还没有评分文件 `<date>_scores.json`）、`scores_missing`、`schema_invalid`（评分文件格式不对，退出码 4）。
 
 ---
 
 ## 8. Gmail：setup gmail · gmail
 
-只申请 `gmail.readonly`，只读取发件人、主题、日期和摘要。逐步授权说明见 [USER_GUIDE「配置凭证」](USER_GUIDE.md#配置凭证)。
+只申请 `gmail.readonly`，只读取发件人、主题、日期和摘要。永远不发送、删除、标记或移动邮件。
+在 Google Cloud 控制台创建 OAuth 客户端的步骤见 [USER_GUIDE 第 5 节「配置凭证」](USER_GUIDE.md)。
 
 ### `landed setup gmail`
 
@@ -762,16 +881,20 @@ uv run landed setup gmail
 uv run landed gmail status
 ```
 
+还没设置 Gmail 时的输出：
+
 ```text
 Gmail 授权状态
-  ✓  OAuth 客户端  credentials.json
-  ✓  授权文件      token.json · 权限 600
-  ✓  权限范围      gmail.readonly（只读）
-     同步          回溯 14 天
-✓ 已授权（只读），可以同步 Gmail
+  i  OAuth 客户端  未找到 credentials.json
+  i  授权文件      未找到 token.json
+     同步          回溯 14 天 · 已处理邮件 0 封
+i 未设置（可选）：还没有 credentials.json 和授权
+  下一步：需要同步 Gmail 时，按 docs/USER_GUIDE.md「配置凭证」创建 Desktop OAuth 客户端，然后运行
+          `landed setup gmail`（只读授权）
 ```
 
 - 没授权时退出码也是 `0`：看 JSON 里的 `ready`（`false` 时 `next_step` 说明缺什么）。
+- JSON 还有 `authorized`、`readonly`、`scopes`、`expired`、`token_mode`（`token.json` 的权限）、`credentials_problem`、`token_problem`。
 
 ### `landed gmail sync`
 
@@ -790,13 +913,35 @@ Gmail 授权状态
 ```bash
 uv run landed gmail sync --dry-run
 uv run landed gmail sync --days 14 --no-llm
+uv run landed gmail sync --fixture tests/fixtures/gmail/messages.json
 ```
 
+用示例邮件离线预览的输出（节选）：
+
+```text
+! 试运行：将更新 2 个岗位 · 8 封邮件待你确认（没有写入任何文件）
+  扫描 13 封 · 预过滤 1 · 已处理过 0 · 查询 2 条 · 回溯 14 天
+  公司             岗位                 状态                截止 / 面试日                     说明
+  ──────────────────────────────────────────────────────────────────────────────────────────────────
+  Woodgrove Bank   Senior Software E…   ✎ Tailored ▸ # OA   OA 截止 2026-12-28（还剩 8 天）   收到 OA 邀请（H…
+  …
+! 8 封邮件待你确认（试运行：没有写入晨报）
+  2026-12-15  globex.example        面试邀请：同一家公司有 4 个岗位，无法确定是哪一个
+  2026-12-18  tailspin.example      疑似提示注入：内容像是写给 AI 的指令，没有交给模型，也没有改动任何岗位
+  …
+  下一步：以上是示例邮件的预览；同步你的 Gmail 请运行 `landed gmail sync --dry-run`
+```
+
+- 只有证据充分（同一个邮件会话、公司的域名，或招聘系统写明了公司和岗位）才改状态。
+  看不准的邮件不会自动改状态，会列在今日晨报的「邮件待确认」里，由你决定。
+- 拒信、OA 和面试邀请在规则明确时会自动更新状态。**Offer 从不自动更新**：像 Offer 的邮件一律进「邮件待确认」，状态不变，
+  你确认后运行 `uv run landed vault set-status <job_id> Offer`。同一封邮件里既有 Offer / 恭喜又有拒绝的，一律不处理。
+- 状态机不允许的变化（例如 Discovered 直接到 Applied）不会写入，终端给出 `!` 和一条由你决定是否运行的 `--force` 命令。
 - JSON 关键字段：`jobs[]`（`company, role, from_status, to_status, changed, deadline, blocked[], stage, invite_date`）、
   `pending[]`、`new_interviews`、`prep_commands`、`updated_jobs`、`new_pending`、`open_pending`、`briefing_path`、`capped_queries`、`warnings`、`cost_usd`。
 - 已处理的邮件不会重复处理，可以放心重跑。
 - `capped_queries` 大于 0：某条查询达到 200 封上限，更早的邮件没读到；用 `--days` 缩短回溯期。
-- 常见错误：`missing_credential`、`external_service`、`config_error`。
+- 常见错误：`missing_credential`、`external_service`、`config_error`、`headless_not_allowed`（5，无人值守时用了 `--apply-fixture`）。
 
 ### `landed gmail classify`
 
@@ -806,10 +951,15 @@ uv run landed gmail sync --days 14 --no-llm
 
 | 参数 | 说明 |
 | :--- | :--- |
-| `<messages_path>` | 必填。邮件 JSON，格式同 `--fixture` |
+| `<邮件.json>` | 必填。邮件 JSON，格式同 `--fixture` |
 
 ```bash
 uv run landed gmail classify tests/fixtures/gmail/messages.json
+```
+
+```text
+✓ 已分类 13 封邮件（只用本地规则）：12 封通过预过滤
+  …
 ```
 
 ---
@@ -827,7 +977,7 @@ uv run landed gmail classify tests/fixtures/gmail/messages.json
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `<company>` | 必填。公司名 |
+| `<公司>` | 必填。公司名 |
 | `--role` | 岗位名称 |
 | `--stage` | 面试阶段：`OA` / `Screen` / `Onsite` |
 | `--max-results` | 每条查询最多几条结果（1–20），默认 `5` |
@@ -840,7 +990,8 @@ uv run landed intel search "Fabrikam AI" --role "Senior Software Engineer, ML Pl
 ```
 
 - 输出 `results_path`（相对 vault）和 `results_file`（绝对路径）。下一步把 `results_path` 交给 `intel fetch --from`。
-- 常见错误：`missing_credential`（没有 `TAVILY_API_KEY` / `EXA_API_KEY`）、`external_service`、`missing_dependency`、
+- 用 `--fixture` 时结果文件名以 `_fixture.json` 结尾，`intel fetch --from` 不接受它（`untrusted_results`，4）：录制的网页用 `--fixture-dir`。
+- 常见错误：`missing_credential`（没有 `TAVILY_API_KEY` / `EXA_API_KEY`；`/prep` 会改用 WebSearch 找网址）、`external_service`、`missing_dependency`、
   `path_not_allowed` / `not_json`（2）、`live_results_exist`（5，录制结果不能覆盖联网结果）。
 
 ### `landed intel fetch`
@@ -851,7 +1002,7 @@ uv run landed intel search "Fabrikam AI" --role "Senior Software Engineer, ML Pl
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `[urls]…` | 要抓取的网址。不能和 `--from` 一起用 |
+| `[<URL>...]` | 要抓取的网址。不能和 `--from` 一起用 |
 | `--from` | `intel search` 写出的结果 JSON（只接受它自己写出、之后没被改过的文件） |
 | `--limit` | 最多抓取几个网页（1–50），默认 `8` |
 | `--refresh` | 忽略缓存重新抓取 |
@@ -862,8 +1013,10 @@ uv run landed intel search "Fabrikam AI" --role "Senior Software Engineer, ML Pl
 uv run landed intel fetch --from .landed/intel/search/2026-12-19_fabrikam-ai.json
 ```
 
-- 本机、内网和仿冒的地址在发送前就会被拒绝，网页里的子请求也一样。重定向和 crawl4ai 读取 robots.txt 的请求
-  不在发送前检查，Landed 只丢掉返回的内容（见 [PROGRESS 已知问题 #14](PROGRESS.md#已知问题)）。
+- 遵守 robots.txt（Landed 自己读取，网站明确拒绝时跳过这个页面）。本机、内网和仿冒的地址在发送前就会被拒绝，
+  网页里的子请求也一样。只有浏览器里网页自己的后续跳转不在发送前检查，Landed 按最终地址丢掉返回的内容
+  （见 [PROGRESS 已知问题 #14](PROGRESS.md#已知问题)）。
+- 用 `--fixture-dir` 时缓存写到单独的离线目录 `vault/.landed/intel/offline`；被标为「疑似提示注入」的页面照常列出，但不计入印证。
 - 常见错误：`untrusted_results`（4）、`urls_with_from` / `no_urls`（2）、`fetch_failed`（所有网页都失败）、
   `fixture_in_vault`（2）、`missing_dependency`、`unsupported_crawler`。
 
@@ -876,7 +1029,7 @@ uv run landed intel fetch --from .landed/intel/search/2026-12-19_fabrikam-ai.jso
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `<ref>` | 必填。岗位 `job_id`、文件名或路径 |
+| `<job_id>` | 必填。岗位 `job_id`、文件名或路径 |
 | `--stage` | `OA` / `Screen` / `Onsite`，默认按岗位状态 |
 | `--date` | 面试或 OA 日期 `YYYY-MM-DD` |
 | `--max-results` | 每条查询最多几条搜索结果（1–20），默认 `5` |
@@ -891,8 +1044,12 @@ uv run landed intel fetch --from .landed/intel/search/2026-12-19_fabrikam-ai.jso
 uv run landed prep run fabrikam-ai-senior-software-engineer-ml-platform-20261208 --stage Screen --date 2026-12-22
 ```
 
+用录制数据（`--fixture`）运行时第一行是「✓ 已生成备战手册（离线启发式汇总）」，下面是
+`04_Interviews/2026-12-22_Fabrikam-AI_Screen_Prep.md` 和各部分的数量。
+
 - 常见错误：`curated_prep_exists`（5，已有用 Claude 汇总生成的手册；先问你，再决定要不要 `--force`）、
-  `company_mismatch`（4）、`missing_credential`、`fixture_without_pages` / `fixture_in_headless`（2）。
+  `company_mismatch`（4）、`missing_credential`（没有搜索 Key，`fix` 建议在 Claude Code 里用 `/prep`）、
+  `fixture_without_pages` / `fixture_in_headless`（2）。
 
 ### `landed prep build`
 
@@ -902,7 +1059,7 @@ uv run landed prep run fabrikam-ai-senior-software-engineer-ml-platform-20261208
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `[ref]` | 岗位 `job_id`、文件名或路径（推荐） |
+| `[<job_id>]` | 岗位 `job_id`、文件名或路径（推荐） |
 | `--summary` | 必填。情报汇总 JSON，必须在 `vault/.landed/` 里 |
 | `--company` | 没有岗位笔记时按公司生成 |
 | `--stage` | `OA` / `Screen` / `Onsite`，默认按岗位状态 |
@@ -916,8 +1073,8 @@ uv run landed prep build fabrikam-ai-senior-software-engineer-ml-platform-202612
 ```
 
 - 没有日期时文件名是 `undated_<公司>_<阶段>_Prep.md`，有日期后自动改名。
-- 常见错误：`file_not_found` / `schema_invalid`（4）、`company_mismatch`（4）、`prep_target_missing`、
-  `invalid_stage` / `invalid_date` / `invalid_company` / `path_not_allowed` / `not_json`（2）。
+- 常见错误：`file_not_found` / `schema_invalid`（4）、`company_mismatch`（4）、`prep_target_missing`（1，既没有岗位也没有 `--company`）、
+  `invalid_stage` / `invalid_date` / `invalid_company` / `path_not_allowed`（`--summary` 不在 `vault/.landed/` 里）/ `not_json`（2）。
 
 ### `landed prep star`
 
@@ -928,11 +1085,16 @@ uv run landed prep build fabrikam-ai-senior-software-engineer-ml-platform-202612
 | 选项 | 说明 |
 | :--- | :--- |
 | `--company` | 公司名（读取它的价值观） |
-| `--framework` | `amazon_lp` / `google` / `meta` / `generic` |
+| `--framework` | `amazon_lp` / `google` / `meta` / `generic`，默认按公司笔记 |
 | `--no-embed` | 只用关键词匹配 |
 
 ```bash
 uv run landed prep star --company "Fabrikam AI" --no-embed
+```
+
+```text
+✓ Fabrikam AI · Google 风格：4/4 个价值观有对应故事（4 个故事，按关键词匹配）
+  …
 ```
 
 - 匹配强度：强 ≥ 0.60 · 中 ≥ 0.35 · 其余为弱。缺口会建议你补写哪类故事。
@@ -942,8 +1104,16 @@ uv run landed prep star --company "Fabrikam AI" --no-embed
 
 ## 10. 投递：chrome · apply
 
-默认 `APPLY_MODE=assist`：最终提交永远要你本人决定。v1.0 只用 Playwright 确定性填表，browser-use 停用。
+默认 `APPLY_MODE=assist`（辅助模式）：最终提交永远要你本人决定。v1.0 只用 Playwright 确定性填表，browser-use 停用。
 这些命令通常由 `/apply` 调用；`apply submit` 和 `apply resolve` 只在你明确说出决定后运行。
+
+关于自动模式（`APPLY_MODE=auto`）：`/apply` 只用辅助模式。自动模式只在这种情况下生效：从源码目录运行
+（`git clone` 下来的仓库），并且 `APPLY_MODE=auto` 写在这个仓库根目录你自己的 `.env` 里，这个 `.env` 是普通文件
+（不是链接、没有硬链接、不在 vault 里）。用 `uv tool install` 或 wheel 安装、在命令前写 `APPLY_MODE=auto`、
+用 `LANDED_ENV_FILE` 指向别的文件、换了 `LANDED_HOME` 时，一律按 assist 处理，并显示
+「APPLY_MODE=auto 已忽略（按 assist 处理）：…」说明原因。申请资料还是示例数据时，任何模式都不会提交。
+
+同一个岗位同时只能运行一个 `apply start` / `submit` / `abort` / `resolve`。另一个还在运行时，报 `apply_busy`，什么都不做。
 
 ### `landed chrome launch`
 
@@ -957,18 +1127,29 @@ uv run landed chrome launch
 ```
 
 - 打开后，你自己在这个窗口里登录招聘网站。
-- 常见错误：`config_error`（端口被别的程序占用、端口上的不是求职 Chrome、用了日常 Chrome 的用户目录、没装 Chrome）、
-  `external_service`（Chrome 没有及时打开调试端口）、`headless_not_allowed`（5）。
+- 端口上已经有浏览器时，只有确认是求职 Chrome（按占用端口的进程和它的用户目录判断）才会复用；
+  否则拒绝（标题「拒绝使用这个浏览器」），不会连接它。
+- 常见错误：`config_error`（「端口 9222 已经被别的程序占用」、「端口 9222 上的浏览器不是求职 Chrome」、
+  「占用端口 9222 的程序无法确认是求职 Chrome」、「不能用日常 Chrome 的用户目录做求职浏览器」、「没有找到 Google Chrome」）、
+  `external_service`（「Chrome 在 N 秒内没有打开调试端口」）、`headless_not_allowed`（5）。
 
 ### `landed chrome status`
 
-检查求职 Chrome 的调试端口是否可用。只读。
+检查求职 Chrome 的调试端口是否可用。只读，什么都不启动。
 
 联网：否 · 需你批准：否 · 无人值守：不允许
 
 ```bash
-uv run landed --json chrome status
+uv run landed chrome status
 ```
+
+```text
+! 求职 Chrome 窗口没有运行（http://127.0.0.1:9222 没有响应）
+    修复：运行 `landed chrome launch`
+```
+
+- Chrome 没开、或端口上不是求职 Chrome 时，退出码也是 `0`：看 JSON 里的 `running`、`ours`、`problem`（还有 `port`、`cdp_url`、`browser`、`profile_dir`）。
+  `ours` 是 `true`（确认是求职 Chrome）、`false`（不是）或 `null`（无法确认）；只有 `true` 会被使用。
 
 ### `landed apply preflight`
 
@@ -978,14 +1159,17 @@ uv run landed --json chrome status
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `<ref>` | 必填。`job_id` 或笔记路径 |
+| `<job_id>` | 必填。`job_id` 或笔记路径 |
 | `--engine` | 填表引擎，v1.0 只有 `playwright` |
 
 ```bash
-uv run landed --json apply preflight woodgrove-bank-senior-software-engineer-core-banking-20261215
+uv run landed apply preflight woodgrove-bank-senior-software-engineer-core-banking-20261215
 ```
 
-- 没通过：`preflight_failed`（1），每项检查在 `error.details.checks` 里（`key, ok, detail, fix`）。
+检查清单依次是：有人值守、岗位状态、投递记录、投递链接、简历 PDF、事实审计、投递资料、资料内容（是否还是示例）、求职 Chrome。
+有一项 ✗ 时最后一行是「✗ 投递前检查没有通过」，每项下面有修复方法。
+
+- 没通过：`preflight_failed`（1），每项检查在 `error.details.checks` 里（`key, label, ok, detail, fix, level`）。
 - 其他错误：`config_error`（引擎不是 playwright）、`headless_not_allowed`（5）。
 
 ### `landed apply start`
@@ -996,7 +1180,7 @@ uv run landed --json apply preflight woodgrove-bank-senior-software-engineer-cor
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `<ref>` | 必填。`job_id` 或笔记路径 |
+| `<job_id>` | 必填。`job_id` 或笔记路径 |
 | `--answer` | 开放问题的回答 `KEY=TEXT`，可重复 |
 | `--use-drafts` | 把上一轮核对清单里的草稿填进表单 |
 | `--reload` | 在同一个标签页里重新打开申请页面 |
@@ -1012,7 +1196,9 @@ uv run landed --json apply start woodgrove-bank-senior-software-engineer-core-ba
   将提交的回答、简历文件、截图路径、一次性确认码等）。电话和邮箱已打码。
 - 页面上有只能你处理的事（验证码、登录、空的必填项）时，`what` 以「需要你先在 Chrome 里处理：」开头，暂时不能提交。
 - 每次运行都生成新的核对清单和新的确认码。
-- 常见错误：`preflight_failed`、`submit_unconfirmed`（5）、`apply_state_corrupt`（1）、`external_service`（连不上 Chrome、页面没打开）。
+- 常见错误：`preflight_failed`、`submit_unconfirmed`（5）、`apply_busy`（1，同一个岗位的另一个 apply 命令还在运行）、
+  `apply_state_corrupt` / `apply_dir_unsafe` / `apply_lock_failed`（1，投递工作目录有问题）、
+  `config_error`（端口上的浏览器不是或无法确认是求职 Chrome）、`external_service`（连不上 Chrome、页面没打开）。
 
 ### `landed apply submit`
 
@@ -1022,17 +1208,18 @@ uv run landed --json apply start woodgrove-bank-senior-software-engineer-core-ba
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `<ref>` | 必填。`job_id` 或笔记路径 |
+| `<job_id>` | 必填。`job_id` 或笔记路径 |
 | `--nonce` | 必填。`apply start` 给出的一次性确认码（30 分钟过期，只能用一次） |
 
 ```bash
 uv run landed --json apply submit woodgrove-bank-senior-software-engineer-core-banking-20261215 --nonce <确认码>
 ```
 
-- 提交前会在你看过的那个标签页里重新检查一次页面。
+- 连接前先确认调试端口上仍是求职 Chrome，然后在你看过的那个标签页里重新检查一次页面。
 - 成功：退出码 `0`，`state = "SUBMITTED"`，回执 `receipt_png` / `receipt_txt`，状态改为 Applied，Excel 更新。
-- 什么都没点（退出码 5）：`submit_blocked`、`nonce_invalid`、`nonce_used`、`nonce_expired`、`no_review_packet`、
+- 什么都没点（退出码 5）：`submit_blocked`、`chrome_not_confirmed`、`nonce_invalid`、`nonce_used`、`nonce_expired`、`no_review_packet`、
   `no_submit_button`、`page_not_found`、`page_changed`、`already_applied`、`profile_example`、`review_required`。
+  确认码在检查前就已用掉：被拒绝后要重新运行 `apply start`。
 - 点了但没看到确认页面（退出码 5）：`submit_unconfirmed`。可能已经送达，请你去邮箱或招聘网站确认，然后用 `apply resolve` 说明结果。
 - 已经提交过（退出码 5）：`already_submitted`，不会再提交。
 
@@ -1044,7 +1231,7 @@ uv run landed --json apply submit woodgrove-bank-senior-software-engineer-core-b
 
 | 参数 | 说明 |
 | :--- | :--- |
-| `<ref>` | 必填。`job_id` 或笔记路径 |
+| `<job_id>` | 必填。`job_id` 或笔记路径 |
 
 ```bash
 uv run landed --json apply abort woodgrove-bank-senior-software-engineer-core-banking-20261215
@@ -1060,7 +1247,7 @@ uv run landed --json apply abort woodgrove-bank-senior-software-engineer-core-ba
 
 | 参数 / 选项 | 说明 |
 | :--- | :--- |
-| `<ref>` | 必填。`job_id` 或笔记路径 |
+| `<job_id>` | 必填。`job_id` 或笔记路径 |
 | `--submitted` | 已经投递：记为 Applied |
 | `--not-submitted` | 没有投递：可以重新开始 |
 
@@ -1069,6 +1256,8 @@ uv run landed apply resolve woodgrove-bank-senior-software-engineer-core-banking
 ```
 
 - `resolved = false` 表示什么都没改（`note` 说明原因，例如已经是 Applied）。
+- 投递进度文件损坏时也能用它记下结果；结果记下了但损坏的文件没能移走时报 `apply_state_not_cleared`，
+  确认文件夹可以写入后再运行同一条命令。
 
 ---
 
@@ -1091,7 +1280,24 @@ uv run landed apply resolve woodgrove-bank-senior-software-engineer-core-banking
 uv run landed brief run --skip-gmail --skip-scout --no-notify
 ```
 
-- vault 里有 `Job_Preferences.md` 时，不加 `--skip-scout` 就会抓取招聘网站。
+```text
+✓ 晨报已生成：7 天内 2 项截止或面试，新岗位 5 个
+  vault/05_Daily_Briefings/2026-12-20_Briefing.md
+  - Fabrikam AI · 电话面试 2026-12-22（还剩 2 天）
+  - Tailspin Payments · OA 截止 2026-12-24（还剩 4 天）
+  …
+    i Gmail 同步    已跳过（--skip-gmail）
+    …
+    i 面试准备      没有新的 OA / 面试邀请
+    ✓ Excel 导出    已刷新 99_Attachments/Exports/tracker.xlsx
+    ✓ 投递进度看板  已刷新 00_Dashboard/📋 投递进度看板.md
+  通知  已关闭（--no-notify）
+  下一步：在 Obsidian 里打开上面这份晨报，逐项处理今天的事
+```
+
+- vault 里有 `Job_Preferences.md` 时，不加 `--skip-scout` 就会抓取招聘网站。它还是示例的关键词和城市时，
+  岗位雷达这一步显示为 `!`「已跳过：Job_Preferences.md 仍用示例的关键词和城市（虚构候选人），没有抓取新岗位」并带修复方法，
+  其他步骤照常运行。同一天里早些时候的结果会注明「（今天早些时候）」。
 - 晨报写到 `05_Daily_Briefings/<日期>_Briefing.md`；保留你的勾选和「待人工确认」，改过的晨报先备份。
 - JSON 关键字段：`path`、`headline`、`summary_lines`、`counts`、`llm_cost_yesterday`（读不到时为 `null`，不是 $0）、
   `steps[]`（每一步的 `status`：`ok` / `attention` / `skipped` / `failed`，失败时带 `fix`）、`new_interviews`、`prep_docs`、`scout`、`notified`。
@@ -1112,7 +1318,8 @@ uv run landed notify test --channel macos
 ```
 
 - 渠道来自 `.env` 的 `NOTIFY_CHANNELS`（逗号分隔；空值、`none`、`off` 表示关闭）。Webhook 地址是密钥，从不打印。
-- 常见错误：`notify_failed`（有渠道没发出，`details.results` 里有每个渠道的修复方法）、`notify_no_channels`。
+- 常见错误：`notify_failed`（有渠道没发出，`details.results` 里有每个渠道的修复方法）、
+  `notify_no_channels`（「没有可以测试的通知渠道。」：`NOTIFY_CHANNELS` 是空的或关闭了）。
 
 ### `landed schedule install`
 
@@ -1150,8 +1357,16 @@ uv run landed schedule uninstall
 联网：否 · 需你批准：否 · 无人值守：不允许
 
 ```bash
-uv run landed --json schedule status
+uv run landed schedule status
 ```
 
-- JSON：`installed`、`loaded`、`time`、`last_run_at`、`last_exit_code`、`next_run_at`、`problem`、`level`、`summary`、`fix`、`hint`。
-- `problem` 不为空时（例如配置文件被改过，或仓库搬了位置），按 `fix` 重新安装。
+```text
+每日晨报（定时任务）
+  i 未安装：不会每天自动生成晨报（可选，只读，不会投递）
+  下一步：uv run landed schedule install --time 08:00
+```
+
+- JSON：`installed`、`loaded`、`time`、`supported`、`label`、`plist_path`、`repo`、`expected_repo`、`repo_matches`、
+  `log_dir`、`last_log`、`last_run_at`、`last_exit_code`、`last_skipped`、`next_run_at`、`problem`、`level`、`summary`、`fix`、`hint`。
+- `problem` 不为空时（例如配置文件被改过，或仓库搬了位置：`repo_matches` 为 `false`），按 `fix` 重新安装。
+- 定时任务运行 `scripts/run_daily.sh`：最多 30 分钟（超时退出码 124），找不到 `claude` 时退出码 127。

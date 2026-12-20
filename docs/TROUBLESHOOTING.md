@@ -1,7 +1,8 @@
 # Landed Agent 排错手册
 
 > 先按「现象」找到你遇到的情况；如果你手里有错误码（`error.code`），直接查[错误码速查](#错误码速查)。
-> 每条命令的选项见 [COMMANDS.md](COMMANDS.md)，Gmail 授权的逐步说明见 [USER_GUIDE.md](USER_GUIDE.md#配置凭证)。
+> 每条命令的选项见 [COMMANDS.md](COMMANDS.md)。Gmail、OpenAI 和搜索服务在控制台里的设置步骤见
+> [USER_GUIDE 第 5 节「配置凭证」](USER_GUIDE.md)。
 
 ## 目录
 
@@ -36,8 +37,24 @@ uv run landed doctor
 复制到终端运行即可；最后一行「下一步」是最该先做的那一条。修完再运行一次 `uv run landed doctor`。
 
 - 有任何 `✗` 时退出码是 `1`（`doctor_failed`），没有 `✗` 时是 `0`。
-- 刚装完时 Gmail 显示 `✗`、个人资料显示 `!` 是正常的：Gmail 要等你授权，个人资料要等你换成自己的信息。
-  这不影响 `/tailor` 和总控台。
+- 刚装完时结论是「! 可以使用，有 4 项警告」，这是正常的：简历母版、申请资料、求职偏好还是示例内容（`!`），
+  也没有搜索 Key（`!`）。Gmail、OpenAI、定时晨报、求职 Chrome 等可选项是 `i`，不算问题。
+
+常见的几行：
+
+| 行 | 显示 | 意思和修复 |
+| :--- | :--- | :--- |
+| 简历母版 / 申请资料 | `✗` 未找到 | 文件不存在。按 `fix` 从示例复制一份（`bash scripts/setup.sh`，vault 不在仓库里时是一条 `cp -n` 命令），不会覆盖已有文件 |
+| 简历母版 / 申请资料 | `!` 仍是示例内容（虚构候选人） | 在 Obsidian（简历）或文本编辑器（申请资料）里换成你的真实信息 |
+| 求职偏好 | `!` 未找到 Job_Preferences.md | `/scout` 和晨报的岗位雷达不会运行。复制示例：`cp -n vault/01_Profile_Base/Job_Preferences.example.md vault/01_Profile_Base/Job_Preferences.md` |
+| 求职偏好 | `!` 仍用示例的关键词和城市 | 换成你自己的关键词和城市，否则不会抓取（`example_preferences`） |
+| 面经搜索 | `!` 未设置搜索密钥 | `/prep` 不会自动搜索网上的面经。在 `.env` 里填 `TAVILY_API_KEY` 或 `EXA_API_KEY`；或在 Claude Code 里用 `/prep`（WebSearch） |
+| OpenAI | `i` 未设置 | 评分与邮件分类改用 Claude，不花 OpenAI 额度 |
+| LLM 预算 | `✓` 今天 $0.00 / 上限 $2.00 | 读不了用量数据库时是 `✗`，`fix` 给出检查命令 |
+| Gmail | `i` 未设置（可选） | 需要同步 Gmail 时运行 `uv run landed setup gmail`。设置过但授权无效、过期或范围不对时是 `✗` |
+| WeasyPrint | `i` 未找到 pango | 简历 PDF 改用 Chromium 渲染，不影响使用 |
+| 求职 Chrome | `i` 没有打开 | 只有 `/apply` 需要：`uv run landed chrome launch` |
+| 时区 | `✓` 或 `!` | 只在设置了 `LANDED_TIMEZONE`、或本机时区读不准时出现；和系统时区一致时是 `✓`。见[晨报日期差一天](#晨报日期差一天或提示时区不一致) |
 
 ## 怎么读错误信息
 
@@ -78,18 +95,20 @@ uv run landed doctor
 ### 终端提示 `command not found: uv`
 
 **原因**：uv 装在 `~/.local/bin`，当前终端还不知道这个位置。`scripts/setup.sh` 装完 uv 后，旧的终端窗口不会自动更新。
+这时 `setup.sh` 最后的「下一步」里有一行「把 uv 加进 PATH」，按你用的 shell 复制运行即可。
 
-**处理**：打开一个新的终端窗口再试。还不行，就在当前窗口临时加上路径：
+**处理**：复制 `setup.sh` 给出的那一行，或打开一个新的终端窗口再试。zsh（macOS 默认）是这一行：
 
 ```bash
-export PATH="$HOME/.local/bin:$PATH"
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
 ```
 
 也可以用 Homebrew 安装：`brew install uv`。然后重新运行 `bash scripts/setup.sh`。
+`landed doctor` 的「uv」一行会检查定时晨报能不能找到 uv，找不到时给出一条 `ln -sf` 命令。
 
-### `uv sync failed`
+### `setup.sh` 提示「依赖安装失败（uv sync）」或「uv 安装失败」
 
-**原因**：网络不通，或者本机没有 Python 3.11 及以上版本。
+**原因**：网络不通，或者本机没有 Python 3.11 到 3.13 之间的版本。uv 本身装不上时，用 Homebrew 装：`brew install uv`。
 
 **处理**：检查网络后重试；缺 Python 时让 uv 安装一个：
 
@@ -142,7 +161,7 @@ uv run playwright install chromium
 - 装了 pango 仍然报错：在 Apple Silicon 的 Mac 上，Python 可能找不到 Homebrew 的库（`/opt/homebrew/lib`）。
   最简单的办法是改用 Chromium 渲染。
 
-### 全局选项报错 `No such option: --json`
+### 「`--json` 要写在子命令前面。」（`usage_error`，退出码 2）
 
 **原因**：`--json`、`--verbose` 是全局选项，要写在子命令前面。
 
@@ -152,9 +171,10 @@ uv run playwright install chromium
 uv run landed --json vault list
 ```
 
-### 其他用法错误（`usage_error`，退出码 2）
+### 其他用法错误「命令参数有误」（`usage_error`，退出码 2）
 
 **原因**：选项名拼错、缺少必填参数、值不在允许的范围里（例如 `--status` 写了不存在的状态）。命令没有执行。
+子命令拼错时（例如 `vault lsit`），错误里会提示最接近的写法「你是不是想写 `landed vault list`？」。
 
 **处理**：按 `why` 改，或查看这条命令的帮助，例如：
 
@@ -180,9 +200,10 @@ uv run landed vault list --help
 
 ### 状态徽章、KPI 卡片没有颜色和样式
 
-**原因**：CSS 代码片段 `landed` 没有打开。
+**原因**：CSS 代码片段 `landed` 被关掉了（示例 vault 默认已打开），或者 `vault/.obsidian/snippets/landed.css` 不见了。
 
-**处理**：「设置 → 外观 → CSS 代码片段」，打开 `landed`。浅色、深色主题都适用。
+**处理**：「设置 → 外观 → CSS 代码片段」，打开 `landed`；列表里没有它时，从 `vault_template/.obsidian/snippets/` 复制回来。
+浅色、深色主题都适用。
 总控台和晨报顶部的属性（Properties）区块也是这个片段隐藏的。
 
 ### 标题显示了两遍
@@ -218,7 +239,7 @@ uv run landed vault set-status <job_id> <状态> --note "…"
 
 ### Excel 或看板没有更新
 
-**原因**：它们是派生文件，只在命令运行后刷新。
+**原因**：它们是派生文件，只在命令运行后刷新（`vault new-job`、`vault set-status` 会自动刷新看板）。
 
 **处理**：
 
@@ -235,7 +256,7 @@ uv run landed vault board
 
 ### 事实审计没有通过（`fact_audit_failed`，退出码 4）
 
-**原因**：草稿里有母版简历里没有的数字、日期、公司、职位、工具或头衔。这时不会生成 PDF。
+**原因**：草稿里有母版简历里没有的内容，例如数字、日期、公司、职位或工具。审计会拦下这些内容，这时不会生成 PDF。
 
 **处理**：`/tailor` 会自己按表格逐条改写或删除，最多 3 轮。手动处理时：
 
@@ -287,20 +308,50 @@ uv run landed resume build vault/.landed/tailored/<job_id>.json --job <job_id> -
 
 **处理**：检查 `--job`，或为这个岗位重新运行 `/tailor`。
 
+### 输出路径不可用（`path_not_allowed` 退出码 2 · `invalid_output_path` 退出码 1）
+
+**原因**：`resume` 的命令不经确认就能运行，所以只把文件写到给生成文件留的位置：
+
+- 扩展名要和命令一致（`resume facts` 是 `.json`，`build` 是 `.pdf`，`preview` 是 `.png`），否则 `invalid_output_path`。
+- `resume build` / `resume preview` 的 `--out` 只能在 `vault/99_Attachments/Resumes/` 或 `vault/.landed/` 里；
+  `vault/.landed/apply/`、`vault/.landed/intel/`、`99_Attachments/Receipts/` 不行；`01_Profile_Base/` 永远不行（`vault_error`）。
+- 预览 vault 外的 PDF 时默认位置（PDF 旁边）也在允许的目录之外，所以要用 `--out` 指定。
+
+**处理**：去掉 `--out` 用默认位置，或按 `fix` 换到允许的目录，例如：
+
+```bash
+uv run landed resume preview ~/Downloads/old_resume.pdf --out vault/.landed/old_resume.png
+```
+
 ---
 
 ## 岗位雷达 `/scout`
 
-### 没有找到求职偏好 `Job_Preferences.md`（`vault_error`）
+### 「缺少求职偏好」（`vault_error`）
 
-**处理**：运行 `bash scripts/setup.sh`，或把 `vault/01_Profile_Base/Job_Preferences.example.md` 复制为
-`Job_Preferences.md`，按需修改，然后先试运行：
+**原因**：`vault/01_Profile_Base/Job_Preferences.md` 不存在。`scripts/setup.sh` 不会替你生成它，因为搜索条件只能由你来定。
+
+**处理**：从示例复制一份（`-n` 不会覆盖已有文件），在 Obsidian 里改成你自己的关键词和城市：
+
+```bash
+cp -n vault/01_Profile_Base/Job_Preferences.example.md vault/01_Profile_Base/Job_Preferences.md
+```
+
+然后先试运行：
 
 ```bash
 uv run landed scout run --dry-run
 ```
 
 注意：`--dry-run` 不评分、不写笔记，但**仍会访问招聘网站**。
+
+### 「求职偏好还是示例内容」（`example_preferences`）
+
+**原因**：`Job_Preferences.md` 仍用示例的关键词和城市（虚构候选人）。为了不抓取别人要的岗位，`/scout` 不会抓取，
+晨报的岗位雷达这一步显示为 `!`「已跳过」，其他步骤照常运行。用 `--fixture` 的离线演示不受影响。
+
+**处理**：在 Obsidian 里打开 `01_Profile_Base/Job_Preferences.md`，把关键词和城市换成你自己的，再运行
+`uv run landed doctor` 确认「求职偏好」一行不再是 `!`。
 
 ### `Job_Preferences.md` 写错了（`schema_invalid`，退出码 4）
 
@@ -353,7 +404,7 @@ uv run landed scout run --dry-run
 
 ## Gmail 同步 `/sync-gmail`
 
-授权的每一步和更多问题见 [USER_GUIDE「常见问题」](USER_GUIDE.md#常见问题)。先运行这条（不联网）：
+在 Google Cloud 控制台里的每一步见 [USER_GUIDE 第 5 节「配置凭证」](USER_GUIDE.md)。先运行这条（不联网）：
 
 ```bash
 uv run landed gmail status
@@ -361,7 +412,7 @@ uv run landed gmail status
 
 | 现象 | 错误码 | 处理 |
 | :--- | :--- | :--- |
-| 没有找到 Google OAuth 客户端文件 `credentials.json` | `missing_credential` | 按 USER_GUIDE「配置凭证」第 4 步下载，放进仓库根目录并改名为 `credentials.json`，或设置 `GMAIL_CREDENTIALS_PATH` |
+| 没有找到 Google OAuth 客户端文件 `credentials.json` | `missing_credential` | 按 USER_GUIDE 第 5 节「配置凭证」下载，放进仓库根目录并改名为 `credentials.json`，或设置 `GMAIL_CREDENTIALS_PATH` |
 | 文件明明在，却提示找不到 | `missing_credential` | macOS 隐藏了扩展名，文件实际叫 `credentials.json.json`。在终端运行 `ls` 查看后改名 |
 | 不是 Desktop app（桌面应用）类型的 OAuth 客户端 | `config_error` | 在 Google Cloud 新建「桌面应用」客户端，下载 JSON 覆盖这个文件 |
 | `credentials.json` 不是合法的 JSON，或缺少 client_id / client_secret | `config_error` | 在 Google Cloud 控制台重新下载 OAuth 客户端 JSON |
@@ -370,20 +421,33 @@ uv run landed gmail status
 | 浏览器提示 access_denied | — | 账号不在测试用户列表：在 OAuth 同意屏幕里把你自己的 Gmail 账号加为测试用户 |
 | 等待浏览器授权超时，授权没有完成 | `external_service` | 重新运行 `uv run landed setup gmail`；浏览器打不开时加 `--no-browser` 复制链接 |
 | Gmail 拒绝了这次只读请求（403） | `external_service` | 在 Google Cloud 启用 Gmail API，然后运行 `uv run landed setup gmail --force` |
-| 刷新授权时连不上 Google | `external_service` | 检查网络后重试 `uv run landed gmail sync` |
+| 刷新 Gmail 授权时连不上 Google | `external_service` | 检查网络后重试 `uv run landed gmail sync` |
 | 包含只读以外的 Gmail 权限，已拒绝使用 | `config_error` | 在 <https://myaccount.google.com/permissions> 撤销这个应用，删除 `token.json`，重新授权时只勾选 `gmail.readonly` |
 | 授权文件没有记录授权范围 | `missing_credential` | 重新运行 `uv run landed setup gmail`（会覆盖这个文件） |
 | 授权文件其他用户也能读取 | `config_error` | 运行 `chmod 600 token.json`，或删除它后重新授权 |
 | 无法写入 Gmail 授权文件 | `config_error` | 确认 `token.json` 所在的目录存在并且可写，然后重新运行 `uv run landed setup gmail` |
 | 某条查询达到 200 封上限 | — | 用 `--days` 缩短回溯天数，分几次同步 |
 | 定时任务里提示不能授权 | `headless_not_allowed` | 授权必须你本人在浏览器里完成。在你自己的终端运行 `uv run landed setup gmail` |
+| 定时任务里用了 `--apply-fixture` | `headless_not_allowed` | 示例邮件只能在你自己的终端里写进演示 vault：在自己的终端运行同一条 `gmail sync --fixture … --apply-fixture`（不设置 `LANDED_HEADLESS`） |
 
 ### 邮件说状态变了，岗位状态却没变
 
-**原因**：只有强证据才改状态（同一个邮件线程、公司自己的域名，或写明公司全称和岗位的招聘系统）。
-其他邮件放进今日晨报的「待人工确认」；不合法的状态跳转（例如岗位还是 Discovered 就收到确认信）只记一条时间线（`blocked`）。
+**原因**：看不准的邮件不会自动改状态，会列在今日晨报「待人工确认」一节的「邮件待确认」里。只有证据充分
+（同一个邮件会话、公司自己的域名，或写明公司和岗位的招聘系统）才会改。状态机不允许的变化
+（例如岗位还是 Discovered 就收到确认信）也不会写入，同步结果里会有一条 `!` 说明。
 
 **处理**：在晨报里核对这封邮件。确认无误后，自己运行晨报里给出的 `landed vault set-status …` 命令。
+
+### 收到 Offer，岗位状态没有变成 Offer
+
+**原因**：这是设计如此。`gmail sync` 和 `/sync-gmail` 从不自动把状态改成 Offer：像 Offer 的邮件一律列进「邮件待确认」，
+状态不变。同一封邮件里既有 Offer / 恭喜（Congratulations）又有拒绝的内容时，一律不处理。拒信、OA 和面试邀请在规则明确时仍会自动更新。
+
+**处理**：在晨报里看过这封邮件、确认是 Offer 后，自己运行：
+
+```bash
+uv run landed vault set-status <job_id> Offer --note "收到 Offer 邮件"
+```
 
 ---
 
@@ -449,13 +513,18 @@ uv run landed chrome launch
 
 | 提示 | 错误码 | 处理 |
 | :--- | :--- | :--- |
-| 端口已经被别的程序占用 | `config_error` | 查看占用者：`lsof -nP -iTCP:9222`，关掉它；或在 `.env` 里换 `CHROME_CDP_PORT` |
-| 端口上的浏览器不是求职 Chrome | `config_error` | 关掉那个浏览器，再运行 `uv run landed chrome launch` |
+| 端口 9222 已经被别的程序占用 | `config_error` | 查看占用者：`lsof -nP -iTCP:9222`，关掉它；或在 `.env` 里换 `CHROME_CDP_PORT` |
+| 端口 9222 上的浏览器不是求职 Chrome（拒绝使用这个浏览器） | `config_error` | 关闭那个浏览器（或那个程序），再运行 `uv run landed chrome launch`；也可以在 `.env` 里换 `CHROME_CDP_PORT` |
+| 占用端口 9222 的程序无法确认是求职 Chrome（拒绝使用这个浏览器） | `config_error` | 看不到占用端口的进程：可能是别的用户的程序，或系统没有 `lsof`。关闭它（`lsof -nP -iTCP:9222` 查看），或换 `CHROME_CDP_PORT`；Linux 上先安装 lsof |
+| 拒绝连接这个调试端口上的程序（拒绝连接非本机的 Chrome） | `config_error` | 关闭占用这个端口的程序，再运行 `uv run landed chrome launch` |
 | 不能用日常 Chrome 的用户目录做求职浏览器 | `config_error` | 在 `.env` 里把 `CHROME_PROFILE_DIR` 设为 `~/.landed-agent-chrome-profile` |
-| Chrome 调试端口只能是本机地址 | `config_error` | 用 `uv run landed chrome launch` 启动；只在 `.env` 里改 `CHROME_CDP_PORT` |
+| Chrome 调试端口只能是本机地址（127.0.0.1） | `config_error` | 用 `uv run landed chrome launch` 启动；只在 `.env` 里改 `CHROME_CDP_PORT` |
 | 没有找到 Google Chrome | `config_error` | 安装 Google Chrome 后重试 |
-| Chrome 在几秒内没有打开调试端口 | `external_service` | 关掉这个求职 Chrome 的所有窗口后重试，或运行 `bash scripts/launch_chrome.sh --print` |
+| Chrome 在 N 秒内没有打开调试端口 | `external_service` | 关掉这个求职 Chrome 的所有窗口后重试，或运行 `bash scripts/launch_chrome.sh --print` 手动启动 |
 | 没有安装 Playwright | `config_error` | `uv sync --extra apply` |
+
+只有确认是求职 Chrome（按占用端口的进程和它的用户目录判断）才会被使用。`uv run landed chrome status` 的 JSON 里
+`ours` 是 `true` 才算确认；`false` 是别的浏览器，`null` 是无法确认。
 
 ### 投递前检查没有通过（`preflight_failed`）
 
@@ -480,9 +549,42 @@ uv run landed chrome launch
 | 找不到你确认过的标签页 / 标签页换了页面 | `page_not_found` · `page_changed` | 重新运行 `apply start`，看过新的核对清单再提交 |
 | 页面上没有找到最终的提交按钮 | `no_submit_button` | 多步表单还没到最后一步：在 Chrome 里点到最后一步，再运行 `apply start`。如果你已经在浏览器里手动提交了，收到确认邮件后运行 `/sync-gmail` |
 | 这个岗位已经投递过 | `already_applied` | 不会重复投递 |
+| 没有确认是求职 Chrome，没有提交 | `chrome_not_confirmed` | 求职 Chrome 关了：`uv run landed chrome launch`；端口上是别的程序：关掉它。然后重新运行 `apply start`（这个确认码已经用过） |
 | 自动模式没有开启 / 这次不能自动提交 | `auto_not_enabled` · `auto_not_ready` | 运行 `apply start`，看完核对清单后由你决定是否提交 |
 | 这个填表引擎暂不可用 | `config_error` | browser-use 在 v1.0 停用。在 `.env` 里写 `APPLY_ENGINE=playwright`；复杂表单请在 Chrome 里手动填好再运行 `apply start` |
-| `APPLY_MODE` 的值无效 | `config_error` | 在 `.env` 里把 `APPLY_MODE` 设为 `assist` |
+| 无效的设置：APPLY_MODE | `config_error` | 在 `.env` 里把 `APPLY_MODE` 设为 `assist` |
+
+### 提示「APPLY_MODE=auto 已忽略（按 assist 处理）：…」
+
+**原因**：自动模式只认你自己写在仓库根目录 `.env` 里的 `APPLY_MODE=auto`，而且要从源码目录（`git clone` 下来的仓库）运行。
+下面这些情况一律按 assist 处理，冒号后面写着是哪一种：
+
+- 用 `uv tool install` 或 wheel 安装（「不是从源码目录运行」）；
+- 在命令前写了 `APPLY_MODE=auto`，或用 `uv run --env-file …` 传入（「它来自命令的环境变量」）；
+- `LANDED_ENV_FILE` 指向别的文件，或 `LANDED_HOME` 换了项目目录；
+- 仓库根目录的 `.env` 不存在、是链接、有硬链接、不是普通文件，或放在 vault 里；
+- `.env` 里没有写 `APPLY_MODE=auto`。
+
+**处理**：这只是提醒，辅助模式照常工作，最终提交由你决定。`/apply` 本来就只用辅助模式。
+
+### 「这个岗位正在处理」（`apply_busy`）
+
+**原因**：同一个岗位的另一个 `apply start` / `submit` / `abort` / `resolve` 还在运行。同时运行可能重复投递，
+或覆盖刚记下的提交结果，所以这次什么都没有做。
+
+**处理**：等另一个命令结束后再运行；查看当前状态：
+
+```bash
+uv run landed --json apply preflight <job_id>
+```
+
+### 投递工作目录不能用（`apply_dir_unsafe` · `apply_lock_failed`）
+
+**原因**：`vault/.landed/apply/<job_id>/` 是一个链接或不是普通文件夹（`apply_dir_unsafe`），或者里面的锁文件 `.lock`
+没能锁上（`apply_lock_failed`，例如磁盘不支持文件锁、不可写）。什么都没有做。
+
+**处理**：按错误里的「下一步」处理：删除那个链接（或换成普通文件夹），或删除 `.lock`（它只是一个空的锁文件），
+确认 vault 所在的磁盘可以写入后重试。
 
 ### 点了提交，但没看到确认页面（`submit_unconfirmed`，退出码 5）
 
@@ -509,6 +611,12 @@ uv run landed chrome launch
 **原因**：保存的投递进度读不出来，不知道上次有没有点下提交。
 
 **处理**：和「点了提交，但没看到确认页面」一样：先确认，再运行 `apply resolve … --submitted` 或 `--not-submitted`。
+
+### 「结果已经记下，但损坏的投递进度没能移走」（`apply_state_not_cleared`）
+
+**原因**：`apply resolve` 已经记下你说的结果，但损坏的进度文件没能移走。
+
+**处理**：确认 `vault/.landed/apply/<job_id>/` 可以写入后，再运行同一条 `apply resolve` 命令。
 
 ### 投递流程状态不对（`invalid_apply_state`）
 
@@ -583,9 +691,25 @@ bash scripts/run_daily.sh --dry-run
 
 真正手动跑一次就去掉 `--dry-run`。它会联网（Gmail 只读、招聘网站），但不会投递。
 
+### 晨报日期差一天，或提示时区不一致
+
+**原因**：「今天」、晨报日期和 `--date` 的检查都按 `LANDED_TIMEZONE` 算，没设置时用系统时区。`landed doctor` 在两种情况下
+显示一行「! 时区」：
+
+- 设置了 `LANDED_TIMEZONE`，但和系统时区不同：「晨报日期按 LANDED_TIMEZONE（…），系统时区是 …」。
+- 没有设置，而本机时区读不准（不是整小时，或者找不到时区名，夏令时切换后会差一小时）。
+
+**处理**：按这一行的修复，在 `.env` 里写上你所在的时区（IANA 名称），例如：
+
+```text
+LANDED_TIMEZONE=America/Los_Angeles
+```
+
+在终端里 `export` 过 `LANDED_TIMEZONE` 时，它比 `.env` 优先，要改 shell 配置里的那一行。写错时区名会报 `config_error`「时区设置无效」。
+
 ### 无人值守时提示「需要你本人操作」（`headless_not_allowed`，退出码 5）
 
-**原因**：设置了 `LANDED_HEADLESS` 时，投递、`chrome launch`、`setup gmail`、`schedule install/uninstall`
+**原因**：设置了 `LANDED_HEADLESS` 时，投递（`apply` 的各个命令）、`chrome launch`、`setup gmail`、`schedule install/uninstall`
 和 `gmail sync --apply-fixture` 都会拒绝运行。这是故意的：这些操作需要你在场。
 
 **处理**：在你自己的终端里运行错误里给出的命令，并且不要设置 `LANDED_HEADLESS`。
@@ -617,7 +741,8 @@ uv run landed vault validate
 ### 不能把状态改成这个（`invalid_transition`）
 
 **原因**：状态只能按顺序走：Discovered → Tailored → Applied → OA / Screen → Onsite → Offer；
-任何进行中的状态都可以改成 Rejected 或 Ghosted。笔记没有被修改。
+任何进行中的状态都可以改成 Rejected 或 Ghosted。笔记没有被修改。错误的标题是「无法修改「公司 · 岗位」的状态」，
+`fix` 列出现在可以改成的状态。
 
 **处理**：如果这些步骤确实发生过，按顺序逐个设置，每一步都会写进时间线：
 
@@ -625,14 +750,33 @@ uv run landed vault validate
 uv run landed vault set-status <job_id> Applied --note "…"
 ```
 
-只有手动纠错时才用 `--force`（时间线会标记 `(manual override)`）。
+只有手动纠错时才用 `--force`：时间线会注明「手动改，跳过了状态检查」。
+
+### 日期还没到（`future_date`，退出码 2）
+
+**原因**：`vault set-status --date` 写了将来的日期。时间线记的是已经发生的事，不能晚于今天（按 `LANDED_TIMEZONE`）。状态没有修改。
+
+**处理**：写实际发生的那一天，或去掉 `--date` 用今天。将来的面试或截止日写进笔记的 `next_deadline`。
+
+### 不能读取 JD 文件（`jd_file_not_allowed` · `jd_file_too_large` · `jd_file_unreadable`）
+
+**原因**：`vault new-job --jd-file` 只读 `vault/.landed/jd/` 里的普通文本或 Markdown 文件，最大 1 MB。
+别处的文件可能是私密文件（例如 `~/.ssh` 里的密钥），不会被存进笔记。什么都没有创建。
+
+| 错误码 | 退出码 | 处理 |
+| :--- | :-: | :--- |
+| `jd_file_not_allowed` | 2 | 把 JD 复制进 `vault/.landed/jd/`（错误里给出了 `mkdir -p … && cp …` 命令），再用 `--jd-file` 传入；也可以不传，之后把 JD 粘贴进笔记 |
+| `jd_file_too_large` | 2 | 只保留 JD 正文，另存为小于 1 MB 的文件 |
+| `jd_file_unreadable` | 1 | 确认文件存在、可读，并且是 UTF-8 文本 |
 
 ### 找不到岗位（`job_not_found`）
 
 **处理**：`uv run landed vault list` 查看全部岗位；用 `--json` 时 `error.details.suggestions` 里有相近的岗位。
 笔记必须在 `02_Jobs/` 里。
 
-### 同一个 job_id 有多篇笔记 / 岗位已经存在（`vault_error`）
+### 同一个 job_id 有多篇笔记（`vault_error`）
+
+**原因**：手动复制或改过笔记后，两篇笔记写了同一个 `job_id`。（`vault new-job` 遇到重复时会自动给新笔记加 `-2`、`-3` 后缀，不会报错。）
 
 **处理**：保留其中一篇，或者把另一篇的 `job_id` 改成唯一值（例如加 `-2` 后缀），然后运行 `uv run landed vault validate`。
 
@@ -658,7 +802,7 @@ uv run landed vault set-status <job_id> Applied --note "…"
 uv run landed config show
 ```
 
-`LANDED_TIMEZONE` 要写成有效的 IANA 时区名，例如 `America/New_York`、`Asia/Shanghai`。
+`LANDED_TIMEZONE` 不写时用系统时区；要写就写有效的 IANA 时区名，例如 `America/New_York`、`Asia/Shanghai`。
 密钥文件放在仓库外时，用 `LANDED_ENV_FILE=<文件> uv run landed …` 交给 CLI，文件名以 `.env` 结尾。
 
 ### 备份失败（`backup_failed`）
@@ -688,7 +832,7 @@ uv run landed config show
 uv run landed llm budget
 ```
 
-另外建议在 OpenAI 控制台给 API Key 设置用量上限。
+另外建议在 OpenAI 控制台给项目设置用量上限，步骤见 [USER_GUIDE 第 5 节「配置凭证」](USER_GUIDE.md)。
 
 ### OpenAI 暂不可用（`llm_unavailable`）
 
@@ -710,11 +854,16 @@ uv run landed llm budget
 | :--- | :-: | :--- | :--- |
 | `already_applied` | 5 | 岗位已经投递过（或状态不是 Tailored），没有提交 | 不会重复投递；`landed vault show <job_id>` 查看记录 |
 | `already_submitted` | 5 | 这份申请已经提交，不能放弃或重来 | 岗位仍是 Tailored 时运行 `apply resolve <job_id> --submitted` 补记录 |
+| `apply_busy` | 1 | 这个岗位的另一个 apply 命令还在运行，这次什么都没做 | 等它结束；`landed --json apply preflight <job_id>` 查看状态 |
+| `apply_dir_unsafe` | 1 | 投递工作目录是链接或不是普通文件夹，什么都没做 | 删除它（或换成普通文件夹）后重试 |
+| `apply_lock_failed` | 1 | 无法锁定这个岗位的投递进度，什么都没做 | 删除 `.lock`（空的锁文件），或确认磁盘可写、支持文件锁后重试 |
 | `apply_state_corrupt` | 1 | 投递进度文件损坏，不知道是否点过提交 | 到邮箱或招聘网站确认，再运行 `apply resolve … --submitted` 或 `--not-submitted` |
+| `apply_state_not_cleared` | 1 | 结果已经记下，但损坏的投递进度没能移走 | 确认文件夹可写后，再运行同一条 `apply resolve` |
 | `auto_not_enabled` | 5 | 自动模式没有开启，没有自动提交 | 运行 `apply start`，在核对清单里决定是否提交 |
 | `auto_not_ready` | 5 | 页面上有要你回答或确认的内容，不能自动提交 | 运行 `apply start`，看完核对清单后由你决定 |
 | `backup_failed` | 1 | 重写前没能备份你改过的文件，没有覆盖 | 稍后重试 |
 | `budget_exceeded` | 3 | 今日 LLM 预算不够，请求没有发送 | 等到本地 00:00，或调高 `LLM_DAILY_BUDGET_USD`，或改用 Claude 后端 |
+| `chrome_not_confirmed` | 5 | 没有确认调试端口上是求职 Chrome，没有提交 | `landed chrome launch`（或关掉占用端口的程序），再重新运行 `apply start` |
 | `cli_error` | 1 | 命令行出错，命令没有执行 | 运行 `landed <命令> --help` 查看用法 |
 | `company_mismatch` | 4 | 情报汇总或录制结果写的是另一家公司 | 改汇总里的 `company`；确认后才加 `--force` |
 | `config_error` | 1 | `.env` 或环境里的某个设置缺失或无效（时区、端口、填表引擎、OAuth 客户端类型、Gmail 权限范围、jobspy 参数等） | 按 `fix` 修改对应设置；`landed config show` 检查 |
@@ -723,6 +872,7 @@ uv run landed llm budget
 | `db_error` | 1 | 打不开本地数据库 | 确认目录可写；或用 `LANDED_DB_PATH` 换位置 |
 | `db_migration_failed` | 1 | 数据库升级失败，数据库保持原样 | 先备份再删除数据库文件（位置见 `landed config paths`），下次自动重建 |
 | `doctor_failed` | 1 | 自检有 ✗ 项 | 先运行 `fix` 里的命令，再运行 `uv run landed doctor` |
+| `example_preferences` | 1 | `Job_Preferences.md` 还是示例的关键词和城市，没有抓取 | 在 Obsidian 里换成你自己的关键词和城市，再运行 `landed doctor` |
 | `external_service` | 1 | 第三方服务出错：招聘网站、Gmail、OpenAI、搜索服务、Chrome 或招聘网页 | 按 `fix`：多数是检查网络后重试 |
 | `fact_audit_failed` | 4 | 简历里有内容追溯不到母版简历，没有生成 PDF | 逐条改写或删除，再运行 `landed resume audit` |
 | `fetch_failed` | 1 | 网页都没有抓取成功 | 检查网络后重试；或让你批准 `intel fetch <url>` |
@@ -731,7 +881,8 @@ uv run landed llm budget
 | `fixture_in_vault` | 2 | 录制的网页放在 vault 里 | 把目录移到 vault 外 |
 | `fixture_invalid` | 4 | 离线网页目录里没有可用的 `index.json` | 放一个 `index.json`：`{"pages": {"https://…": "page.md"}}` |
 | `fixture_without_pages` | 2 | `--fixture` 旁边没有录制的网页 | 加 `--fixture-dir <目录>`，或去掉 `--fixture` |
-| `headless_not_allowed` | 5 | 无人值守时不能做这件事（投递、启动 Chrome、Gmail 授权、安装定时任务） | 在你自己的终端运行，不设置 `LANDED_HEADLESS` |
+| `future_date` | 2 | `vault set-status --date` 是将来的日期，状态没有修改 | 写实际发生的那一天，或去掉 `--date` |
+| `headless_not_allowed` | 5 | 无人值守时不能做这件事（投递、启动 Chrome、Gmail 授权、安装定时任务、`--apply-fixture`） | 在你自己的终端运行，不设置 `LANDED_HEADLESS` |
 | `invalid_apply_state` | 1 | 投递流程的状态顺序不对 | 重新运行 `apply start` |
 | `invalid_company` | 2 | 公司名为空（去掉非法字符后什么都没剩） | 写公司的正式名称，例如 `--company "Fabrikam AI"` |
 | `invalid_date` | 2 | `--date` 格式不对 | 写成 `YYYY-MM-DD`，例如 `--date 2026-12-22` |
@@ -739,6 +890,8 @@ uv run landed llm budget
 | `invalid_stage` | 2 | 面试阶段不对（汇总里的阶段不对时为 4） | 用 `OA`、`Screen` 或 `Onsite` |
 | `invalid_time` | 2 | `--time` 不是有效的时间 | 例如 `--time 08:00` |
 | `invalid_transition` | 1 | 不合法的状态跳转（或不存在的状态），笔记没有修改 | 按顺序逐个设置；手动纠错才用 `--force` |
+| `jd_file_not_allowed` | 2 | `--jd-file` 不在 `vault/.landed/jd/` 里，什么都没有创建 | 把 JD 复制进 `vault/.landed/jd/` 再传入，或不传 `--jd-file` |
+| `jd_file_too_large` | 2 | `--jd-file` 超过 1 MB | 只保留 JD 正文 |
 | `jd_file_unreadable` | 1 | 读不了 `--jd-file` | 确认文件存在、可读、是 UTF-8 文本 |
 | `job_mismatch` | 1 | 定制简历的 `job_id` 和 `--job` 对不上 | 检查 `--job`，或重新运行 `/tailor` |
 | `job_not_found` | 1 | 找不到这个岗位 | `landed vault list` 查看全部 `job_id` |
@@ -759,7 +912,7 @@ uv run landed llm budget
 | `notify_no_channels` | 1 | 通知已关闭，没有可测试的渠道 | 设置 `NOTIFY_CHANNELS=macos`，或加 `--channel macos` |
 | `page_changed` | 5 | 你确认之后标签页换了页面，没有提交 | 重新运行 `apply start` |
 | `page_not_found` | 5 | 找不到你确认过的标签页，没有提交 | 重新运行 `apply start` |
-| `path_not_allowed` | 2 | 路径不在允许的目录里（例如 `--summary` 必须在 `vault/.landed/`，`--out` 不能写进受保护的目录） | 按 `fix` 换到允许的位置，或去掉 `--out` |
+| `path_not_allowed` | 2 | 路径不在允许的目录里（例如 `--summary` 必须在 `vault/.landed/`；`resume` 的 `--out` 只能在 `99_Attachments/Resumes/` 或 `.landed/`；任何 `--out` 都不能写进 `.landed/apply/`、`.landed/intel/`、`Receipts/`） | 按 `fix` 换到允许的位置，或去掉 `--out` |
 | `preflight_failed` | 1 | 投递前检查没有通过 | 按 `error.details.checks` 每一项的 `fix` 处理 |
 | `prep_target_missing` | 1 | 没有指定岗位或公司 | 写上 `job_id`，或加 `--company "公司名"` |
 | `profile_example` | 5 | 申请资料还是示例数据，没有提交 | 把 `Applicant_Profile.json` 换成你自己的信息 |
@@ -779,7 +932,7 @@ uv run landed llm budget
 | `untrusted_results` | 4 | `--from` 的文件不是 `intel search` 联网写出的原始结果 | 重新运行 `intel search`，用它输出的路径 |
 | `urls_with_from` | 2 | `--from` 不能和网址一起用 | 二选一 |
 | `usage_error` | 2 | 选项或参数写错了，命令没有执行 | 运行 `landed <命令> --help`；`--json` 写在子命令前面 |
-| `vault_error` | 1 | vault 或其中的文件找不到、读不了、写不了，或位置不允许（包括没有 `Master_Resume.md`、`Job_Preferences.md`、`Applicant_Profile.json`） | 按 `fix`；多数是运行 `bash scripts/setup.sh` 或检查 `LANDED_VAULT_PATH` |
+| `vault_error` | 1 | vault 或其中的文件找不到、读不了、写不了，或位置不允许（包括没有 `Master_Resume.md`、`Job_Preferences.md`、`Applicant_Profile.json`） | 按 `fix`：多数是 `cp -n` 复制示例、运行 `bash scripts/setup.sh` 或检查 `LANDED_VAULT_PATH` |
 
 ---
 
