@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -307,3 +309,79 @@ def test_console_script_entry_point(landed_home: Path) -> None:
     assert done.returncode == 1, done.stderr
     assert json.loads(done.stdout)["error"]["code"] == "config_error"
     assert "Traceback" not in done.stderr
+
+
+# ── suggested commands are safe to paste (review round s9) ───────────────────────────────────
+
+_PLACEHOLDER = re.compile(r"<[^<>\s]+>")
+_SPAN = re.compile(r"`((?:uv run )?landed [^`]*)`")
+
+
+def placeholder_problem(command: str) -> str | None:
+    """Why ``command`` is unsafe to paste, or None.
+
+    An unquoted ``<…>`` is a shell redirect: ``<状态> --force`` reads the file ``状态`` and writes
+    a file ``--force``. When the last word is a placeholder the trailing ``>`` has no target, so
+    the whole line is a parse error and nothing runs, whatever files exist. A quoted
+    ``'<job_id>'`` is a plain (unknown) argument.
+    """
+    words = command.split()
+    bare = [w for w in words if _PLACEHOLDER.search(w) and not w.startswith(("'", '"'))]
+    if bare and not _PLACEHOLDER.fullmatch(words[-1]):
+        return f"`{bare[0]}` is not followed by a placeholder at the end: {command}"
+    return None
+
+
+def _strings(module: Path) -> list[tuple[int, str]]:
+    """Every string literal of ``module`` but docstrings; an f-string's fields become ``X``."""
+    tree = ast.parse(module.read_text(encoding="utf-8"))
+    docstrings: set[int] = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr):
+            docstrings.add(id(body[0].value))
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if id(node) in docstrings:
+            continue
+        if isinstance(node, ast.JoinedStr):
+            docstrings.update(id(v) for v in node.values)  # parts are not strings of their own
+            text = "".join(
+                v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "X"
+                for v in node.values
+            )
+            found.append((node.lineno, text))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.append((node.lineno, node.value))
+    return found
+
+
+def test_placeholder_rule() -> None:
+    assert placeholder_problem("landed vault set-status <job_id> <状态>") is None
+    assert placeholder_problem("landed vault new-job --company <公司> --role <岗位>") is None
+    assert placeholder_problem("landed vault set-status --date 2026-12-19 '<job_id>' Offer") is None
+    assert placeholder_problem("landed vault set-status x <状态> --force")
+    assert placeholder_problem("landed vault set-status <job_id> Offer --date 2026-12-19")
+    assert placeholder_problem("landed intel fetch <url>…")  # `>…` writes a file `…`
+
+
+def test_no_suggested_command_has_a_placeholder_before_another_word() -> None:
+    """Review: a `<…>` placeholder followed by more words is a redirect when pasted; every
+    command the CLI suggests (in a backtick span, or a string that is a command) ends in one."""
+    import landed_agent
+
+    package = Path(landed_agent.__file__).parent
+    offenders: list[str] = []
+    checked = 0
+    for module in sorted(package.rglob("*.py")):
+        for line, text in _strings(module):
+            commands = _SPAN.findall(text)
+            if text.startswith(("landed ", "uv run landed ")) and "`" not in text:
+                commands.append(text)
+            for command in commands:
+                checked += 1
+                problem = placeholder_problem(command)
+                if problem:
+                    offenders.append(f"{module.relative_to(package)}:{line}: {problem}")
+    assert checked > 100  # the scan really reads the suggestions
+    assert offenders == []

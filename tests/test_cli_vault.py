@@ -412,7 +412,9 @@ def test_list_empty_vault_and_invalid_notes(vault: VaultPaths) -> None:
         path.unlink()
     result = run("vault", "list")
     assert "vault 里还没有岗位" in result.stdout
-    assert "landed vault new-job" in result.stdout
+    # unquoted placeholders (pasted, the shell refuses them), never a job called "…"
+    assert "landed vault new-job --company <公司> --role <岗位>" in result.stdout
+    assert "…" not in result.stdout
 
 
 # ── show ───────────────────────────────────────────────────────────────────────────────────
@@ -1192,20 +1194,24 @@ def test_set_status_force_command_repeats_the_date_and_note(
     "note", ["see `x` and more words here", "see \u202ex and more", "two\nlines", "tab\there"]
 )
 @pytest.mark.parametrize("columns", [64, 66, 68])
-def test_set_status_a_note_that_cannot_be_shown_uses_a_placeholder(
+def test_set_status_a_note_that_cannot_be_shown_is_named_in_prose(
     vault: VaultPaths, store: type[FakeStore], note: str, columns: int
 ) -> None:
     """Round 5: a backtick (it would end the code span), a bidi or other format character, or a
-    control character in `--note` becomes `--note "…"`, so the forced command stays one code
-    span on one line in a narrow terminal."""
+    control character in `--note` is left out of the commands, so the forced command stays one
+    code span on one line in a narrow terminal. Never a `--note "…"` placeholder: pasted, it
+    would be saved as the note; a last line says to add `--note` yourself."""
     args = ("vault", "set-status", TAILSPIN_ID, "Tailored", "--date", "2026-12-18", "--note", note)
     forced = f"landed vault set-status {TAILSPIN_ID} Tailored --force --date 2026-12-18"
     result, data = run_json(*args)
     assert result.exit_code == 1
-    assert f'\n`{forced} --note "…"`' in data["error"]["fix"]
+    fix = data["error"]["fix"]
+    assert f"\n`{forced}`" in fix and '--note "' not in fix and "…" not in fix
+    assert fix.endswith("\n备注里有反引号或控制字符，没有放进上面的命令：需要时自己加上 --note。")
     human = run(*args, columns=columns)
     lines = [line for line in human.stderr.splitlines() if "--force --date" in line]
-    assert len(lines) == 1 and '--note "…"`' in lines[0], human.stderr
+    assert len(lines) == 1 and lines[0].rstrip().endswith(f"{forced}`"), human.stderr
+    assert "需要时自己加上--note。" in "".join(human.stderr.split()) and "…" not in human.stderr
 
 
 def test_set_status_invalid_transition_panel(vault: VaultPaths, store: type[FakeStore]) -> None:
@@ -1250,6 +1256,21 @@ def test_set_status_force(vault: VaultPaths, store: type[FakeStore]) -> None:
     assert entry.text == "状态 OA → Tailored（手动改，跳过了状态检查）"
     assert store.calls[0]["note"] == "手动改，跳过了状态检查"
     assert old in content  # history is never rewritten
+
+
+def test_set_status_takes_its_options_before_the_arguments(
+    vault: VaultPaths, store: type[FakeStore]
+) -> None:
+    """The suggested commands put `--force` / `--date` first, so a `<…>` placeholder can end
+    them (pasted, it is a parse error instead of a redirect); typer accepts that order."""
+    result = run("vault", "set-status", "--force", "--date", "2026-12-19", TAILSPIN_ID, "Tailored")
+    assert result.exit_code == 0, result.output
+    path = next(vault.jobs.glob("2026-12-10_Tailspin*.md"))
+    entry = timeline_entries(path.read_text(encoding="utf-8"))[0]
+    assert (entry.day.isoformat(), entry.text) == (
+        "2026-12-19",
+        "状态 OA → Tailored（手动改，跳过了状态检查）",
+    )
 
 
 @pytest.mark.skipif(len(db.MIGRATIONS) < 2, reason="dedup_store migration v2 not in db.py yet")
