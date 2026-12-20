@@ -7,10 +7,10 @@
 
 | 项目 | 值 |
 | :--- | :--- |
-| 当前 Stage | Stage 9（加固、走查与文档）；Stage 0–8 已合入 develop |
-| 当前分支 | `develop`；Stage 9 分支待建 |
-| 最新 tag | `v1.0.0-beta.2`（本地，Stage 7；Stage 8 按 ROADMAP 不打 tag） |
-| 远程同步 | ⚠️ 未推送（见「需要我手动做」#1） |
+| 当前 Stage | Stage 10（使用说明 + 发布 v1.0.0）；Stage 0–9 已合入 develop |
+| 当前分支 | `develop`；发布线 `version/v1`（Stage 10 创建） |
+| 最新 tag | `v1.0.0-beta.2`（Stage 7；Stage 8、9 按 ROADMAP 不打 tag） |
+| 远程同步 | GitHub `AIR-668/AiRtoy01_LandedAgent`：推送权限已恢复，首次推送见「关键决策」2026-12-20；`main` 等你测试 `version/v1` 后再合并 |
 
 ## Stage 简报
 
@@ -25,12 +25,13 @@
 | 6 | ✅ 完成 | 2026-12-19 | 面经情报：Tavily / Exa 统一检索（结果的 SHA-256 记在 SQLite，只有 CLI 自己写的结果才能拿去抓取）、crawl4ai 抓取（遵守 robots.txt、7 天缓存、清洗网页并标记可疑指令）、STAR 只从你 vault 里的故事挑选并列出缺口、备战手册（时间与倒计时、今天要做、优先准备、带来源和强 / 中 / 弱标注的情报、Tasks 复习计划，重建时保留你的笔记和勾选）；`landed intel …` / `landed prep …`、`/prep` + 只读 `intel-researcher`；安全审查 6 轮的问题全部修复（含用大小写不同的 vault 路径绕过录制页限制）。真实检索待搜索 Key |
 | 7 | ✅ 完成 | 2026-12-19 | 半自动投递（默认 assist 模式；auto 只能在你自己的 `.env` 里打开，仍会对验证码、登录和开放题暂停）：专用 Chrome 只监听 127.0.0.1、拒绝日常浏览器配置；投递前检查（简历已过审计、个人资料、Chrome、是否投过）；Playwright 确定性填表，个人或含糊的问题一律留给你；完整核对清单和截图路径；最终提交要你在对话里说「提交」并在权限弹窗里批准，口令一次性、30 分钟过期；提交被打断或没确认时保持「提交未确认」，直到你用 `apply resolve` 说明结果，状态文件损坏也按这个处理；browser-use 在 v1.0 关闭（它会在你电脑上执行 AI 生成的代码）；代码 / 安全 / UI 审查 4 轮全部修复；本地假表单用无头 Chromium 端到端通过。真实网站待你亲自体验 |
 | 8 | ✅ 完成 | 2026-12-19 | 体验层：总控台（KPI、今日待办、7 天内截止与面试倒计时、按级别分组的岗位表，窄屏不溢出）、自动生成的投递进度看板（手动加的内容刷新前先备份）、每日晨报（结论标题 + 3–5 条要点、待人工确认、运行记录，保留你的勾选和笔记）、`landed brief run`；通知（macOS、Slack、飞书、Discord、Telegram，纯文本、防 @ 注入、不显示路径）、`landed doctor` 自检、`landed schedule` 管理每天 08:00 的只读定时任务；离线晨报在临时 vault 上通过。真实 Obsidian 截图、试跑定时任务和通知渠道待你确认 |
+| 9 | ✅ 完成 | 2026-12-20 | 全仓加固：安全审计（gitleaks 全历史无泄露、pip-audit 无已知漏洞、权限收紧建议见「需要我手动做」）、代码审查、UI/UX 走查后拆成 3 个修复分支（vault/apply 5 轮、体验一致性 6 轮、简历/Gmail 12 轮，每轮由独立复核员对抗性实测）+ 清理分支；关键改动：`/sync-gmail` 永不自动设 Offer、事实审计的上下限规则、简历输出只写 vault、`--jd-file` 只读 `vault/.landed/jd/`、时区默认跟随系统、auto 投递只认源码目录自己的 `.env`；端到端演练测试；README / COMMANDS / TROUBLESHOOTING / CLAUDE.md 定稿；版本分支 `version/vN` 模型 |
 
 ## 关键决策
 
 | 日期 | 决策 | 理由 |
 | :--- | :--- | :--- |
-| 2026-12-19 | 本地完整执行 Git Flow，远程推送延后 | 本机凭证为 另一个 GitHub 账号，对 `AIR-668/AIR01_LandedAgent` 无写权限（HTTP 403）；未安装 `gh` |
+| 2026-12-19 | 本地完整执行 Git Flow，远程推送延后 | 本机凭证登录的是另一个 GitHub 账号，对 `AIR-668/AIR01_LandedAgent` 无写权限（HTTP 403）；未安装 `gh`（2026-12-20 已解决，见下方） |
 | 2026-12-19 | 不自动执行 Homebrew 安装 | 按 ROADMAP Stage 0 约定，Homebrew/系统依赖列入「需要我手动做」 |
 | 2026-12-19 | 简历渲染增加 Playwright Chromium 降级 | 本机无 pango，WeasyPrint 无法加载；同一套 HTML/CSS 两种渲染器 |
 | 2026-12-19 | Kanban 看板为自动生成的派生视图；看板/总控台过滤用 `tier != "Skip"`（DESIGN.md 示例里的 `status != "Skip"` 是笔误）；Tier B 文案为「常规投递」 | 状态只在 frontmatter 修改，避免双向同步；铁律 4 不暗示自动投递 |
@@ -55,13 +56,17 @@
 | 2026-12-19 | `/prep` 的 `intel-researcher` 不再有 Bash；`--out` 只能写 `vault/.landed/intel/`，`--from`/`--summary` 只读 `vault/.landed/` | 安全审查证明 `intel search --out` 能覆盖 `Master_Resume.md`；网页内容是不可信数据 |
 | 2026-12-19 | `/prep` 的 STAR 提示只根据你 vault 里的故事原文生成，汇总文件里的 `star_hints` 一律忽略 | 安全审查：逐词校验仍能放过编造的头衔、公司名和中文数字（铁律 1） |
 | 2026-12-19 | `--fixture` / `--fixture-dir` 只读录制数据，绝不回退到联网抓取，无人值守运行时禁用；`intel fetch --from` 只接受 `intel search` 用真实搜索服务写出、且 SHA-256 记在 SQLite 里的结果文件；无人值守运行只能写 `vault/.landed/prep/` | 安全审查：Agent 写一个结果文件就能让 CLI 不经确认去抓任意网址（可用来外传数据） |
+| 2026-12-20 | **偏离 ROADMAP 细节**：`/sync-gmail` 永远不自动把状态改成 Offer；像 Offer 的邮件一律进「待人工确认」，附带 `landed vault set-status <job_id> Offer --date <邮件日期>`；Offer 或「恭喜 / Congratulations」与拒信信号同时出现时是冲突，也不自动判为 Rejected | 10 轮对抗性复核中，规则一直分不清「Offer 给了谁」（「offer went to a teammate」「accepted by another candidate」「已向另一位候选人发出录用通知」都曾被改成 Offer）；ROADMAP Stage 5 的分类本来就没有 Offer；Offer 很少，确认一次几乎没有成本，错判代价很大 |
+| 2026-12-20 | 事实审计的上下限：「+」「-plus」（任何破折号）「<」「>」超出母版事实 = 违规；「over」「up to」「~」、空格分开的「plus」= 警告，交 `resume-auditor` 复审 | 「18,000-plus TPS」这类夸大曾无警告通过；「plus」也常是连词，一律违规会卡住诚实的句子 |
+| 2026-12-20 | 简历 `build` / `preview --out` 只写 `vault/99_Attachments/Resumes/` 或 `vault/.landed/`，`facts --out` 只写 `vault/.landed/`；`--jd-file` 只读 `vault/.landed/jd/` | 全仓安全审计：CLI 不应替 Agent 读写 vault 以外的任意文件 |
+| 2026-12-20 | `/apply` 的 auto 模式只在源码目录自己的普通 `.env` 里生效（`uv tool install`、`LANDED_HOME`、软 / 硬链接、别处的密钥文件一律按 assist 处理） | 防止别处的配置文件不知不觉打开自动提交（铁律 4） |
+| 2026-12-20 | `LANDED_TIMEZONE` 默认跟随系统时区（已有 `.env` 里取消注释的值保持不变） | 原默认 `America/Los_Angeles` 让不在西海岸的用户「今天」和 08:00 定时错位 |
+| 2026-12-20 | **偏离 ROADMAP**：用长期分支 `version/v1` 代替 `release/v1.0.0`：候选版本 `v1.0.0-rc.N` 打在 `version/v1`，你测试确认后才 `--no-ff` 合入 `main` 并在合并提交上打 `v1.0.0`；之后的小版本从 `version/v1` 拉 `fix/*`，测试后再进 `main` 并回合 `develop`；guard hook 禁止直接提交 `version/*` | 你的要求：先在版本分支上测试，没问题再和 main 合并，之后在 Version1 上继续迭代小版本 |
+| 2026-12-20 | GitHub 远程改为 `AIR-668/AiRtoy01_LandedAgent`（公开）；首次推送前把本地未推送历史里的工作邮箱改写为 GitHub noreply 地址（作者名不变），并把 `docs/DESIGN.md`、`docs/ROADMAP_v1.0.0.md` 里的本机用户目录换成 `~/`；远程已有的 `d0896b7` 不改；改写前完整备份到 `~/Backups/` | 公开仓库不应暴露工作邮箱和本机账户名；发布不可撤回，本地改写可以从备份恢复 |
 
 ## 需要我手动做
 
-1. **授予推送权限**：本机 Git 凭证（osxkeychain / SSH）登录的是 另一个 GitHub 账号，推送 `AIR-668/AIR01_LandedAgent` 返回 403。二选一：
-   - 在 GitHub `AIR-668/AIR01_LandedAgent → Settings → Collaborators` 把 另一个 GitHub 账号 加为协作者（Write）；或
-   - 用 `AIR-668` 身份登录：`gh auth login`（需先装 gh），然后 `gh auth setup-git`。
-   完成后运行 `bash scripts/publish_to_github.sh` 一次性推送所有分支和 tag、设置分支保护、创建 Release。
+1. **测试 `version/v1` 上的 `v1.0.0-rc.1`，没问题再告诉我「OK」**：推送权限已经恢复（你修好了凭证）。我只推送 `develop`、`test`、`version/v1` 和 alpha / beta / rc 这些 tag，`main` 和正式 tag 都不动。你按 `docs/USER_GUIDE.md` 的「15 分钟上手」走一遍；你说 OK 后，我把 `version/v1` 用 `--no-ff` 合入 `main`，在合并提交上打 `v1.0.0`，再合回 `develop`，然后推送 `main` 和 `v1.0.0`（或者你自己运行 `bash scripts/publish_to_github.sh --with-main`）。GitHub Release 需要 `gh`（见 #2），没有 `gh` 时在网页上「Releases → Draft a new release」选 `v1.0.0`，正文贴 `CHANGELOG.md` 的 `[1.0.0]`。
 2. **安装 Homebrew 依赖**：`brew install gh pango`（gh：PR / 分支保护 / Release；pango：WeasyPrint 渲染，未安装时自动用 Chromium 渲染）。gitleaks 已由我下载官方 release（校验 SHA-256）安装到 `~/.local/bin/gitleaks`，无需再装。
 
 3. **在 Obsidian 里看一眼示例 vault**：用 Obsidian 打开 `vault/`（`bash scripts/setup.sh` 已生成），在「设置 → 第三方插件」安装并启用 Dataview、Kanban、Tasks，在「外观 → CSS 代码片段」启用 `landed`；打开 `00_Dashboard/🎯 求职总控台.md` 确认 KPI 卡片和表格正常显示（我无法操作 Obsidian 图形界面）。另外请逐项确认下面这些（`docs/assets/` 里的 PNG 只是静态预览，不是 Obsidian 实际截图）：
@@ -77,10 +82,20 @@
    - `vault/.landed/board/backup/` 里的备份不会出现在 Tasks、Dataview 和看板里；
    - 「待人工确认」查询的 `sort by path reverse`（最新的晨报在前）在你安装的 Tasks 版本里有效；在总控台勾选后，晨报标题里的「（N）」会不会跟着变；
    - 默认主题里 `warning` 和 `question` 两种提示框颜色相同，只靠图标和标题区分，看看是否容易分清。
+   - Stage 9 走查补充：Kanban 插件（2.0.51）里卡片的换行（`<br>`）、日期和折叠列显示正常；Tasks 的 `%% task %%` 注释不显示，提示框（callout）里的任务能直接勾选；表格里带 `\|` 的 wikilink 能点开；公司笔记里的 Dataview 能列出这家公司的所有岗位；`landed` 代码片段在深色模式下文字对比度够；笔记里的 `obsidian://` 链接能打开。
 4. **试跑一次每日任务**：`bash scripts/run_daily.sh`（需已登录 Claude Code）。确认 `/morning-brief` 在 `--restricted` 模式下能加载项目命令；若不能，把日志 `logs/daily/<日期>.log` 发给我（日志已脱敏）。
 5. **连接你自己的 Gmail（只读）**，详细步骤见 `docs/USER_GUIDE.md`「Gmail 授权」：
-   ① 在 Google Cloud 创建项目并启用 Gmail API；② OAuth 同意屏幕选「外部」并保持「测试」状态，把**你自己的求职 Gmail 账号**加为测试用户，范围只勾 `gmail.readonly`；③ 创建「桌面应用」OAuth 客户端，下载 JSON，改名为 `credentials.json` 放进仓库根目录；④ 在你自己的终端运行 `uv run landed setup gmail`，用这个账号登录；⑤ 终端会显示打码后的授权账号（如 `ch…ee@example.com`），确认无误后运行 `uv run landed gmail sync --dry-run`。测试状态的应用刷新令牌 7 天过期，过期后重新运行 `uv run landed setup gmail`。
-6. **Google Calendar / Drive 是否接入（待你决定）**：ROADMAP / DESIGN 没有这两项，目前没有实现，列为 v1.0 之后的可选功能。我的建议是只申请只读权限：Calendar 用 `calendar.readonly`（读取面试日程，给 `/prep` 倒计时用）；Drive 用 `drive.readonly`，或者只能访问本应用自己文件的 `drive.file`。接入时需要在同一个 Google Cloud 项目里启用对应 API，并重新授权一次。**任何写权限（例如自动创建日历事件）都要你明确同意后才会加**。请告诉我要不要接入、用哪种权限。
+   ① 在 Google Cloud 创建项目并启用 Gmail API；② OAuth 同意屏幕选「外部」并保持「测试」状态，把**你自己的求职 Gmail 账号**加为测试用户，范围只勾 `gmail.readonly`；③ 创建「桌面应用」OAuth 客户端，下载 JSON，改名为 `credentials.json` 放进仓库根目录；④ 在你自己的终端运行 `uv run landed setup gmail`，用这个账号登录；⑤ 终端会显示打码后的授权账号（如 `al…ex@example.com`），确认无误后运行 `uv run landed gmail sync --dry-run`。测试状态的应用刷新令牌 7 天过期，过期后重新运行 `uv run landed setup gmail`。
+6. **Google Calendar / Drive**：你已经确认可以接入，而且只用只读权限。v1.0 没有实现（ROADMAP / DESIGN 里没有这两项），已列进 `docs/ROADMAP_v1.1.0.md`：Calendar 用 `calendar.readonly`（读面试日程，给 `/prep` 填日期和倒计时），Drive 用 `drive.readonly` 或只能访问本应用文件的 `drive.file`。接入时要在同一个 Google Cloud 项目里启用对应的 API，并重新授权一次。**任何写权限（例如自动建日历事件）都要你另外明确同意才会加。**
+7. **（建议）收紧 `.claude/settings.json` 的预批准规则**：权限设置由你决定，我没有改。Stage 9 安全审计建议：
+   - `Bash(pre-commit:*)` 只保留 `pre-commit run --all-files`；
+   - `git fetch / pull / push` 只预批准 `origin`，其余改为每次询问；
+   - 去掉 `Bash(git checkout:*)`；
+   - `gh api` / `gh pr` / `gh issue` 改为每次询问；
+   - `uv sync` 只预批准 `uv sync --frozen`，`uv lock` 改为询问；
+   - `.claude/commands/setup-check.md` 里不带路径的 `Read` 改成只读 `./vault/**` 和 `./docs/**`。
+8. **（建议）固定 MCP 版本**：配置 `.mcp.json` 时，把 `.mcp.json.example` 里的 `tavily-mcp` / `exa-mcp-server` 写成具体版本（例如 `tavily-mcp@<版本号>`），避免每次自动拉最新版。
+9. **GitHub 分支保护**：没有 `gh` 时，在「Settings → Branches」给 `main`、`develop` 和规则 `version/*` 加保护（禁止强推、禁止删除，必需检查选 CI 的 `lint-type-test` 和 `secrets`）。装好 `gh` 后，`bash scripts/publish_to_github.sh` 会替你设置 `main` 和 `develop`。
 
 ## 待凭证验证
 
@@ -100,7 +115,7 @@
 
 | # | 问题 | 影响 | 降级方案 | Issue |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | 无法推送到 GitHub（403） | 无 PR、无远程 CI、无分支保护、无 Release | 本地 `--no-ff` 合并 + `scripts/ci_local.sh` 作为合并门禁；`scripts/publish_to_github.sh` 事后补推 | 待推送后创建 |
+| 1 | 无法推送到 GitHub（403） | 无 PR、无远程 CI、无分支保护、无 Release | ✅ 2026-12-20 已解决：你修好了推送权限，远程改为 `AIR-668/AiRtoy01_LandedAgent`；合并门禁仍是本地 `scripts/ci_worktree.sh`（CI 在 GitHub 上随推送运行） | — |
 | 2 | fact_audit 的已知边界：母版里没有的小写普通词、与日常词同形的品牌名只给 warning；「计数名词」按词重叠判断；派生比例（如 4200→18000 写成「4×」）会被接受 | 极少数措辞需人工判断 | `/tailor` 把每条 warning 交给只读 `resume-auditor` 复审 | — |
 | 3 | guard hook 对 Bash 修改母版是「绊线」而非沙箱（glob、编码路径可绕过） | 恶意脚本理论上可改母版 | 文件工具完全禁止 + CLI 拒绝写 `01_Profile_Base/`；`/tailor` 只预批准 `Edit(./vault/.landed/tailored/**)` | — |
 | 4 | `-category:promotions` 查询词与 `CATEGORY_PROMOTIONS` 标签名来自 Gmail 公开文档惯例，未在本地库源码中核实 | 推广邮件可能未被排除（只会多扫描，不会改错状态） | 真实同步时核对 `gmail status` / 扫描数 | — |
@@ -118,6 +133,9 @@
 | 16 | （已接受的风险）`APPLY_MODE=auto` 时，可以不经你逐次确认就提交 | 设计如此：只能在你自己的密钥 / `.env` 文件里打开（Agent 不能写 `.env`），表单里只要有没人确认过的回答就不会自动提交，也从不自动提交开放式回答 | 默认是 `assist`；USER_GUIDE 说明 auto 模式的边界 | — |
 | 17 | （已接受的风险）`apply submit` / `apply resolve` 的权限弹窗只有在你读过聊天里的完整审核内容后才有保护作用 | 习惯性点「允许」会让确认失去意义 | `/apply` 每次都把公司、岗位、网站、简历文件和每条回答完整列出来，弹窗的说明写清这一步会做什么 | — |
 | 18 | 求职 Chrome 永远确认不了是不是「我们的」：`verify_profile` 和 `launch_chrome.sh` 读 `<CHROME_PROFILE_DIR>/DevToolsActivePort`，但 Chrome 只在 `--remote-debugging-port=0` 时写这个文件（已在 Chromium 源码中核实，LIBRARY_APIS §19），固定端口 9222 时从来不写 | `chrome status` 总是 `ours: null`，每次 `apply preflight` 都有 `chrome_profile` 警告；端口上换成别的浏览器时 `ours: false` 也不会触发 | ✅ Stage 9 已修复：保留固定端口（端口 0 会让 Chrome 进入自动化模式，招聘网站能看到 `navigator.webdriver`），改为用 `lsof` + `ps`（Linux 读 `/proc/<pid>/cmdline`；`ps` 用 UTF-8 locale，中文路径不会被转义）查看占用端口的进程，要求它带 `--user-data-dir=<求职用户目录>`（绝对路径）和这个调试端口。无法确认（看不到进程：别的用户或 root 的程序，或没有 `lsof`）时一律拒绝：preflight 报错、不填表，`chrome launch` 和脚本不复用，`apply submit` 连接前再查一次。CLI 和脚本规则一致，并有测试（单元测试用注入的探针；另有两条测试用真实的 `lsof` / `ps`：一个本地假端点，和测试用 Chromium） | — |
+| 19 | 邮件分类的剩余边界（v1.1）：有些拒信（例如「the offer went to a teammate」）也会显示「看起来和 Offer 有关」并附带 Offer 命令；少数拒信（「the offer went to someone internally」）没有命中规则，进「待人工确认」的「其他」；不提「你」的真 Offer 也要你确认 | 不会改错状态（Offer 从不自动设置），只是确认时要看一眼邮件 | 提示写明「也可能是 Offer 给了别人」；USER_GUIDE 说明 Offer 一律由你确认 | — |
+| 20 | 事实审计的剩余边界：数字后面 4 个词以上的「plus」（「1.2B events per day plus」）不提示；「north of」「in excess of」「upwards of」「beyond」只按生词给警告，没有当成上下限 | 极少见的写法可能夸大数字 | `resume-auditor` 复审所有警告；v1.1 把这些词加成上下限 | — |
+| 21 | 浏览器里网页自身的后续重定向不经过 Playwright route（见 #14） | 公开页面跳到本机 / 内网地址时，浏览器仍会发出一次拿不到内容的 GET | Landed 按最终地址丢弃内容；v1.1 评估在 crawl4ai 之外自己控制跳转 | — |
 
 ---
 
@@ -287,13 +305,13 @@
 
 ### Stage 9：加固、走查与文档
 
-**分支**：`feature/e2e-tests`、`feature/docs-readme`
+**分支**：`feature/e2e-tests`、`feature/docs-readme`（实际：审查后的修复分支 `fix/vault-apply`、`fix/ux-consistency`、`fix/resume-gmail`，清理分支 `chore/stage9-cleanup`，`chore/version-branch-model`，文档 `feature/docs-readme`）
 - [ ] `test` 分支跑端到端演练（假 vault）：scout(fixture) → tailor → apply(假表单) → sync-gmail(假邮件) → prep(假网页) → morning-brief → Excel
-- [ ] `security-reviewer` 全仓审计：`gitleaks detect` 全历史无泄露、`pip-audit` 依赖漏洞、权限最小化
-- [ ] `code-reviewer` 全仓审查，修复高优先级问题
-- [ ] `ui-ux-designer` 全面走查（第 6 部分清单逐项打勾），修复问题
-- [ ] `docs-writer`：中英双语 `README.md`（一句话价值、截图、架构图、30 分钟快速开始、命令速查、安全设计、成本说明、致谢与参考项目许可证）、`docs/COMMANDS.md`、`docs/TROUBLESHOOTING.md`
-- [ ] 最终版 `CLAUDE.md`（产品运行时手册：Schema、命令、铁律、CLI 用法）
+- [x] `security-reviewer` 全仓审计：`gitleaks detect` 全历史无泄露（每次 CI 都扫全历史）、`pip-audit` 无已知漏洞（2026-12-19）、权限最小化（`.claude/settings.json` 的收紧建议见「需要我手动做」#7，由你决定）
+- [x] `code-reviewer` 全仓审查，修复高优先级问题（按模块拆成 3 个修复分支，每轮都由独立复核员实测；简历 / Gmail 分支 12 轮）
+- [x] `ui-ux-designer` 全面走查（第 6 部分清单逐项打勾），修复问题（`fix/ux-consistency` 6 轮 + 清理分支；只能在真实 Obsidian 里确认的项目列在「需要我手动做」#3）
+- [x] `docs-writer`：中英双语 `README.md`（一句话价值、截图、架构图、30 分钟快速开始、命令速查、安全设计、成本说明、致谢与参考项目许可证）、`docs/COMMANDS.md`、`docs/TROUBLESHOOTING.md`
+- [x] 最终版 `CLAUDE.md`（产品运行时手册：Schema、命令、铁律、CLI 用法）
 
 **验收**：e2e 全通过；CI 绿灯；全历史无泄露；UI/UX 清单全部打勾。
 
