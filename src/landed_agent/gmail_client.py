@@ -605,7 +605,7 @@ def _missing_extra() -> ConfigError:
     return ConfigError(
         "没有安装 Gmail 相关依赖。",
         why="缺少可选依赖 `gmail`（google-api-python-client / google-auth-oauthlib）。",
-        fix="运行 `uv sync --extra gmail`（或 `uv sync --all-extras`）后重试。",
+        fix="运行 `uv sync --all-extras` 后重试。",
         code="missing_dependency",
         title="缺少依赖",
     )
