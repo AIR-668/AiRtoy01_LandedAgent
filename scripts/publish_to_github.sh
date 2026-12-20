@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-off publisher for the maintainer, once GitHub write access works.
-# Pushes develop/test/version/* and all tags (never --force, never deletes remote branches),
-# then sets branch protection and creates the v1.0.0 release when `gh` is available.
-# main is pushed only with --with-main: do that after you have tested version/v1 and merged it.
+# Pushes develop/test/version/* and candidate tags (never --force, never deletes remote branches),
+# then sets branch protection when `gh` is available. main, the final tags and the v1.0.0 release
+# go out only with --with-main: use it after you have tested version/v1 and merged it into main.
 #
 # Usage: scripts/publish_to_github.sh [--yes] [--dry-run] [--with-main]
 #   --yes        do not prompt before each step
@@ -25,7 +25,7 @@ for arg in "$@"; do
     --yes) YES=1 ;;
     --dry-run) DRY=1 ;;
     --with-main) MAIN=1 ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (use --yes, --dry-run, --with-main)"; exit 2 ;;
   esac
 done
@@ -77,13 +77,30 @@ done < <(git for-each-ref --format='%(refname:short)' 'refs/heads/version/*')
 
 if [ "${#branches[@]}" -eq 0 ]; then
   warn "no branches to push"
-elif confirm "push branches: ${branches[*]} (and all tags) to $REMOTE?"; then
-  for b in "${branches[@]}"; do
-    git push "$REMOTE" "$b"
-    ok "pushed $b"
-  done
-  git push "$REMOTE" --tags
-  ok "pushed tags"
+else
+  tag_scope="all tags"
+  [ "$MAIN" -eq 1 ] || tag_scope="candidate tags (v*-*) only"
+  if confirm "push branches: ${branches[*]} (and $tag_scope) to $REMOTE?"; then
+    for b in "${branches[@]}"; do
+      git push "$REMOTE" "$b"
+      ok "pushed $b"
+    done
+    if [ "$MAIN" -eq 1 ]; then
+      git push "$REMOTE" --tags
+      ok "pushed tags"
+    else
+      # A final tag (v1.0.0) belongs to main's merge commit: it goes out only with --with-main.
+      candidates=()
+      while IFS= read -r t; do
+        [ -n "$t" ] && candidates+=("refs/tags/$t")
+      done < <(git tag -l 'v*-*')
+      if [ "${#candidates[@]}" -gt 0 ]; then
+        git push "$REMOTE" "${candidates[@]}"
+        ok "pushed candidate tags"
+      fi
+      warn "final tags (vX.Y.Z) are pushed only with --with-main"
+    fi
+  fi
 fi
 
 # Step 3: GitHub settings via gh --------------------------------------------------------------
@@ -99,6 +116,7 @@ if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
   done
   checks_json="[${checks_json%,}]"
   payload="{\"required_status_checks\":{\"strict\":false,\"checks\":${checks_json}},\"enforce_admins\":false,\"required_pull_request_reviews\":{\"required_approving_review_count\":0},\"restrictions\":null,\"allow_force_pushes\":false,\"allow_deletions\":false}"
+  warn "version/* lines: add a protection rule for the pattern version/* in Settings > Branches"
   for b in main develop; do
     if confirm "set branch protection on $b (PR required, 0 approvals, checks: ${CHECKS[*]})?"; then
       echo "$payload" | gh api -X PUT "repos/$REPO/branches/$b/protection" --input - >/dev/null \
@@ -107,7 +125,9 @@ if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     fi
   done
 
-  if git rev-parse -q --verify refs/tags/v1.0.0 >/dev/null; then
+  if [ "$MAIN" -eq 0 ]; then
+    warn "no GitHub release without --with-main (the release belongs to the tested main)"
+  elif git rev-parse -q --verify refs/tags/v1.0.0 >/dev/null; then
     if gh release view v1.0.0 --repo "$REPO" >/dev/null 2>&1; then
       ok "release v1.0.0 already exists"
     else
@@ -125,7 +145,7 @@ else
   warn "gh is missing or not authenticated. Manual steps:"
   cat <<MANUAL
   1. brew install gh && gh auth login   (then re-run this script), or in the GitHub UI:
-  2. Settings > Branches > add protection rules for 'main' and 'develop':
+  2. Settings > Branches > add protection rules for 'main', 'develop' and the pattern 'version/*':
        require a pull request (0 approvals), require status checks: ${CHECKS[*]},
        block force pushes, block deletions, do not enforce for admins.
   3. Releases > Draft a new release > tag v1.0.0, paste the [1.0.0] section of CHANGELOG.md.

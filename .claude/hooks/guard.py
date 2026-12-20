@@ -364,8 +364,14 @@ def current_branch(cwd: str) -> str:
 
 def _protected_branch_message(cwd: str) -> str:
     branch = current_branch(cwd)
-    if branch not in PROTECTED_BRANCHES and not branch.startswith(PROTECTED_PREFIXES):
+    folded = branch.casefold()  # macOS refs ignore case: Version/v1 moves version/v1
+    if folded not in PROTECTED_BRANCHES and not folded.startswith(PROTECTED_PREFIXES):
         return ""
+    if folded == "main":
+        return (
+            "direct commits to '" + branch + "' are not allowed. main only takes a version/vN "
+            "line (git merge --no-ff) after the maintainer has tested it and said OK."
+        )
     return (
         "direct commits to '" + branch + "' are not allowed. "
         "Create a feature/* or fix/* branch from it and merge it back with --no-ff."
