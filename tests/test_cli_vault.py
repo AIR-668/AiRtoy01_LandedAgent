@@ -1235,14 +1235,21 @@ def test_set_status_invalid_transition_panel(vault: VaultPaths, store: type[Fake
 
 
 def test_set_status_force(vault: VaultPaths, store: type[FakeStore]) -> None:
+    path = next(vault.jobs.glob("2026-12-10_Tailspin*.md"))
+    old = "- **2026-12-11**：状态 Applied → OA (manual override)"  # written before Stage 9
+    text = path.read_text(encoding="utf-8").replace(
+        "- **2026-12-11**：", f"{old}\n- **2026-12-11**：", 1
+    )
+    path.write_text(text, encoding="utf-8")
     result = run("vault", "set-status", TAILSPIN_ID, "Tailored", "--force", "--date", "2026-12-19")
     assert result.exit_code == 0, result.output
-    assert "(manual override)" in result.stdout
-    assert "跳过了状态机校验" in result.stdout
-    path = next(vault.jobs.glob("2026-12-10_Tailspin*.md"))
-    entry = timeline_entries(path.read_text(encoding="utf-8"))[0]
-    assert entry.text == "状态 OA → Tailored (manual override)"
-    assert store.calls[0]["note"] == "(manual override)"
+    assert "! 这次修改跳过了状态检查，时间线里已注明是手动改的。" in result.stdout
+    assert "manual override" not in result.stdout
+    content = path.read_text(encoding="utf-8")
+    entry = timeline_entries(content)[0]
+    assert entry.text == "状态 OA → Tailored（手动改，跳过了状态检查）"
+    assert store.calls[0]["note"] == "手动改，跳过了状态检查"
+    assert old in content  # history is never rewritten
 
 
 @pytest.mark.skipif(len(db.MIGRATIONS) < 2, reason="dedup_store migration v2 not in db.py yet")

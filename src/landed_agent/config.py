@@ -309,7 +309,8 @@ def _offset_zone(source: str, fixed: int | None = None) -> SystemZone:
     ``fixed``: the offset of a POSIX rule without daylight saving (exact when it is a whole hour).
     Otherwise the current local offset, never exact: such a zone has no daylight saving time.
     A half-hour offset (India, UTC+05:30) is rounded to the nearest hour, never exact either.
-    ``Etc/GMT+5`` is UTC−5 (POSIX signs).
+    ``Etc/GMT+5`` is UTC−5 (POSIX signs), so the note names the stand-in as ``UTC-05:00``.
+    The note is ``<cause>；<what to set>``: ``landed doctor`` shows the cause and its own fix.
     """
     if fixed is None:
         offset = datetime.now().astimezone().utcoffset()
@@ -322,11 +323,13 @@ def _offset_zone(source: str, fixed: int | None = None) -> SystemZone:
     name = "UTC" if hours == 0 else (_zone_key(f"Etc/GMT{-hours:+d}") or "UTC")
     sign, rest = ("+" if seconds >= 0 else "-"), abs(seconds)
     shown = f"UTC{sign}{rest // 3600:02d}:{rest % 3600 // 60:02d}"
-    if fixed is not None and (0 if name == "UTC" else hours * 3600) == seconds:
+    stand_in = 0 if name == "UTC" else hours
+    if fixed is not None and stand_in * 3600 == seconds:
         return SystemZone(name, source, exact=True, note=None)  # e.g. CST-8 is Etc/GMT-8
     if seconds % 3600:
+        used = f"UTC{'+' if stand_in >= 0 else '-'}{abs(stand_in):02d}:00"  # not Etc/GMT-6
         note = (
-            f"本机时区（{shown}）不是整小时，暂按 {name} 计算，「今天」在午夜前后可能差半小时；"
+            f"本机时区（{shown}）不是整小时，暂按 {used} 计算，「今天」在午夜前后可能差半小时；"
             "在 `.env` 里设置 LANDED_TIMEZONE（例如 `LANDED_TIMEZONE=Asia/Kolkata`）。"
         )
     else:

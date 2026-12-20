@@ -474,12 +474,12 @@ def _default_scrape_fn() -> ScrapeFn:
         from jobspy import scrape_jobs  # noqa: PLC0415 - optional `scout` extra
     except ImportError as exc:  # pragma: no cover - the dev environment has the extra
         raise ConfigError(
-            "没有安装 python-jobspy，无法抓取岗位。",
-            why="缺少可选依赖 `scout`（`python-jobspy` 包）。",
+            "没有安装可选组件 scout（岗位抓取），无法抓取岗位。",
+            why="只运行 `uv sync` 时不会装上它，`scripts/setup.sh` 会装全部可选组件。",
             fix="运行 `uv sync --extra scout`（或 `uv sync --all-extras`），"
             "再用 `landed scout run --dry-run` 预览一次（不写笔记）。",
             code="missing_dependency",
-            title="缺少抓取组件",
+            title="缺少岗位抓取组件",
         ) from exc
     fn: ScrapeFn = scrape_jobs
     return fn
@@ -570,7 +570,7 @@ class _RateLimiter:
 def _invalid_args(exc: ValueError) -> ConfigError:
     return ConfigError(
         "求职偏好里的搜索参数无效，没有开始抓取。",
-        why=f"python-jobspy：{_safe_message(str(exc))}",
+        why=f"岗位抓取组件不接受这些参数：{_safe_message(str(exc))}",
         fix="检查 `Job_Preferences.md` 的 `search.country_indeed`、`hours_old`、`sites`，"
         "然后运行 `landed scout run --dry-run`。",
         title="搜索参数无效",
@@ -901,7 +901,8 @@ def load_raw_jobs(path: Path) -> list[RawJob]:
             field = ".".join(str(p) for p in first.get("loc", ()))
             raise SchemaValidationError(
                 f"`{path.name}` 第 {index + 1} 条岗位格式不对（`{field}`：{first.get('msg')}）。",
-                why="这里需要 `landed scout run` 写出的 RawJob，或 python-jobspy 的结果行。",
+                why="这里需要 `landed scout run` 写出的 raw 岗位文件"
+                "（或岗位抓取组件原样输出的岗位）。",
                 fix="重新运行 `landed scout run` 生成 raw 文件，或对照 docs/dev/INTERFACES.md §5。",
                 title="岗位文件格式不对",
                 details={"path": str(path), "index": index, "field": field},
