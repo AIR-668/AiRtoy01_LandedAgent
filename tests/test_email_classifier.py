@@ -1169,3 +1169,367 @@ def test_a_chinese_offer_to_someone_else_next_to_congratulations_is_a_conflict(
 def test_a_chinese_role_given_to_someone_else_is_a_rejection(snippet: str) -> None:
     result = classify_rules(msg("面试结果", snippet), today=TODAY)
     assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+
+
+# ── docs accuracy pass (s10): a phone-screen invitation next to a rejection or an offer ─────
+
+#: An explicit invitation to a phone screen / phone screening / screening call / phone interview.
+PHONE_INVITES = [
+    "We'd like to invite you to a phone screen for the Backend Engineer role.",
+    "We'd like to invite you to a phone interview for the Backend Engineer role.",
+    "We'd like to invite you to a 30-minute screening call for the Backend Engineer role.",
+    "We'd like to invite you to a phone screening with the hiring team next week.",
+    "We'd like to extend an invitation to a phone screen for the Backend Engineer role.",
+]
+OTHER_REJECTION = (
+    "Unfortunately, we will not be moving forward with your other application for the Data "
+    "Engineer role."
+)
+OTHER_OFFER = "We're delighted to extend you an offer for the Data Engineer role!"
+
+
+@pytest.mark.parametrize("invite", PHONE_INVITES)
+def test_a_phone_screen_invite_next_to_a_rejection_is_a_conflict(invite: str) -> None:
+    """Docs pass: "invite you to a phone screen … Unfortunately … your other application" was a
+    rejection (0.94) and got applied as Rejected: `interview_invite.invite` did not read "phone
+    screen", and the `phone` rule alone is only a mention. Now a human decides."""
+    snippet = f"{invite} {OTHER_REJECTION}"
+    result = classify_rules(msg("Update on your applications", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("rejection", "interview_invite"), result
+    assert result.confidence <= 0.5 and result.rule_confirmed is False
+    assert CONFLICT_REASON in result.reasons
+
+
+@pytest.mark.parametrize("invite", PHONE_INVITES)
+def test_a_phone_screen_invite_next_to_an_offer_is_a_conflict(invite: str) -> None:
+    result = classify_rules(msg("Your applications", f"{OTHER_OFFER} {invite}"), today=TODAY)
+    assert (result.category, result.conflict) == ("offer", "interview_invite"), result
+    assert result.confidence <= 0.5 and result.rule_confirmed is False
+    assert CONFLICT_REASON in result.reasons
+
+
+@pytest.mark.parametrize(
+    ("invite", "category", "confidence"),
+    [
+        # what the rules made of these before the docs pass, unchanged
+        (PHONE_INVITES[0], "interview_invite", 0.9),
+        (PHONE_INVITES[1], "interview_invite", 0.94),
+        (PHONE_INVITES[2], "other", 0.3),
+        (PHONE_INVITES[3], "other", 0.3),
+        (PHONE_INVITES[4], "interview_invite", 0.9),
+    ],
+)
+def test_a_phone_screen_invite_alone_is_classified_as_before(
+    invite: str, category: str, confidence: float
+) -> None:
+    """The phone-screen invitation only stops a rejection / offer from winning; on its own it
+    scores nothing, so a mail without a rejection or an offer is classified as before."""
+    result = classify_rules(msg("Next steps", invite), today=TODAY)
+    assert (result.category, result.confidence, result.conflict) == (category, confidence, None)
+    assert CONFLICT_REASON not in result.reasons
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "Thank you for taking the time for the phone screen last week. Unfortunately, we will "
+        "not move forward with your application.",
+        "Thank you for taking the time to join the phone interview. Unfortunately, we will not "
+        "be moving forward with your application.",
+        "Thanks for the screening call on Monday. We regret to inform you that we will not "
+        "continue with your application.",
+        "We enjoyed our phone call last week. Unfortunately, we have decided to move forward "
+        "with other candidates.",
+        "We invited you to a phone screen last month; unfortunately, the position has now "
+        "been filled.",
+        "Thank you for accepting our invitation to the phone screen. Unfortunately, we will not "
+        "move forward.",
+        "We may invite you to a phone screen for future openings. Unfortunately, we will not "
+        "move forward with this application.",
+        "Unfortunately, we will not move forward. We will not invite you to a phone screen.",
+        "Unfortunately, we will not move forward with this application. Should another role "
+        "open up, we'd be glad to invite you to a phone screen.",
+        "Unfortunately, we will not move forward with this application. We would be happy to "
+        "invite you to a phone screen if a similar position opens.",
+        "Unfortunately, we will not be moving forward with your application. We'd like to "
+        "invite you to a short phone screen to share feedback.",
+    ],
+)
+def test_a_rejection_that_mentions_an_earlier_phone_screen_is_still_a_rejection(
+    snippet: str,
+) -> None:
+    result = classify_rules(msg("Update on your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+    assert result.confidence >= 0.75
+    assert CONFLICT_REASON not in result.reasons
+
+
+def test_a_phone_call_about_the_offer_is_still_an_offer() -> None:
+    snippet = (
+        "We're delighted to extend you an offer for the Backend Engineer role! We'd like to "
+        "invite you to a short phone screening to walk through the offer details."
+    )
+    result = classify_rules(msg("Your offer", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("offer", None), result
+    assert CONFLICT_REASON not in result.reasons
+
+
+GLOBEX_TALENT = "Globex Logistics Talent <talent@globex.example>"
+#: Mails the docs pass first misread (code review, s10), with what the rules made of them before
+#: it: a mere mention of a screening call, a call that is no interview, a background screening,
+#: a call to share feedback or to walk through the offer.
+AS_BEFORE = [
+    # a confirmation that describes the process
+    (
+        GLOBEX_TALENT,
+        "We received your application",
+        "We have received your application for the Backend Engineer, Routing Platform role. If "
+        "your background is a match, the first step is a 20-minute screening call.",
+        "confirmation",
+        0.9,
+    ),
+    (
+        "Woodgrove Bank Careers <careers@woodgrove.example>",
+        "Thank you for applying",
+        "Thank you for applying to Woodgrove Bank. We have received your application; the next "
+        "step will be a phone screening.",
+        "confirmation",
+        0.94,
+    ),
+    (
+        None,
+        "Application received",
+        "Thank you for applying. We have received your application. Selected candidates are "
+        "invited to a phone screening.",
+        "confirmation",
+        0.94,
+    ),
+    (
+        None,
+        "Application received",
+        "Thank you for applying. We have received your application. Shortlisted candidates are "
+        "invited to a screening call.",
+        "confirmation",
+        0.94,
+    ),
+    # outreach, info sessions and webinars
+    (
+        "Jordan Lee <jordan@globex.example>",
+        "Another team at Globex",
+        "Hi Avery, I came across your profile and I'd love to invite you for a quick call to "
+        "discuss a Staff Engineer opening on another team.",
+        "recruiter_outreach",
+        0.85,
+    ),
+    (
+        None,
+        "Staff Engineer opening",
+        "We'd like to invite you to a screening call about our Staff Engineer opening.",
+        "other",
+        0.3,
+    ),
+    (
+        None,
+        "Info session",
+        "We'd like to invite you to an info session call about life at Fabrikam.",
+        "other",
+        0.3,
+    ),
+    (
+        None,
+        "Meet our engineers",
+        "We invite you to a live call with our engineering leaders.",
+        "other",
+        0.3,
+    ),
+    (
+        "Globex Logistics <news@globex.example>",
+        "Globex Logistics December community update",
+        "Happy holidays from all of us! To close the year, we invite you to a live community call "
+        "on January 5 with our CTO.",
+        "other",
+        0.3,
+    ),
+    (
+        "Recruiting <jobs@fabrikam.example>",
+        "Next steps",
+        "We'd like to invite you for a call with the hiring manager next week.",
+        "other",
+        0.3,
+    ),
+    (None, "Your call", "Your screening call is confirmed for Tuesday at 10am.", "other", 0.3),
+    # background / pre-employment / drug screening
+    (
+        "Contoso Robotics <careers@contoso.example>",
+        "Next steps",
+        "Congratulations again! As a next step, we invite you to a background screening through "
+        "our vendor.",
+        "other",
+        0.3,
+    ),
+    (
+        None,
+        "Next steps",
+        "We invite you to a pre-employment screening with our partner.",
+        "other",
+        0.3,
+    ),
+    (None, "Next steps", "We invite you to a drug screening at the clinic.", "other", 0.3),
+    (
+        None,
+        "Next steps",
+        "We invite you to the background screening portal to complete your details.",
+        "other",
+        0.3,
+    ),
+    # a call to share feedback or to walk through the offer
+    (
+        None,
+        "Update on your application",
+        "Unfortunately, we will not be moving forward with your application. We would like to "
+        "invite you to a short call to share feedback.",
+        "rejection",
+        0.94,
+    ),
+    (
+        None,
+        "Update on your application",
+        "Unfortunately, we will not be moving forward with your application. We'd like to invite "
+        "you to a feedback call.",
+        "rejection",
+        0.94,
+    ),
+    (
+        None,
+        "Update on your application",
+        "Unfortunately, we will not be moving forward with your application. We'd be happy to "
+        "invite you to a brief call if you would like feedback.",
+        "rejection",
+        0.94,
+    ),
+    (
+        None,
+        "Your offer",
+        "We're delighted to extend you an offer for the Backend Engineer role! We'd like to "
+        "invite you to a call to walk through the offer details.",
+        "offer",
+        0.94,
+    ),
+    (
+        None,
+        "Update on your application",
+        "If you have any questions, we invite you to call us. Unfortunately, we will not move "
+        "forward with your application.",
+        "rejection",
+        0.94,
+    ),
+]
+
+
+@pytest.mark.parametrize(("sender", "subject", "snippet", "category", "confidence"), AS_BEFORE)
+def test_mails_that_only_mention_a_screen_or_a_call_are_classified_as_before(
+    sender: str | None, subject: str, snippet: str, category: str, confidence: float
+) -> None:
+    kwargs = {"sender": sender} if sender else {}
+    result = classify_rules(msg(subject, snippet, **kwargs), today=TODAY)
+    assert (result.category, result.confidence, result.conflict) == (category, confidence, None)
+    assert result.phone_screen is False and CONFLICT_REASON not in result.reasons
+
+
+# ── docs accuracy pass (s10), code re-review: replies, quotes, far negations, the process ─────
+
+REPLY_REJECTION = (
+    "Thank you for your time. Unfortunately, we will not be moving forward with your application."
+)
+REPLY_OFFER = "We're delighted to extend you an offer for the Backend Engineer role!"
+EARLIER_INVITE = "Hi Avery, we'd like to invite you to a phone screen next week."
+REPLY_SUBJECTS = [
+    "Re: Invitation to a phone screen with Fabrikam AI",
+    "RE: Invitation to a 30-minute phone screen",
+    "Re: We'd like to invite you to a phone screen",
+    "Fwd: Invitation to a screening call",
+]
+QUOTED_INVITES = [
+    "On Mon, Dec 14, 2026 at 9:00 AM Jordan Lee <jordan@tailspin.example> wrote: > "
+    f"{EARLIER_INVITE}",
+    f"On Mon, Dec 14, 2026, Jordan Lee wrote:\n> {EARLIER_INVITE}",
+    f"---------- Forwarded message ---------- From: Jordan Lee {EARLIER_INVITE}",
+    f"Begin forwarded message: From: Jordan Lee {EARLIER_INVITE}",
+    "-----Original Message----- From: Jordan Lee Sent: Monday, December 14, 2026 9:00 AM "
+    f"Subject: Next steps {EARLIER_INVITE}",
+    "From: Jordan Lee <jordan@fabrikam.example> Sent: Monday, December 14, 2026 9:00 AM To: Avery "
+    f"Subject: Next steps {EARLIER_INVITE}",
+    "Jane From: Jane Doe <jane@globex.example> Date: Monday, December 14, 2026 at 9:00 AM "
+    "Subject: Invitation to a phone screen",
+    f"> {EARLIER_INVITE}",
+    f"\n> {EARLIER_INVITE}",
+]
+
+
+@pytest.mark.parametrize("subject", REPLY_SUBJECTS)
+@pytest.mark.parametrize(
+    ("snippet", "category"), [(REPLY_REJECTION, "rejection"), (REPLY_OFFER, "offer")]
+)
+def test_a_reply_to_a_phone_screen_invite_is_not_an_invite(
+    subject: str, snippet: str, category: str
+) -> None:
+    """Code re-review: the subject of a reply ("Re: Invitation to a phone screen") made a plain
+    rejection / offer a conflict. The invitation check reads the snippet only."""
+    result = classify_rules(msg(subject, snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == (category, None, True)
+    assert result.confidence >= 0.9
+
+
+@pytest.mark.parametrize("quote", QUOTED_INVITES)
+@pytest.mark.parametrize(
+    ("head", "category"),
+    [("Unfortunately, we will not be moving forward.", "rejection"), (REPLY_OFFER, "offer")],
+)
+def test_a_quoted_phone_screen_invite_is_not_an_invite(
+    quote: str, head: str, category: str
+) -> None:
+    """… and a quoted or forwarded earlier invitation did the same: only the text before the
+    first quote marker counts."""
+    result = classify_rules(msg("Re: Next steps", f"{head} {quote}"), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == (category, None, True)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        f"{EARLIER_INVITE} Unfortunately, we will not be moving forward with your other "
+        "application for the Data role. On Mon, Dec 14, 2026 Jordan wrote: > Thanks for applying",
+        f"{EARLIER_INVITE} Unfortunately, we will not be moving forward with your other "
+        "application for the Data role. Best, Jordan Lee | Recruiter | 555-0142",
+    ],
+)
+def test_a_phone_screen_invite_above_the_quote_is_still_a_conflict(snippet: str) -> None:
+    result = classify_rules(msg("Re: Your applications", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("rejection", "interview_invite"), result
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # a negation earlier in the sentence, or right after "an invitation to …"
+        "Unfortunately, you were not selected to receive an invitation to a phone screen.",
+        "Unfortunately, we will not move forward with your application. No invitation to a phone "
+        "screen will be sent.",
+        "Unfortunately, we will not move forward. We are not able at this time to invite you to a "
+        "phone screen.",
+        "Unfortunately, we will not move forward. We won't be sending an invitation to a phone "
+        "screen.",
+        "Unfortunately, we will not move forward. An invitation to a phone screen will not be "
+        "sent.",
+        # the process described, not an invitation
+        "Unfortunately, we will not be moving forward with your application. Our process: we "
+        "invite you to a phone screen, then a virtual onsite.",
+        "Unfortunately, we will not move forward. Typically we invite you to a phone screen first.",
+        "Unfortunately, we will not move forward. Next steps include an invitation to a phone "
+        "screen for shortlisted candidates.",
+    ],
+)
+def test_a_negated_or_described_phone_screen_invite_is_still_a_rejection(snippet: str) -> None:
+    result = classify_rules(msg("Update on your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+    assert CONFLICT_REASON not in result.reasons

@@ -144,6 +144,41 @@ def test_dry_run_narrow_terminals(
         assert "地点" in out and "Seattle, WA" in out
 
 
+def test_a_long_dry_run_list_names_the_command_for_every_candidate(
+    vault: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Docs pass review: 「命令里加 --json」 sent people to `landed scout run … --json` (exit 2:
+    --json goes before the subcommand). The hint is the dry run itself with `--json` in place;
+    a dry run writes and marks nothing, so running it again is safe."""
+    data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    first = data["rows"][0]
+    data["rows"] = [
+        {
+            **first,
+            "id": f"li-{i}",
+            "job_url": f"https://www.example.com/jobs/contoso/{i}",
+            "job_url_direct": f"https://jobs.example.com/contoso/{i}/apply",
+            "company": f"Contoso Unit {i:02d}",
+        }
+        for i in range(13)
+    ]
+    (tmp_path / "rows.json").write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    result = run("scout", "run", "--dry-run", "--fixture", "rows.json", "--limit", "50")
+    assert result.exit_code == 0, result.output
+    out = result.stdout
+    assert "待评分的新岗位（13）" in out and "Contoso Unit 09" in out and "Unit 10" not in out
+    listing = "landed --json scout run --dry-run --fixture rows.json --limit 50"
+    assert (
+        f"  还有 3 个没列出；看完整列表运行 {listing}（仍是试运行：不写笔记、不标记已处理）\n"
+    ) in out
+    assert no_trailing_spaces(out)
+    again = run(*shlex.split(listing)[1:])
+    assert again.exit_code == 0, again.output
+    assert len(json.loads(again.stdout)["candidates"]) == 13
+    assert not vault.db_path.exists()  # neither run marked anything as seen
+
+
 def test_dry_run_ascii_fallback(vault: Settings) -> None:
     env = {**ENV, "LANDED_ASCII": "1"}
     result = CliRunner().invoke(

@@ -1168,3 +1168,23 @@ def test_ats_notes_wrap_under_their_text(
         start = next(i for i, line in enumerate(lines) if line.startswith(f"i {label}"))
         rest = lines[start + 1 :]
         assert rest and rest[0].startswith("  ") and rest[0].strip(), lines
+
+
+# ── docs accuracy pass (s10) ─────────────────────────────────────────────────────────────────
+
+
+def test_the_missing_pdf_fix_is_a_command_that_can_be_pasted(
+    vault: VaultPaths, tmp_path: Path
+) -> None:
+    """Docs pass: the fix said `landed resume build …`, a literal "…" (pasted, it is a draft
+    file called "…"). It names the arguments like the other `resume build` fixes, with the one
+    unquoted placeholder last."""
+    from tests.test_cli import placeholder_problem
+
+    result, data = run_json("resume", "preview", str(tmp_path / "missing.pdf"))
+    assert result.exit_code == 1
+    fix = data["error"]["fix"]
+    command = "landed resume build --job <job_id> <草稿.json>"
+    assert fix == f"先运行 `{command}`，或照它「下一步」里的命令复制路径。"
+    assert "…" not in fix
+    assert placeholder_problem(command) is None
