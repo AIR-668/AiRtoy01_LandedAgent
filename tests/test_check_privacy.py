@@ -295,6 +295,69 @@ def test_committed_fixtures_and_templates_pass() -> None:
     assert cp.run(str(p) for p in files) == []
 
 
+# ── home folders with a user name ────────────────────────────────────────────
+HOME = "home folder with a real-looking user name"
+# Real-looking names are assembled at runtime so this file passes its own scan.
+MAC_HOME = "/" + "Users" + "/" + "jdoe"
+LINUX_HOME = "/" + "home" + "/" + "avery"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        MAC_HOME + "/Documents/landed",
+        LINUX_HOME + "/.config/landed",
+        "cd " + MAC_HOME,
+        '"' + MAC_HOME + '/vault"',
+        "(" + LINUX_HOME + ")",
+        "`" + MAC_HOME + "/x`",
+    ],
+)
+def test_home_folder_with_a_user_name_blocked(text: str) -> None:
+    assert rules(text) == [HOME]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/Users/someone/vault",
+        "/Users/me/Documents",
+        "/Users/x/a",
+        "/home/a/b",
+        "/Users/example/vault",
+        "/home/you/.landed",
+        "/Users/<name>/Library",
+        "/Users/USER/x",
+        "/home/$USER/x",
+        "/home/${USER}/x",
+        "/home/user/project",
+        "/Users/<user>/vault",
+        "/Users/Shared/landed",
+        "/home/runner/work/landed",
+        "~/Documents/vault",
+        "https://example.com/home/jdoe/page",
+        "src/home/jdoe/x",
+        "/home/",
+    ],
+)
+def test_home_folder_placeholders_allowed(text: str) -> None:
+    assert rules(text) == []
+
+
+def test_home_folder_rule_skips_excluded_docs_lockfiles_and_privacy_allow(
+    tmp_path: Path,
+) -> None:
+    line = "see " + MAC_HOME + "/vault"
+    for rel in sorted(cp.HOME_PATH_EXCLUDED):
+        assert rules(line, rel=rel) == [], rel
+    assert {"docs/DESIGN.md", "docs/ROADMAP_v1.0.0.md"} == cp.HOME_PATH_EXCLUDED
+    assert rules(line, rel="docs/dev/INTERFACES.md") == [HOME]
+    assert rules(line + "  # privacy-allow") == []
+    lock = tmp_path / "uv.lock"
+    lock.write_text(line + "\n", encoding="utf-8")
+    assert cp.scan_file(lock, "uv.lock") == []
+
+
 # ── escape hatch: PII only, never secrets ────────────────────────────────────
 def test_privacy_allow_skips_pii_on_that_line() -> None:
     assert rules("mail " + REAL_EMAIL + "  # privacy-allow") == []

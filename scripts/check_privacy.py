@@ -21,13 +21,17 @@ Content rules, applied to every file that decodes as text:
   * key-like secrets (OpenAI, GitHub, Slack, Discord, Feishu, Telegram, Google, Tavily,
     AWS, private key blocks) -- in every file, lockfiles included;
   * real-looking e-mail addresses and phone numbers (NANP, E.164, Chinese mobile,
-    trunk-0 landlines) -- in every text file except lockfiles (``uv.lock`` ...).
+    trunk-0 landlines) -- in every text file except lockfiles (``uv.lock`` ...);
+  * a home folder with a real-looking user name (``/Users/<name>/``, ``/home/<name>/``) -- same
+    files, except the planning docs in ``HOME_PATH_EXCLUDED``; placeholder names such as
+    ``someone``, ``me``, ``<name>``, ``$USER`` / ``${USER}``, and the shared and CI folders
+    ``/Users/Shared`` and ``/home/runner``, are fine (``HOME_PATH_ALLOWED_NAMES``).
 
 Allowlist: example.com/.org/.net, ``*.example`` e-mails, ``noreply@anthropic.com``,
 ``users.noreply.github.com`` and the fictional ``555-01xx`` phone range.
 
-Escape hatch: a line containing ``privacy-allow`` skips the e-mail and phone rules for that
-line only; secret rules always apply (assemble test fakes at runtime instead).
+Escape hatch: a line containing ``privacy-allow`` skips the e-mail, phone and home-folder rules
+for that line only; secret rules always apply (assemble test fakes at runtime instead).
 
 Binary files are blocked because they cannot be scanned, except fonts/images in
 ``src/landed_agent/templates/resume/fonts/`` or ``docs/assets/`` and anything inside the
@@ -125,6 +129,31 @@ SECRET_RULES = (
     ("AWS access key id", _rx(r"\bAKIA[0-9A-Z]{16}\b")),
     ("Private key block", _rx(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----")),
 )
+
+# A home folder names its owner: /Users/<name>/ (macOS) and /home/<name>/ (Linux), also at the
+# end of a path (`cd /Users/<name>`). Not inside a longer path or URL (`…/src/home/x/`); the
+# name runs up to the next `/`, space, quote or bracket.
+HOME_PATH_RX = _rx(r"(?<![\w.~-])/(?:Users|home)/([^/\s\"'`)\]]+)")
+# Placeholders, plus the shared and CI folders (``/Users/Shared``, ``/home/runner``).
+HOME_PATH_ALLOWED_NAMES = {
+    "someone",
+    "me",
+    "x",
+    "a",
+    "example",
+    "you",
+    "user",
+    "<name>",
+    "<user>",
+    "USER",
+    "$USER",
+    "${USER}",
+    "Shared",
+    "runner",
+}
+# Planning docs written before this rule, whose examples are kept as they were (DESIGN.md and
+# the v1.0.0 roadmap quote paths from the design discussion); everything else is scanned.
+HOME_PATH_EXCLUDED = {"docs/DESIGN.md", "docs/ROADMAP_v1.0.0.md"}
 
 EMAIL_RX = _rx(r"(?<![\w.%+-])([A-Za-z0-9][A-Za-z0-9._%+-]*)@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b")
 ALLOWED_EMAIL_DOMAINS = {"example.com", "example.org", "example.net", "users.noreply.github.com"}
@@ -342,6 +371,7 @@ def _binary_allowed(rel: str) -> bool:
 def check_text(rel: str, text: str, scan_pii: bool = True) -> list[Finding]:
     """Scan decoded text; pure function used by the file scanner and the tests."""
     out: list[Finding] = []
+    scan_home = scan_pii and _normalise(rel) not in HOME_PATH_EXCLUDED
     for lineno, line in enumerate(text.splitlines(), start=1):
         for label, rx in SECRET_RULES:
             if rx.search(line):
@@ -378,6 +408,18 @@ def check_text(rel: str, text: str, scan_pii: bool = True) -> list[Finding]:
             )
             for _ in _real_phones(line)
         )
+        if scan_home:
+            out.extend(
+                Finding(
+                    rel,
+                    lineno,
+                    "home folder with a real-looking user name",
+                    "write `~/…` or a placeholder such as `/Users/someone/…` instead "
+                    f"(or append `{ESCAPE_MARKER}`).",
+                )
+                for m in HOME_PATH_RX.finditer(line)
+                if m.group(1) not in HOME_PATH_ALLOWED_NAMES
+            )
     return out
 
 
