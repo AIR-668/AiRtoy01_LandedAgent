@@ -543,9 +543,9 @@ def test_forced_transition_is_marked(vault: VaultPaths) -> None:
     assert record.job.status is JobStatus.TAILORED
     assert _timeline(job_path(vault))[0] == (
         date(2026, 12, 19),
-        "状态 OA → Tailored（误操作纠正） (manual override)",
+        "状态 OA → Tailored（误操作纠正；手动改，跳过了状态检查）",
     )
-    assert sink.calls[0]["note"] == "误操作纠正 (manual override)"
+    assert sink.calls[0]["note"] == "误操作纠正；手动改，跳过了状态检查"
     # force on a legal transition is not an override
     v.set_status(vault, TAILSPIN_ID, JobStatus.APPLIED, day=date(2026, 12, 19), force=True)
     assert _timeline(job_path(vault))[0] == (date(2026, 12, 19), "状态 Tailored → Applied")

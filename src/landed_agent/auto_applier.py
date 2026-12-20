@@ -203,6 +203,8 @@ _JD_LIMIT = 6_000
 _DRAFT_FACTS = 3
 _LLM_FACTS = 40
 _SESSION_VERSION = 1
+#: A submit whose "applied" mark did not reach the local database (the status still guards).
+_UNRECORDED = "投递记录没有写进本地数据库（{}）：之后按岗位状态防止重复投递。"
 _LOOPBACK_NAMES = frozenset({"localhost", "localhost.localdomain"})
 _STOPWORDS = frozenset(
     [
@@ -1920,9 +1922,9 @@ def preflight(
         checks.append(
             PreflightCheck(
                 key="dedup",
-                label="去重库",
+                label="投递记录",
                 ok=not applied,
-                detail="已记录为投递过" if applied else "没有投递记录",
+                detail="已记为投递过" if applied else "还没有投递过",
                 fix=f"不会重复投递。用 `landed vault show {job.job_id}` 查看投递记录。"
                 if applied
                 else "",
@@ -3664,7 +3666,7 @@ def _record_submitted(
     try:
         store.mark_applied(job.job_id, applied_at=moment)
     except Exception as exc:
-        warnings.append(f"去重库没有记录（{type(exc).__name__}）：之后 preflight 仍按状态防重复。")
+        warnings.append(_UNRECORDED.format(type(exc).__name__))
     folder = vault.receipts / job.job_id
     png = folder / RECEIPT_PNG
     txt = folder / RECEIPT_TXT
@@ -4033,7 +4035,7 @@ def resolve_application(
                 try:
                     active.mark_applied(job_id, applied_at=moment)
                 except Exception as exc:
-                    warnings.append(f"去重库没有记录（{type(exc).__name__}）：之后按状态防重复。")
+                    warnings.append(_UNRECORDED.format(type(exc).__name__))
                 if record.job.status is JobStatus.TAILORED:
                     record = vault_io.set_status(
                         vault,
@@ -4108,7 +4110,7 @@ def _submit_proof(
         return f"岗位状态 {job.status.value}"
     active = store or DedupStore(settings.db_path)
     try:
-        return "去重库的投递记录" if active.is_applied(job.job_id) else None
+        return "本地数据库里的投递记录" if active.is_applied(job.job_id) else None
     finally:
         if store is None and isinstance(active, DedupStore):
             active.close()
@@ -4236,7 +4238,7 @@ def _finish_submitted(
                 if not active.is_applied(job.job_id):
                     active.mark_applied(job.job_id, applied_at=moment)
             except Exception as exc:
-                warnings.append(f"去重库没有记录（{type(exc).__name__}）：之后按状态防重复。")
+                warnings.append(_UNRECORDED.format(type(exc).__name__))
             if shown_receipt and not job.receipt:
                 try:
                     vault_io.update_job(vault, str(record.path), receipt=f"[[{shown_receipt}]]")

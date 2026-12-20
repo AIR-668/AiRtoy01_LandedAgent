@@ -20,11 +20,16 @@ from landed_agent.ui import STATUS_TOKENS
 
 __all__ = [
     "ALLOWED_TRANSITIONS",
+    "MANUAL_OVERRIDE",
     "allowed_targets",
     "can_transition",
     "check_transition",
     "status_label",
 ]
+
+#: What the timeline and the status history add to a change ``--force`` pushed through
+#: (one wording everywhere). Notes written before Stage 9 keep the old ``(manual override)``.
+MANUAL_OVERRIDE = "手动改，跳过了状态检查"
 
 _S = JobStatus
 _EXITS = frozenset({_S.REJECTED, _S.GHOSTED})
@@ -76,7 +81,7 @@ def check_transition(current: JobStatus, target: JobStatus, *, force: bool = Fal
     Args:
         current: Status the job is in now.
         target: Requested status.
-        force: Manual override; callers must record it (the timeline marks it "(manual override)").
+        force: Manual override; callers must record it (the timeline adds :data:`MANUAL_OVERRIDE`).
     """
     if force or can_transition(current, target):
         return
@@ -88,7 +93,7 @@ def check_transition(current: JobStatus, target: JobStatus, *, force: bool = Fal
         why=f"{status_label(current)} 只能流转到：{readable}",
         fix=(
             "改成上面列出的状态之一；如果确实需要（例如手动纠错），"
-            "加上 --force，时间线会记录为 (manual override)"
+            f"加上 --force，时间线会注明「{MANUAL_OVERRIDE}」"
         ),
         details={
             "from": current.value,

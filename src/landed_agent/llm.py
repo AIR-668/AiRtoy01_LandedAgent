@@ -624,7 +624,7 @@ class LLMClient:
             raise ExternalServiceError(
                 "模型返回的结果不符合预期的结构，这次调用的花费已记账。",
                 why=f"返回的 JSON 有 {exc.error_count()} 处缺少字段或类型不对。",
-                fix="重试一次；如果反复出现，检查提示词和 schema 是否一致，或换用更强的模型。",
+                fix="重试一次；如果反复出现，把 `.env` 里的 OPENAI_MODEL_CHEAP 改成更强的模型。",
                 details={"model": model, "purpose": purpose, "errors": exc.error_count()},
                 title="模型没有给出可用的结果",
             ) from exc

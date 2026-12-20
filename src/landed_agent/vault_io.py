@@ -63,7 +63,7 @@ from landed_agent.schemas import (
     single_line,
     wikilink_target,
 )
-from landed_agent.state_machine import can_transition, check_transition
+from landed_agent.state_machine import MANUAL_OVERRIDE, can_transition, check_transition
 
 __all__ = [
     "COMPANY_JOBS_QUERY",
@@ -1671,7 +1671,8 @@ def _transition_error(
         hidden = "`" in note or has_control_characters(note)
         extra += ' --note "…"' if hidden else f" --note {shell_quote(note)}"
     forced = (
-        f"确实要改成 {target}（例如手动纠错）时加上 `--force`，时间线会记录为 (manual override)：\n"
+        f"确实要改成 {target}（例如手动纠错）时加上 `--force`，"
+        f"时间线会注明「{MANUAL_OVERRIDE}」：\n"
         f"{code_span(f'{command} {target} --force{extra}')}"
     )
     fix = (
@@ -1717,8 +1718,9 @@ def set_status(
     """Move a job to ``new_status`` (state machine checked) and record it in the timeline.
 
     Writes ``status`` (+ ``applied_date`` = ``day`` when entering Applied and it is empty) and the
-    timeline entry ``状态 Old → New（note）`` — plus `` (manual override)`` when ``force`` pushed
-    through an otherwise illegal transition — in one atomic write, then calls
+    timeline entry ``状态 Old → New（note）`` — ``状态 Old → New（note；手动改，跳过了状态检查）``
+    (:data:`~landed_agent.state_machine.MANUAL_OVERRIDE`) when ``force`` pushed through an
+    otherwise illegal transition — in one atomic write, then calls
     ``history.record_status``. The same status is a no-op: nothing is written or recorded.
     ``note`` is passed through :func:`safe_label` for the timeline (one line, no HTML, Dataview,
     Templater or wikilink syntax); the history row keeps the text as given.
@@ -1752,16 +1754,17 @@ def set_status(
     _apply_fields(doc, updated, fields)
     text = f"状态 {current.value} → {target.value}"
     shown_note = safe_label(note)  # typed or copied text: no HTML, Dataview or wikilink syntax
-    if shown_note:
-        text += f"（{shown_note}）"
-    if overridden:
-        text += " (manual override)"
+    remarks = [part for part in (shown_note, MANUAL_OVERRIDE if overridden else "") if part]
+    if remarks:
+        text += f"（{'；'.join(remarks)}）"
     content = _insert_timeline(doc.content, TimelineEntry(day=when, text=text))
     if content is not None:
         doc.content = content
     write_note(doc)
     if history is not None:
-        history_note = (note.strip() + " (manual override)").strip() if overridden else note.strip()
+        history_note = "；".join(
+            part for part in (note.strip(), MANUAL_OVERRIDE if overridden else "") if part
+        )
         try:
             history.record_status(
                 updated.job_id,
