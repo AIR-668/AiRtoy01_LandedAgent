@@ -61,7 +61,6 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-_NEXT = ui.NEXT_LABEL
 _FIX = ui.FIX_LABEL
 _INDENT = 2
 _CANDIDATES_SHOWN = 10
@@ -194,7 +193,7 @@ def _next_step(*parts: _Part, hints: Sequence[Sequence[_Part]] = ()) -> None:
     """``下一步：…`` (DESIGN_SYSTEM §7.4); only the command parts are styled as ``ld.cmd``, in the
     body and in each hint line."""
     shown = [_assemble(*hint) for hint in hints]
-    ui.print_next_step(_assemble(*parts), hints=shown, indent=_INDENT, label=_NEXT)
+    ui.print_next_step(_assemble(*parts), hints=shown, indent=_INDENT)
 
 
 def _level(level: str, message: str, *, indent: int = 0) -> None:

@@ -793,12 +793,13 @@ def print_next_step(
     *,
     hints: Sequence[Text | str] = (),
     indent: int = 2,
-    label: str = NEXT_LABEL,
+    context: str | None = None,
     console: Console | None = None,
 ) -> None:
     """``下一步：<body>`` (DESIGN_SYSTEM §7.4) indented ``indent``; wrapped lines and each muted
-    ``hint`` line up after the label. A ``str`` body or hint is plain text; style command parts
-    ``ld.cmd`` in a ``Text`` so they are never split.
+    ``hint`` line up after the label. A ``str`` body or hint is plain text in which backtick
+    code stays whole; style command parts ``ld.cmd`` in a ``Text`` so they are never split.
+    ``context`` names what the step is for in the label: ``下一步（简历母版等 2 项）：``.
 
     When a command of the body or a hint is too wide for the space after the label but fits two
     columns in, the label stands alone and the body and hints start on the next lines there
@@ -806,6 +807,11 @@ def print_next_step(
     either, the label stays and the command overflows whole on its own line.
     """
     out = console or get_console()
+    label = (
+        NEXT_LABEL
+        if context is None
+        else f"{NEXT_LABEL.removesuffix('：')}（{escape_controls(context)}）："
+    )
     lead = Text.assemble(" " * indent, (label, "ld.muted"))
     column = indent + cell_len(label)
     shown = body if isinstance(body, Text) else Text(escape_controls(body))

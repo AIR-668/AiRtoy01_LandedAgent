@@ -7,7 +7,9 @@ import shlex
 import shutil
 import socket
 import sqlite3
+import time
 import zoneinfo
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
@@ -16,8 +18,8 @@ from typing import Any
 import pytest
 from rich.cells import cell_len
 
-from landed_agent import doctor, vault_io
-from landed_agent.config import Settings, get_settings, reset_settings_cache
+from landed_agent import config, doctor, vault_io
+from landed_agent.config import Settings, SystemZone, get_settings, reset_settings_cache
 from landed_agent.doctor import Check, Probes, run_checks, summarize
 from landed_agent.errors import VaultError
 from landed_agent.llm import UsageLedger
@@ -44,6 +46,11 @@ def schedule_state(**overrides: Any) -> ScheduleStatus:
     return ScheduleStatus(**values)
 
 
+def named(zone: str) -> Callable[[], SystemZone]:
+    """A system-zone probe that found the IANA name ``zone`` (exact)."""
+    return lambda: SystemZone(zone, "TZ", exact=True, note=None)
+
+
 def probes(**overrides: Any) -> Probes:
     base = Probes(
         which=lambda name: f"/usr/local/bin/{name}",
@@ -55,7 +62,7 @@ def probes(**overrides: Any) -> Probes:
         developer_tools=lambda: True,
         home_uv=lambda: None,
         login_shell=lambda: "/bin/zsh",
-        system_zone=lambda: "America/Los_Angeles",
+        system_zone=named("America/Los_Angeles"),
         python_version=(3, 12, 1),
         platform_name="darwin",
     )
@@ -450,7 +457,7 @@ def test_uv_missing_from_a_fake_home_is_still_installed(
 
 
 def test_no_timezone_line_while_landed_timezone_is_the_default(vault: Path) -> None:
-    checks = checks_for(get_settings(), system_zone=lambda: "Asia/Shanghai")
+    checks = checks_for(get_settings(), system_zone=named("Asia/Shanghai"))
     assert "timezone" not in checks
 
 
@@ -459,7 +466,7 @@ def test_landed_timezone_in_env_file_that_differs_from_the_system_warns(
 ) -> None:
     (landed_home / ".env").write_text("LANDED_TIMEZONE=Asia/Shanghai\n", encoding="utf-8")
     reset_settings_cache()
-    check = checks_for(get_settings(), system_zone=lambda: "America/New_York")["timezone"]
+    check = checks_for(get_settings(), system_zone=named("America/New_York"))["timezone"]
     assert check.level == "warning" and check.group == "Automation" and check.name == "时区"
     assert (
         check.detail == "晨报日期按 LANDED_TIMEZONE（Asia/Shanghai），系统时区是 America/New_York"
@@ -475,7 +482,7 @@ def test_the_timezone_hint_fits_for_the_longest_zone_name(vault: Path, landed_ho
     (landed_home / ".env").write_text("LANDED_TIMEZONE=Asia/Shanghai\n", encoding="utf-8")
     reset_settings_cache()
     longest = max(zoneinfo.available_timezones(), key=len)
-    check = checks_for(get_settings(), system_zone=lambda: longest)["timezone"]
+    check = checks_for(get_settings(), system_zone=named(longest))["timezone"]
     assert check.hint == f"改成 LANDED_TIMEZONE={longest}"
     assert cell_len(check.hint) <= doctor.HINT_MAX_CELLS
 
@@ -486,7 +493,7 @@ def test_landed_timezone_from_the_shell_gives_the_export_line(
     """The shell's export wins over .env, so the fix is the export with the system zone."""
     monkeypatch.setenv("LANDED_TIMEZONE", "Europe/Berlin")
     reset_settings_cache()
-    check = checks_for(get_settings(), system_zone=lambda: "America/Los_Angeles")["timezone"]
+    check = checks_for(get_settings(), system_zone=named("America/Los_Angeles"))["timezone"]
     assert check.level == "warning"
     assert check.fix == "export LANDED_TIMEZONE=America/Los_Angeles"
     assert check.hint is not None and "删" not in check.hint and "unset" not in check.fix
@@ -499,21 +506,108 @@ def test_landed_timezone_equal_to_the_system_zone_is_fine(
 ) -> None:
     monkeypatch.setenv("LANDED_TIMEZONE", "America/New_York")
     reset_settings_cache()
-    check = checks_for(get_settings(), system_zone=lambda: system)["timezone"]
+    check = checks_for(get_settings(), system_zone=named(system))["timezone"]
     assert check.level == "success"
 
 
-def test_unknown_system_zone_gives_no_timezone_line(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.fixture
+def local_tz(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Callable[[str], None]]:
+    """Set a fake ``TZ`` for the C library too (``""``: UTC there, and no zone name for Landed);
+    ``/etc/localtime`` and ``/etc/timezone`` are files under tmp that do not exist. conftest pins
+    TZ, so it is set back afterwards."""
+    monkeypatch.setattr(config, "LOCALTIME_LINK", tmp_path / "localtime")
+    monkeypatch.setattr(config, "TIMEZONE_FILE", tmp_path / "timezone")
+
+    def use(value: str) -> None:
+        monkeypatch.setenv("TZ", value)
+        time.tzset()
+        reset_settings_cache()
+
+    yield use
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+
+
+@pytest.mark.parametrize(
+    ("tz", "said"),
+    [
+        pytest.param("IST-5:30", "UTC+05:30", id="half-hour offset (India)"),
+        pytest.param("PST8PDT,M3.2.0,M11.1.0", "夏令时", id="POSIX rule with daylight saving"),
+        pytest.param("", "没有找到本机时区的名字", id="no zone name"),
+    ],
+)
+def test_an_inexact_system_zone_asks_for_landed_timezone(
+    vault: Path, local_tz: Callable[[str], None], tz: str, said: str
 ) -> None:
-    monkeypatch.setenv("LANDED_TIMEZONE", "Asia/Tokyo")
+    """LANDED_TIMEZONE unset and only a whole-hour stand-in known: ! with the cause from the
+    zone's note (its 「在 .env 里设置…」 half would repeat the fix), and the .env line to add."""
+    local_tz(tz)
+    zone = config.detect_system_timezone()
+    assert not zone.exact and zone.note is not None
+    check = checks_for(get_settings(), system_zone=Probes().system_zone)["timezone"]
+    assert check.level == "warning" and check.group == "Automation" and check.name == "时区"
+    assert zone.note.startswith(check.detail + "；") and said in check.detail
+    assert "LANDED_TIMEZONE" not in check.detail and "Etc/" not in check.detail
+    assert check.fix == "open -e .env"
+    assert check.hint == "加一行 LANDED_TIMEZONE=America/Los_Angeles，换成你的时区"
+    assert cell_len(check.hint) <= doctor.HINT_MAX_CELLS
+
+
+@pytest.mark.parametrize("columns", [60, 80])
+def test_the_inexact_time_zone_row_stays_short(
+    vault: Path,
+    local_tz: Callable[[str], None],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    columns: int,
+) -> None:
+    """`TZ=IST-5:30`: the row says the stand-in as UTC+06:00 (Etc/GMT-6 reads as UTC−6) and, in
+    the full doctor layout, detail + fix + hint take 4 lines at 80 columns (6 at 60)."""
+    from landed_agent import cli_ops
+
+    local_tz("IST-5:30")
+    checks = checks_for(get_settings(), system_zone=Probes().system_zone)
+    assert checks["timezone"].detail == (
+        "本机时区（UTC+05:30）不是整小时，暂按 UTC+06:00 计算，「今天」在午夜前后可能差半小时"
+    )
+    monkeypatch.setenv("COLUMNS", str(columns))
+    monkeypatch.setenv("NO_COLOR", "1")
+    cli_ops._print_checks(list(checks.values()), doctor.summarize(list(checks.values())))
+    out = capsys.readouterr().out.splitlines()
+    first = next(n for n, line in enumerate(out) if line.startswith("  ! 时区"))
+    row = [out[first]]
+    for line in out[first + 1 :]:  # continuation, fix and hint lines are indented 6+
+        if not line.startswith(" " * 6):
+            break
+        row.append(line)
+    assert len(row) <= (6 if columns == 60 else 4), row
+    assert all(cell_len(line) <= columns for line in row), row
+
+
+@pytest.mark.parametrize("tz", ["Asia/Kolkata", ":Europe/Paris", "CST-8"])
+def test_an_exact_system_zone_gives_no_timezone_line(
+    vault: Path, local_tz: Callable[[str], None], tz: str
+) -> None:
+    """A zone name, or a POSIX rule with a fixed whole-hour offset: the default is right."""
+    local_tz(tz)
+    assert "timezone" not in checks_for(get_settings(), system_zone=Probes().system_zone)
+
+
+def test_landed_timezone_set_while_the_system_zone_is_inexact_gives_no_line(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, local_tz: Callable[[str], None]
+) -> None:
+    """The setting is what makes the dates right; a whole-hour stand-in is nothing to compare."""
+    local_tz("IST-5:30")
+    monkeypatch.setenv("LANDED_TIMEZONE", "Asia/Kolkata")
     reset_settings_cache()
-    assert "timezone" not in checks_for(get_settings(), system_zone=lambda: None)
+    assert "timezone" not in checks_for(get_settings(), system_zone=Probes().system_zone)
 
 
-def test_system_zone_probe_reads_tz(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TZ", ":Europe/Paris")
-    assert doctor.Probes().system_zone() == "Europe/Paris"
+def test_system_zone_probe_reads_tz(
+    monkeypatch: pytest.MonkeyPatch, local_tz: Callable[[str], None]
+) -> None:
+    local_tz(":Europe/Paris")
+    assert doctor.Probes().system_zone() == ("Europe/Paris", "TZ", True, None)
 
 
 def test_programs_the_scheduled_run_cannot_find_are_warnings(vault: Path) -> None:

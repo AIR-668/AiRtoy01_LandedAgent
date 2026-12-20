@@ -271,7 +271,7 @@ def test_status_with_nothing(landed_home: Path) -> None:
 def test_status_with_nothing_matches_doctor(landed_home: Path) -> None:
     """`gmail status` and `landed doctor` give the same level and words for an unset Gmail."""
     from landed_agent import doctor
-    from landed_agent.config import get_settings
+    from landed_agent.config import SystemZone, get_settings
 
     probes = doctor.Probes(
         which=lambda name: f"/usr/local/bin/{name}",
@@ -281,7 +281,7 @@ def test_status_with_nothing_matches_doctor(landed_home: Path) -> None:
         renderers=lambda: ["chromium"],
         developer_tools=lambda: True,
         home_uv=lambda: None,
-        system_zone=lambda: None,
+        system_zone=lambda: SystemZone("America/Los_Angeles", "TZ", exact=True, note=None),
         platform_name="linux",  # no launchd lookup
     )
     checks = doctor.run_checks(get_settings(), probes=probes, root=landed_home)

@@ -76,7 +76,9 @@ class SystemZone(NamedTuple): name: str; source: str; exact: bool; note: str | N
                                       # source: "TZ" | the /etc/localtime or /etc/timezone path |
                                       # "offset"; exact=False → `name` is only the nearest whole-hour
                                       # zone and `note` says why (half-hour offset, or no zone name:
-                                      # no DST) and to set LANDED_TIMEZONE (for doctor)
+                                      # no DST) and to set LANDED_TIMEZONE (for doctor):
+                                      # "<cause>；<what to set>", the stand-in written as a UTC
+                                      # offset ("暂按 UTC+06:00 计算", never Etc/GMT-6 = UTC+6)
 def detect_system_timezone() -> SystemZone   # stdlib only. TZ first (":Asia/Shanghai" too; a path
                                       # → the text after "zoneinfo/"; a POSIX rule without a DST
                                       # part — "UTC0", "CST-8" — → its fixed offset, exact when a
@@ -122,7 +124,8 @@ def break_offsets(text: Text | str, width: int, *, fold: bool = False) -> list[i
 def wrap_text(text: Text | str, width: int) -> list[Text]
 def print_hanging(prefix, body, *, indent: int, console=None) -> None   # continuation at `indent`
 def print_level(level, message: Text | str, *, indent=0, keep_newlines=True, console=None) -> None
-def print_next_step(body: Text | str, *, hints=(), indent=2, label=NEXT_LABEL, console=None) -> None
+def print_next_step(body: Text | str, *, hints=(), indent=2, context: str | None = None, console=None) -> None
+                                    # context="简历母版等 2 项" → label 「下一步（简历母版等 2 项）：」
 NEXT_LABEL = "下一步："   # DESIGN_SYSTEM §7.4 / §8.1; the error layout's aligned 「下一步」 is the only other form
 def no_style() -> bool    # NO_COLOR or LANDED_THEME=none: no styles at all (also for `--help`)
 ```
@@ -142,7 +145,8 @@ next-step lines all print through `print_hanging`. `print_next_step(body, hints=
 wrapped line of the body or a hint (a command span) is wider than the space after the label and
 everything fits at `indent + 2`, 「下一步：」 stands alone and the body and hints start on the next
 lines there; when it fits nowhere the label stays and the command overflows whole on its own
-line (DESIGN_SYSTEM §8.1).
+line (DESIGN_SYSTEM §8.1). Every command's 下一步 goes through it (vault, apply, prep, ops, scout,
+brief, gmail): no CLI builds the label itself.
 Untrusted text never reaches the terminal raw: `print_error` (title, what / why / fix, code,
 traceback), `print_warning`, `print_success`, `print_info` and the `emit` fallback table pass
 their text through `escape_controls` (C0, DEL, C1 and the bidi controls U+061C, U+200E, U+200F,
@@ -325,7 +329,8 @@ Offer → {Rejected}   (offer rescinded / declined)
 same status → same status: allowed no-op
 ```
 Anything else raises `InvalidTransitionError` whose `fix` lists the allowed targets and mentions
-`--force` (manual override, recorded in the timeline as "(manual override)").
+`--force` (manual override, recorded in the timeline as 「手动改，跳过了状态检查」,
+`state_machine.MANUAL_OVERRIDE`; entries written before Stage 9 keep their "(manual override)").
 
 ### 2.3 `01_Profile_Base/Master_Resume.md` (parsed into the Fact Bank)
 ```markdown
@@ -550,7 +555,8 @@ def set_status(vault, ref: str, new_status: JobStatus, *, note: str = "", day: d
                source: str = "manual", force: bool = False,
                history: StatusHistorySink | None = None) -> JobRecord
     # check_transition → status (+ applied_date when entering Applied and empty) → timeline
-    # "状态 Old → New（note）" (+ "(manual override)" when forced) → history.record_status(...)
+    # "状态 Old → New（note）" ("状态 Old → New（note；手动改，跳过了状态检查）" when forced; the
+    # history note likewise "note；手动改，跳过了状态检查") → history.record_status(...)
     # The timeline gets safe_label(note) (one line; no HTML, Dataview, Templater, wikilink, tag or
     # table syntax); the history row keeps the note as given. Existing entries are not rewritten.
 def ensure_company_note(vault, name: str, *, domains: Collection[str] = (), careers_url: str | None = None,
@@ -597,6 +603,8 @@ def export_tracker(vault: VaultPaths, *, out: Path | None = None, today: date | 
   status fills/fonts from `ui.STATUS_TOKENS` (+ label text, never color alone), tier fills, match-score
   data bar, deadline conditional formatting with `TODAY()` (overdue / ≤ 3 days / ≤ 7 days), clickable
   apply URL, an `obsidian://open?vault=<vault dir name>&file=<relative path>` link per row.
+  薪资 shows `schemas.salary_display(salary_range)` (`$185k–$240k`, as in `vault show`); the
+  note's text is never changed.
 - Sheet "漏斗统计": counts per status (all 9, zero rows included), stage conversion rates, a bar chart.
 - Atomic write; Excel is never read back.
 
@@ -1657,7 +1665,7 @@ Deviations from / additions to the contract above (all backwards-compatible):
     on a Discovered / Rejected / Ghosted job (no receipt, no dedup record) takes the normal
     path: `--not-submitted` writes the timeline line and moves the damaged file aside.
   - **The proof is named.** `_submit_proof` returns what proves the submit (存档的投递回执 /
-    岗位状态 X / 去重库的投递记录); `already_submitted.why` and the Applied timeline note name it
+    岗位状态 X / 本地数据库里的投递记录); `already_submitted.why` and the Applied timeline note name it
     instead of claiming a confirmation page (`already_submitted_error(..., why=)`,
     `_finish_submitted(..., reason=)`).
   - **A damaged session on a job already recorded** → `resolved: false`, `state: null`,
@@ -1904,8 +1912,8 @@ Deviations from / additions to the contract above (all backwards-compatible):
     detail being `load_preferences`' `what` (without backticks or 「，/scout 没有开始」) plus the
     same suffix, with the edit command and hint 「运行 landed scout run --dry-run 查看要改的地方」.
   - `Probes` adds `home_uv() -> Path | None` (uv in `~/.local/bin` or `~/.cargo/bin`),
-    `login_shell() -> str` (`$SHELL`) and `system_zone() -> str | None` (`TZ`, else the
-    `/etc/localtime` link). uv installed there but not on `PATH` is an error whose fix is the line
+    `login_shell() -> str` (`$SHELL`) and `system_zone() -> SystemZone`
+    (`config.detect_system_timezone`). uv installed there but not on `PATH` is an error whose fix is the line
     `setup.sh` prints: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source
     ~/.zshrc` (`~/.bash_profile` on macOS / `~/.bashrc` elsewhere for bash); curl-install only
     when uv is nowhere.
@@ -1915,7 +1923,14 @@ Deviations from / additions to the contract above (all backwards-compatible):
     July), else ! 「晨报日期按 LANDED_TIMEZONE（X），系统时区是 Y」 with fix `open -e <.env>` and
     hint 「改成 LANDED_TIMEZONE=<system zone>」 (the exact line; ≤ 56 cells for every IANA name),
     or fix `export LANDED_TIMEZONE=<system zone>` when the shell sets it (the shell wins over
-    `.env`). Never "delete the line": that only falls back to a default zone.
+    `.env`). Never "delete the line": that only falls back to a default zone. The comparison
+    needs an exact system zone; set explicitly while it is not exact, there is no line (the
+    setting is what makes the dates right).
+  - `timezone` also when `LANDED_TIMEZONE` is not set and `SystemZone.exact` is False (a
+    half-hour offset such as `TZ=IST-5:30`, a POSIX rule with daylight saving, no zone name):
+    ! with detail = the note's cause (the text before its first 「；」; the rest would repeat the
+    fix), fix `open -e <.env>` and hint 「加一行 LANDED_TIMEZONE=America/Los_Angeles，换成你的
+    时区」 (56 cells; only the user knows the real zone, so the zone is an example).
   - `chrome_cdp` (info) fix is `uv run landed chrome launch`, as `landed chrome status` says.
   - CLI `gmail status`: never set up (no `credentials.json`, no `token.json`) is info, like doctor
     — rows `i`, result `i 未设置（可选）：还没有 credentials.json 和授权`, 下一步 「需要同步 Gmail 时，
@@ -2057,9 +2072,14 @@ Deviations from / additions to the contract above (all backwards-compatible):
 - **Stage 9 UX fixes (brief).** A written brief ends with 「下一步：在 Obsidian 里打开上面这份晨报，
   逐项处理今天的事」 (the dry-run and unscored-packet next steps are unchanged). When
   `run_scout` raises `scout.EXAMPLE_PREFERENCES` (the example `Job_Preferences.md`), the scout
-  step is `attention` (a ! warning) with summary 「已跳过：求职偏好还是示例内容（虚构候选人），
-  没有抓取新岗位」, the error's fix, `code="example_preferences"` and `data["not_run"]`, so the
-  brief says the radar did not run; nothing is requested and the other steps run as usual.
+  step is `attention` (a ! warning) with summary 「已跳过：Job_Preferences.md 仍用示例的关键词和城市
+  （虚构候选人），没有抓取新岗位」 (doctor's `example_reason`), the error's fix,
+  `code="example_preferences"` and `data["not_run"]`, so the brief says the radar did not run;
+  nothing is requested and the other steps run as usual. A missing `Job_Preferences.md` (the
+  `VaultError` of `load_preferences`) is the same level as in doctor: `attention`, summary
+  「已跳过：未找到 Job_Preferences.md，没有抓取新岗位」, fix lines 「复制示例（不覆盖已有文件）：
+  `<doctor.copy_example_command>`」 and 「再把关键词和城市改成你自己的，然后运行 `landed doctor`
+  确认。」, `code="vault_error"`, `data["not_run"]` (never a failed step).
 - **`landed vault board`** (`cli_vault.py`): JSON `vault`, `path` (vault-relative), `changed`,
   `cards`, `by_status`, `hidden_skip` (ints), `invalid` (vault-relative paths), `backup_path`
   (vault-relative or null; the human output warns with the backup path and
@@ -2206,8 +2226,8 @@ wherever the command runs: nested shells, substitutions, a here-doc or text fed 
 - iron rule 7: force pushes (`--force`, `--force-with-lease`, `-f`, `+ref`) and pushes that delete
   or prune remote refs (`--delete`, `-d`, `:ref`, `--mirror`, `--prune`);
 - the privacy gate: `--no-verify` (commit, push, merge, rebase, am, cherry-pick) and `commit -n`;
-- `git reset --hard`, `git clean -x` / `-X`, and `git commit` while the current branch is `main`
-  or `develop` (with `git -C <dir>`, the branch checked out in that folder; other commands such as
+- `git reset --hard`, `git clean -x` / `-X`, and `git commit` while the current branch is `main`,
+  `develop` or `version/*`, in any letter case (with `git -C <dir>`, the branch checked out in that folder; other commands such as
   `git -C <develop-worktree> merge` are not affected);
 - `gh api` with `-X` / `--method` DELETE, PUT or PATCH, and `gh repo|release|secret|variable|ruleset
   delete`;

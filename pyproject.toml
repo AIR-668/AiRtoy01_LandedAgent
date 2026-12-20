@@ -44,8 +44,8 @@ all = ["landed-agent[scout,resume,intel,apply,gmail,llm]"]
 landed = "landed_agent.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/AIR-668/AIR01_LandedAgent"
-Issues = "https://github.com/AIR-668/AIR01_LandedAgent/issues"
+Homepage = "https://github.com/AIR-668/AiRtoy01_LandedAgent"
+Issues = "https://github.com/AIR-668/AiRtoy01_LandedAgent/issues"
 
 [dependency-groups]
 dev = [

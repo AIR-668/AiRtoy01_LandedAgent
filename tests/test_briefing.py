@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from landed_agent import board, briefing, notifier, search_client, vault_io
+from landed_agent import board, briefing, doctor, notifier, search_client, vault_io
 from landed_agent.briefing import BriefRunners, StepResult, build_briefing, run_morning_brief
 from landed_agent.config import Settings, VaultPaths, get_settings, reset_settings_cache
 from landed_agent.email_sync import (
@@ -678,14 +678,43 @@ def test_example_preferences_skip_the_radar_with_a_warning(env: Settings) -> Non
     )
     scout_step = next(step for step in result.steps if step.name == "scout")
     assert scout_step.status == "attention" and scout_step.code == "example_preferences"
-    assert scout_step.summary == "已跳过：求职偏好还是示例内容（虚构候选人），没有抓取新岗位"
+    # the cause in landed doctor's words (doctor.example_reason)
+    assert scout_step.summary == (
+        "已跳过：Job_Preferences.md 仍用示例的关键词和城市（虚构候选人），没有抓取新岗位"
+    )
     assert briefing.step_level(scout_step) == "warning"
     assert scout_step.fix is not None and "Job_Preferences.md" in scout_step.fix
     assert fake.calls == [] and result.scout is None
     assert result.briefing.written
     assert not briefing._scout_info(None, result.steps, env.paths).ran  # "没有运行", not "没找到"
     runs = section(env, "运行记录")
-    assert "**岗位雷达** 08:02 · 已跳过：求职偏好还是示例内容" in runs
+    assert "**岗位雷达** 08:02 · 已跳过：Job_Preferences.md 仍用示例的关键词和城市" in runs
+
+
+def test_missing_preferences_skip_the_radar_like_doctor(env: Settings) -> None:
+    """No Job_Preferences.md (setup.sh leaves it out): a warning, as in `landed doctor`, never a
+    failed step; the fix is doctor's `cp -n` copy of the example, then edit it."""
+    env.paths.job_preferences.unlink()
+    fake = FakeJobspy()
+
+    def real_scout(settings: Settings, day: date, dry_run: bool) -> ScoutReport:
+        return run_scout(settings, today=day, dry_run=dry_run, scrape_fn=fake, backend="claude")
+
+    result = run_morning_brief(
+        env, today=TODAY, now=now(env), runners=runners(Recorder(), scout=real_scout)
+    )
+    step = next(step for step in result.steps if step.name == "scout")
+    assert step.status == "attention" and briefing.step_level(step) == "warning"
+    assert step.summary == "已跳过：未找到 Job_Preferences.md，没有抓取新岗位"
+    command = doctor.copy_example_command(env.paths.job_preferences)
+    assert command is not None and command.startswith("cp -n ")
+    assert briefing.fix_lines(step) == [
+        f"复制示例（不覆盖已有文件）：`{command}`",
+        "再把关键词和城市改成你自己的，然后运行 `landed doctor` 确认。",
+    ]
+    assert fake.calls == [] and step.data == {"not_run": True}
+    assert not any(s.status == "failed" for s in result.steps)
+    assert "**岗位雷达** 08:02 · 已跳过：未找到 Job_Preferences.md" in section(env, "运行记录")
 
 
 HALF_WRITTEN = (
