@@ -115,6 +115,25 @@ def test_resolve_framework(note: str | None, framework: str | None, expected: st
     assert resolve_framework(company_note, framework) == expected
 
 
+@pytest.mark.parametrize(
+    ("fields", "origin"),
+    [
+        ({}, "default_no_field"),
+        ({"values_framework": "generic"}, "company_framework"),  # written: not 「没有写」
+        ({"values_framework": "google"}, "company_framework"),
+        ({"values_framework": "made-up"}, "default_unknown"),
+    ],
+)
+def test_framework_origin_tells_a_written_generic_from_a_missing_field(
+    fields: dict[str, object], origin: str
+) -> None:
+    from landed_agent.star_matcher import FRAMEWORK_SOURCE_LABELS, framework_origin
+
+    assert framework_origin(company(**fields)) == origin
+    if fields.get("values_framework") == "generic":
+        assert "没有写" not in FRAMEWORK_SOURCE_LABELS[origin]
+
+
 def test_resolve_framework_unknown_explicit() -> None:
     with pytest.raises(ConfigError) as caught:
         resolve_framework(None, "netflix")

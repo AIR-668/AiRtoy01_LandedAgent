@@ -25,18 +25,22 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import date
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import BaseModel, Field, ValidationError
 
-from landed_agent import ui, vault_io
+from landed_agent import doctor, ui, vault_io
 from landed_agent.config import Settings, VaultPaths
 from landed_agent.config import today as config_today
-from landed_agent.dedup_store import DedupStore
+from landed_agent.dedup_store import DedupStore, fingerprint, normalize_url, url_hash
 from landed_agent.errors import (
     BudgetExceededError,
     ExternalServiceError,
@@ -54,7 +58,15 @@ from landed_agent.preferences import (
     load_preferences,
 )
 from landed_agent.protected_paths import check_not_protected, resolve_out
-from landed_agent.schemas import JobNote, JobStatus, Tier, TimelineEntry, clean_company_name
+from landed_agent.schemas import (
+    JobNote,
+    JobRecord,
+    JobStatus,
+    Tier,
+    TimelineEntry,
+    clean_company_name,
+    wikilink_target,
+)
 from landed_agent.schemas import single_line as _single_line
 from landed_agent.scoring import (
     PACKET_TYPE,
@@ -84,6 +96,7 @@ from landed_agent.scraper_jobs import (
 )
 
 __all__ = [
+    "EXAMPLE_PREFERENCES",
     "Backend",
     "CreatedNote",
     "IngestResult",
@@ -93,12 +106,16 @@ __all__ = [
     "build_profile_text",
     "clean_jd",
     "diagnosis_markdown",
+    "failed_text",
     "ingest",
     "ingest_command",
     "ingest_packet",
     "ingest_scored",
     "load_packet",
+    "note_failures",
+    "require_own_preferences",
     "resolve_backend",
+    "retry_text",
     "run_scout",
     "score_file",
 ]
@@ -115,6 +132,8 @@ _UNIQUE_MAX = 1000
 _SCOUT_DIR = "scout"
 _LLM_ERRORS = (BudgetExceededError, ExternalServiceError, LLMUnavailableError)
 _TRAILING_PUNCT = "。．.；;，,！!？?、 "
+#: Error code of :func:`require_own_preferences` (``brief run`` skips its scout step on it).
+EXAMPLE_PREFERENCES = "example_preferences"
 
 
 # ── models ──────────────────────────────────────────────────────────────────────────────────
@@ -163,13 +182,25 @@ class CreatedNote(BaseModel):
 
 
 class IngestResult(BaseModel):
-    """Everything :func:`ingest_scored` did."""
+    """Everything :func:`ingest_scored` did.
+
+    ``tracked`` maps the job ID of every note the user already keeps for a posting found again
+    (``vault new-job``, or a note moved past Discovered) to its path: marked seen, never changed,
+    and left out of ``created`` / ``scored``. ``incomplete`` holds the keys in ``failed`` whose job
+    note was written although a later write (timeline, company note) failed. ``in_vault`` holds
+    the keys the seen store did not know but whose finished ``/scout`` note is in the vault (the
+    seen store was lost): marked seen again, the note unchanged; ``already_seen`` only the keys
+    the seen store knew.
+    """
 
     created: list[CreatedNote] = Field(default_factory=list)
     scored: list[ScoredJob] = Field(default_factory=list)
     marked_seen: int = 0
     already_seen: list[str] = Field(default_factory=list)
+    in_vault: list[str] = Field(default_factory=list)
+    tracked: dict[str, Path] = Field(default_factory=dict)
     failed: list[str] = Field(default_factory=list)
+    incomplete: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -184,7 +215,13 @@ class ScoutReport(BaseModel):
     outside the vault; ``vault`` is the absolute vault root. Funnel counts a command does not
     know are None (``ingest`` never scrapes). ``created`` holds the job IDs of new notes,
     ``companies`` every company note they link to (``companies_created`` the new ones) and
-    ``skipped`` the Skip jobs with their reason (``hard_stop``).
+    ``skipped`` the Skip jobs with their reason (``hard_stop``). ``failed`` counts the A/B jobs
+    whose note could not be written (each one has a warning; not marked seen, so the next run
+    retries them), ``incomplete`` those of them whose job note is written but not finished, and
+    ``tracked`` the notes the user already keeps for a posting found again (job ID → note path;
+    marked seen, never changed, not counted in ``by_tier`` or ``top``). ``already_seen`` counts
+    the jobs the seen store knew, ``in_vault`` those it did not know whose finished ``/scout``
+    note was found in the vault (see :class:`IngestResult`).
     """
 
     dry_run: bool = False
@@ -207,6 +244,10 @@ class ScoutReport(BaseModel):
     rejected: list[JobBrief] = Field(default_factory=list)
     candidates: list[JobBrief] = Field(default_factory=list)
     already_seen: int = 0
+    in_vault: int = 0
+    tracked: dict[str, str] = Field(default_factory=dict)  # job_id → vault-relative note path
+    failed: int = 0
+    incomplete: int = 0
     errors: dict[str, str] = Field(default_factory=dict)
     scoring_error: dict[str, Any] | None = None
     warnings: list[str] = Field(default_factory=list)
@@ -563,6 +604,260 @@ def _company_exists(vault: VaultPaths, name: str) -> bool:
     )
 
 
+@dataclass
+class NoteIndex:
+    """Every readable job note by the ``url_hash`` of its ``apply_url`` and by its company +
+    title fingerprint (see :func:`_note_for`)."""
+
+    by_url: dict[str, list[JobRecord]] = field(default_factory=dict)
+    by_fingerprint: dict[str, list[JobRecord]] = field(default_factory=dict)
+
+
+def _url_keys(*urls: str | None) -> list[str]:
+    """``url_hash`` of each URL that normalises to something (``n/a`` never matches)."""
+    return list(dict.fromkeys(url_hash(url) for url in urls if url and normalize_url(url)))
+
+
+def _note_index(vault: VaultPaths) -> NoteIndex:
+    """Index every readable job note, with or without an ``apply_url``.
+
+    A note that does not load is left out quietly (it cannot be the one to reuse; ``landed vault
+    list`` reports it), so an ingest prints nothing extra.
+    """
+    index = NoteIndex()
+    for path in vault_io.iter_job_files(vault):
+        try:
+            note = vault_io.load_job(path)
+        except LandedError:
+            continue
+        record = JobRecord(path=path, job=note)
+        for key in _url_keys(note.apply_url):
+            index.by_url.setdefault(key, []).append(record)
+        print_ = fingerprint(note.company, note.role)
+        index.by_fingerprint.setdefault(print_, []).append(record)
+    return index
+
+
+def _note_names(job: RawJob) -> tuple[str, str]:
+    """``(company, role)`` as the job note writes them (company ``""``: no usable note name)."""
+    return clean_company_name(job.company.replace("`", "")), _inline(job.title, 200) or job.title
+
+
+#: Query keys that name one job (Greenhouse ``gh_jid``, Indeed ``jk``, LinkedIn ``currentJobId``
+#: …), casefolded. Paging, location and search keys (``page``, ``location``, ``geoId``, ``q`` …)
+#: never do.
+_JOB_ID_KEYS = frozenset({"gh_jid", "jk", "currentjobid", "jobid", "id", "req"})
+#: Seniority and role abbreviations a title may use (``Sr.`` = ``Senior``).
+_TITLE_ABBREVIATIONS: dict[str, tuple[str, ...]] = {
+    "sr": ("senior",),
+    "jr": ("junior",),
+    "eng": ("engineer",),
+    "engr": ("engineer",),
+    "mgr": ("manager",),
+    "swe": ("software", "engineer"),
+}
+_TITLE_STOPWORDS = frozenset({"a", "an", "and", "at", "for", "in", "of", "the", "to", "with"})
+_LEGAL_SUFFIXES = frozenset(
+    {"inc", "incorporated", "llc", "ltd", "limited", "corp", "corporation", "co", "gmbh", "plc"}
+)
+#: Shared words / all words of two titles at or above which they name the same job.
+_CLOSE_TITLES = 0.6
+_WORD = re.compile(r"[^\W_]+")
+#: A job ID in a path segment: a run of at least three digits (``/req/1001``, ``…_JR-1234``);
+#: ``/careersection/2/``, ``/en-us/2/``, ``/v2/`` are site parts, not IDs.
+_ID_DIGITS = re.compile(r"\d{3,}")
+#: Path segments that list jobs: an ID segment before one of them is a site, not a job
+#: (Oracle ``/sites/CX_1001/requisitions``).
+_LISTING_SEGMENTS = frozenset(
+    {"careers", "jobs", "jobsearch", "openings", "positions", "requisitions", "results", "search"}
+)
+
+
+def _words(text: str) -> list[str]:
+    return _WORD.findall(unicodedata.normalize("NFKC", text).casefold())
+
+
+def _title_words(title: str) -> frozenset[str]:
+    expanded = (word for raw in _words(title) for word in _TITLE_ABBREVIATIONS.get(raw, (raw,)))
+    return frozenset(word for word in expanded if word not in _TITLE_STOPWORDS)
+
+
+def _close_titles(first: str, second: str) -> bool:
+    """Whether two titles name the same job once abbreviations are expanded: the words of one
+    are all in the other, and at least :data:`_CLOSE_TITLES` of all their words are shared
+    (``Sr. Backend Eng.`` = ``Senior Backend Engineer``; ``Payments engineer (senior)`` =
+    ``Senior Backend Engineer, Payments``). Titles that each have a word the other lacks are two
+    jobs (``…, Payments`` ≠ ``…, Platform``; ``…, Backend`` ≠ ``…, Frontend``)."""
+    one, two = _title_words(first), _title_words(second)
+    if not one or not two:
+        return one == two
+    nested = one <= two or two <= one
+    return nested and len(one & two) / len(one | two) >= _CLOSE_TITLES
+
+
+def _same_company(first: str, second: str) -> bool:
+    """The same company, or one name inside the other (``Contoso`` / ``Contoso Payments``)."""
+    one, two = (set(_words(wikilink_target(name))) - _LEGAL_SUFFIXES for name in (first, second))
+    return bool(one and two) and (one <= two or two <= one)
+
+
+def _same_job(first: tuple[str, str], second: tuple[str, str]) -> bool:
+    """``(company, title)`` pairs that are one job: :func:`_same_company` and
+    :func:`_close_titles`."""
+    return _same_company(first[0], second[0]) and _close_titles(first[1], second[1])
+
+
+def _job_page(url: str | None) -> bool:
+    """Whether ``url`` (normalised) can name one job: a job-ID query key whose value has a digit
+    (``?jk=fab23``, ``?gh_jid=4012345``) or, below the first path segment, a segment with a run
+    of three digits (``/req/1001``, ``/jobs/view/3912345678``) that no listing segment follows.
+    A site root, a listing or a search never does: ``https://careers.x.com/``,
+    ``https://jobs.lever.co/contoso``, ``/en-US/ContosoExternalCareerSite``,
+    ``/careers/current-openings``, ``?location=98101``, ``/jobs/search?geoId=…``,
+    ``?id=engineering``, Oracle ``/sites/CX_1001/requisitions``, Taleo
+    ``/careersection/2/jobsearch.ftl``, ``/en-us/2/jobs``, ``/careers/v2/search``, or ``/apply``
+    once ``?ref=JR-1`` (a tracking parameter) is dropped. When in doubt it is not: the posting
+    is then filed (a duplicate note is better than a lost job)."""
+    normal = normalize_url(url or "")
+    if not normal:
+        return False
+    parts = urlsplit(normal)
+    query = parse_qsl(parts.query)
+    if any(key.casefold() in _JOB_ID_KEYS and any(c.isdigit() for c in v) for key, v in query):
+        return True
+    segments = [segment for segment in parts.path.split("/") if segment][1:]
+    ids = [at for at, segment in enumerate(segments) if _ID_DIGITS.search(segment)]
+    if not ids:
+        return False
+    after = segments[ids[-1] + 1 :]
+    return not any(seg.casefold().split(".")[0] in _LISTING_SEGMENTS for seg in after)
+
+
+def _shared_urls(items: Sequence[ScoredJob]) -> frozenset[str]:
+    """URL keys that two postings of one batch share although they are different jobs (not
+    :func:`_same_job`): a listing or careers page, so they never tie a posting to a note."""
+    names: dict[str, list[tuple[str, str]]] = {}
+    for item in items:
+        for key in _url_keys(item.job.url, item.job.apply_url):
+            names.setdefault(key, []).append(_note_names(item.job))
+    return frozenset(
+        key
+        for key, found in names.items()
+        if any(not _same_job(one, two) for one, two in combinations(found, 2))
+    )
+
+
+def _note_for(
+    index: NoteIndex, job: RawJob, *, shared: frozenset[str] = frozenset()
+) -> tuple[JobRecord, bool] | None:
+    """The job note that already exists for this posting, and whether its URL is the same.
+
+    Same posting = the same company + title fingerprint (any city, any URL or none; the dedupe
+    of ``scout run`` and the seen store go by it too). A note matching that and a URL comes
+    first. Without the fingerprint, a URL ties a posting to a note only when it names one job:
+    a job page (:func:`_job_page`), not shared by different jobs in this batch (``shared``),
+    and every note behind it the same job as the posting (:func:`_same_job`: one company name
+    inside the other, close titles). The listing URL is tried before the apply URL. When in
+    doubt the posting gets a note of its own: a duplicate note is better than a lost job.
+    """
+    name, role = _note_names(job)
+    same_job = index.by_fingerprint.get(fingerprint(name, role), [])
+    keys = set(_url_keys(job.url, job.apply_url))
+    for record in same_job:
+        if set(_url_keys(record.job.apply_url)) & keys:
+            return record, True
+    if same_job:
+        return same_job[0], False
+    for url in (job.url, job.apply_url):
+        if not url or not _job_page(url) or url_hash(url) in shared:
+            continue
+        records = index.by_url.get(url_hash(url), [])
+        if records and all(_same_job((name, role), (r.job.company, r.job.role)) for r in records):
+            return records[0], False
+    return None
+
+
+def _note_progress(record: JobRecord, vault: VaultPaths) -> tuple[bool, bool]:
+    """``(has its /scout timeline entry, its company note exists)``.
+
+    Both true for an :func:`_untouched` note: ``/scout`` filed it completely before (the seen
+    store was lost since, or it came from another site), so it counts as seen and is left alone.
+    ``ensure_company_note`` only ever writes a missing company note, so a missing one is what an
+    interrupted ingest leaves (a job link is only seeded into a new company note).
+    """
+    try:
+        content = vault_io.read_note(record.path).content
+    except LandedError:
+        return False, False
+    timeline = vault_io.get_section(content, vault_io.SECTION_TIMELINE) or ""
+    return _SCOUT_ENTRY in timeline, _company_exists(vault, wikilink_target(record.job.company))
+
+
+def _untouched(record: JobRecord) -> bool:
+    """A note as ``/scout`` files it and the user has not moved on: still Discovered, still tier
+    A/B, with a match score."""
+    note = record.job
+    return (
+        note.status == JobStatus.DISCOVERED
+        and note.tier in _INGEST_TIERS
+        and note.match_score is not None
+    )
+
+
+def _reusable(record: JobRecord, item: ScoredJob) -> bool:
+    """Whether ``record`` (same URL and fingerprint) is the note an earlier, interrupted
+    ``/scout`` ingest wrote for this A/B job: :func:`_untouched` and from the same source. Any
+    other note is the user's (``vault new-job``, one already tailored / applied, or one whose
+    tier the user changed) and is never touched."""
+    return (
+        item.tier in _INGEST_TIERS
+        and _untouched(record)
+        and (record.job.source or "").casefold() == item.job.source.casefold()
+    )
+
+
+#: Start of the timeline entry a /scout ingest writes into each job note.
+_SCOUT_ENTRY = "/scout 发现岗位"
+#: How the warnings of :func:`ingest_scored` for jobs it did not file begin / read.
+_NOT_FILED = "没有为「"
+_HALF_WRITTEN = "」的岗位笔记已写入 `"
+
+
+def note_failures(report: ScoutReport) -> list[str]:
+    """The warnings about A/B jobs that were not filed (``failed``), in order."""
+    return [w for w in report.warnings if w.startswith(_NOT_FILED) or _HALF_WRITTEN in w]
+
+
+class _UnfinishedNoteError(Exception):
+    """The job note is on disk but a later write failed (``part``: 时间线 / 公司笔记).
+
+    Not marked seen, so the retry finds the note (:func:`_note_for`) and finishes it.
+    """
+
+    def __init__(self, path: Path, part: str, error: LandedError) -> None:
+        super().__init__(error.what)
+        self.path, self.part, self.error = path, part, error
+
+
+def failed_text(failed: int, incomplete: int) -> str:
+    """How the A/B jobs that were not filed read in a headline (``scout`` and ``brief``)."""
+    if incomplete >= failed:
+        return f"{failed} 个 A/B 岗位的笔记没写完"
+    if incomplete:
+        return f"{failed} 个 A/B 岗位的笔记没建成或没写完"
+    return f"{failed} 个 A/B 岗位没能建笔记"
+
+
+def retry_text(failed: int, incomplete: int) -> tuple[str, str]:
+    """``(which notes, what a rerun does)`` for the jobs of :func:`failed_text`, e.g.
+    ``("没写完的笔记", "会接着写完")`` (the retry step of ``scout`` and ``brief``)."""
+    if incomplete >= failed:
+        return "没写完的笔记", "会接着写完"
+    if incomplete:
+        return "没建成或没写完的笔记", "会重试并写完"
+    return "没建成笔记的岗位", "会重试"
+
+
 def _create_note(
     vault: VaultPaths,
     item: ScoredJob,
@@ -570,16 +865,75 @@ def _create_note(
     day: date,
     existing: set[str],
     weights: Mapping[str, float] | None,
+    earlier: JobRecord | None = None,
+    has_entry: bool = False,
 ) -> CreatedNote:
+    """Write the job note, its 时间线 entry and the company note for one A/B job.
+
+    Idempotent: when an earlier run wrote the job note but failed before the company note or
+    before marking the job seen, the caller passes that note as ``earlier`` (:func:`_note_for`,
+    :func:`_reusable`) and it is finished instead of writing a second one; the timeline entry
+    keeps the day it was found and is not written again when the note has it (``has_entry``).
+
+    Raises:
+        LandedError: the job note could not be written.
+        _UnfinishedNoteError: the job note is written, its timeline entry or company note is not.
+    """
     job = item.job
-    name = clean_company_name(job.company.replace("`", ""))
+    name, role = _note_names(job)
     if not name:
         raise VaultError(
             f"公司名「{_inline(job.company, 40)}」无法用作笔记名。",
             why="去掉文件名里不能用的字符后什么也没剩下。",
             fix="这条岗位已跳过。",
         )
-    role = _inline(job.title, 200) or job.title
+    if earlier is not None:
+        path, job_id = earlier.path, earlier.job.job_id
+        found = earlier.job.discovered_date or day
+    else:
+        path, job_id = _write_job_note(
+            vault, item, name=name, role=role, day=day, existing=existing, weights=weights
+        )
+        found = day
+    entry = TimelineEntry(
+        day=found,
+        text=f"{_SCOUT_ENTRY}（来源 {job.source}），匹配分 {item.match_score}，"
+        f"评级 {item.tier.value}",
+    )
+    try:
+        if not has_entry:
+            vault_io.append_timeline(path, entry)
+    except LandedError as err:
+        raise _UnfinishedNoteError(path, "时间线", err) from None
+    created = not _company_exists(vault, name)
+    try:
+        company_note = vault_io.ensure_company_note(
+            vault, name, overview=_company_overview(item, day=found, note=path), job_id=job_id
+        )
+    except LandedError as err:
+        raise _UnfinishedNoteError(path, "公司笔记", err) from None
+    return CreatedNote(
+        key=item.key,
+        job_id=job_id,
+        path=path,
+        company_note=company_note,
+        company_created=created,
+        tier=item.tier,
+    )
+
+
+def _write_job_note(
+    vault: VaultPaths,
+    item: ScoredJob,
+    *,
+    name: str,
+    role: str,
+    day: date,
+    existing: set[str],
+    weights: Mapping[str, float] | None,
+) -> tuple[Path, str]:
+    """Create the job note for ``item``; returns ``(path, job_id)``."""
+    job = item.job
     job_id = vault_io.make_job_id(name, role, day, existing)
     try:
         note = JobNote(
@@ -612,26 +966,7 @@ def _create_note(
         jd_markdown=clean_jd(job, day=day),
         today=day,
     )
-    vault_io.append_timeline(
-        path,
-        TimelineEntry(
-            day=day,
-            text=f"/scout 发现岗位（来源 {job.source}），匹配分 {item.match_score}，"
-            f"评级 {item.tier.value}",
-        ),
-    )
-    created = not _company_exists(vault, name)
-    company_note = vault_io.ensure_company_note(
-        vault, name, overview=_company_overview(item, day=day, note=path), job_id=job_id
-    )
-    return CreatedNote(
-        key=item.key,
-        job_id=job_id,
-        path=path,
-        company_note=company_note,
-        company_created=created,
-        tier=item.tier,
-    )
+    return path, job_id
 
 
 def ingest_scored(
@@ -644,29 +979,68 @@ def ingest_scored(
 ) -> IngestResult:
     """File scored jobs: A/B → job note + company note; every job → marked seen.
 
-    Jobs the store has already seen are skipped (no second note). A job whose note cannot be
-    written is reported in ``failed`` / ``warnings`` and **not** marked seen, so the next run
-    retries it. ``weights`` are only quoted in the diagnosis (defaults 50 / 30 / 20).
+    Jobs the store has already seen are skipped (no second note). A posting that already has a
+    job note the user keeps (:func:`_note_for`; ``vault new-job`` never marks a job seen) is
+    marked seen with that note's job ID and left untouched, in ``tracked`` only. A job whose
+    note cannot be written is reported in ``failed`` / ``warnings`` (and ``incomplete`` when the
+    job note itself is on disk) and **not** marked seen, so the next run retries it — and reuses
+    the note the failed attempt wrote (:func:`_reusable`). ``weights`` are only quoted in the
+    diagnosis (defaults 50 / 30 / 20).
     """
     vault = settings.paths
     day = today or config_today(settings)
     result = IngestResult()
-    existing: set[str] | None = None
+    existing: set[str] = set()
+    index: NoteIndex | None = None
+    shared = _shared_urls(scored)
     for item in rank(scored):
         job = item.job
         if store.is_seen(url=job.url, company=job.company, title=job.title):
             result.already_seen.append(item.key)
             continue
+        if index is None:  # read the vault once, and only when something is to be filed
+            existing, index = vault_io.existing_job_ids(vault), _note_index(vault)
+        found = _note_for(index, job, shared=shared)
+        earlier: JobRecord | None = None
+        has_entry = False
+        if found is not None:
+            note, same_url = found
+            has_entry, has_company = _note_progress(note, vault)
+            if has_entry and has_company and _untouched(note):
+                # filed by /scout before (the seen store was lost since): seen, left alone
+                result.in_vault.append(item.key)
+            elif same_url and _reusable(note, item):
+                earlier = note  # an interrupted ingest: finish this note
+            else:  # the user's own note for this posting: never touched
+                result.tracked[note.job.job_id] = note.path
+            if earlier is None:
+                _mark_seen(store, item, note.job.job_id)
+                result.marked_seen += 1
+                continue
         current = item
         if item.tier in _INGEST_TIERS:
-            if existing is None:
-                existing = vault_io.existing_job_ids(vault)
             try:
-                created = _create_note(vault, item, day=day, existing=existing, weights=weights)
+                created = _create_note(
+                    vault,
+                    item,
+                    day=day,
+                    existing=existing,
+                    weights=weights,
+                    earlier=earlier,
+                    has_entry=has_entry,
+                )
+            except _UnfinishedNoteError as err:
+                result.failed.append(item.key)
+                result.incomplete.append(item.key)
+                result.warnings.append(
+                    f"「{_inline(job.company, 60)} · {_inline(job.title, 60)}{_HALF_WRITTEN}"
+                    f"{_rel(err.path, vault)}`，{err.part}没写成：{err.error.what}"
+                )
+                continue
             except LandedError as err:
                 result.failed.append(item.key)
                 result.warnings.append(
-                    f"没有为「{_inline(job.company, 60)} · {_inline(job.title, 60)}」创建笔记："
+                    f"{_NOT_FILED}{_inline(job.company, 60)} · {_inline(job.title, 60)}」创建笔记："
                     f"{err.what}"
                 )
                 continue
@@ -675,16 +1049,17 @@ def ingest_scored(
             current = item.model_copy(
                 update={"job_id": created.job_id, "note_path": _rel(created.path, vault)}
             )
-        store.mark_seen(
-            url=job.url,
-            company=job.company,
-            title=job.title,
-            source=job.source,
-            job_id=current.job_id,
-        )
+        _mark_seen(store, item, current.job_id)
         result.marked_seen += 1
         result.scored.append(current)
     return result
+
+
+def _mark_seen(store: DedupStore, item: ScoredJob, job_id: str | None) -> None:
+    job = item.job
+    store.mark_seen(
+        url=job.url, company=job.company, title=job.title, source=job.source, job_id=job_id
+    )
 
 
 def ingest(
@@ -710,6 +1085,10 @@ def _apply_ingest(report: ScoutReport, result: IngestResult, vault: VaultPaths) 
         if created.company_created and company not in report.companies_created:
             report.companies_created.append(company)
     report.already_seen += len(result.already_seen)
+    report.in_vault += len(result.in_vault)
+    report.tracked.update({job_id: _rel(path, vault) for job_id, path in result.tracked.items()})
+    report.failed += len(result.failed)
+    report.incomplete += len(result.incomplete)
     report.warnings.extend(result.warnings)
     if result.created:
         _refresh_tracker(vault, report.warnings)
@@ -720,12 +1099,12 @@ def _summarise_scores(
 ) -> None:
     """Counts per tier, the Top 5 (non-Skip) and the Skip list.
 
-    With ``ingested``, its items (which carry job_id / note_path) replace the scored ones and jobs
-    that were already seen before are left out, so re-ingesting a packet reports nothing new.
+    With ``ingested``, only the jobs it filed count (they carry job_id / note_path): every A / B
+    with its note, every C / Skip marked seen. Jobs seen before, the user's own notes
+    (``tracked``) and notes that failed (``failed``) are left out, so the A / B counts always
+    match the notes created and re-ingesting reports nothing new.
     """
-    updated = {item.key: item for item in ingested.scored} if ingested else {}
-    skip = set(ingested.already_seen) if ingested else set()
-    items = [updated.get(item.key, item) for item in scored if item.key not in skip]
+    items = list(ingested.scored) if ingested is not None else list(scored)
     report.scored += len(items)
     for item in items:
         report.by_tier[item.tier.value] = report.by_tier.get(item.tier.value, 0) + 1
@@ -832,6 +1211,31 @@ def _score_openai(
     return scored
 
 
+def require_own_preferences(settings: Settings) -> None:
+    """Refuse to scrape while ``Job_Preferences.md`` is still the example (a fictional candidate).
+
+    Uses ``landed doctor``'s detection (:func:`landed_agent.doctor.example_reason`): the file
+    still searches like the fictional candidate of ``vault_template`` (the same keywords and
+    locations, however the rest was edited).
+
+    Raises:
+        LandedError: code :data:`EXAMPLE_PREFERENCES`; ``fix`` says what to edit.
+    """
+    path = settings.paths.job_preferences
+    reason = doctor.example_reason(path)
+    if reason is None:
+        return
+    raise LandedError(
+        f"`Job_Preferences.md` {reason}，没有抓取新岗位。",
+        why="搜索用的关键词和城市、评分标准都来自这个文件；用示例内容只会抓到虚构候选人要的岗位。",
+        fix="在 Obsidian 里打开 `01_Profile_Base/Job_Preferences.md`，把关键词和城市换成你自己的，"
+        "再运行 `landed doctor` 确认。",
+        code=EXAMPLE_PREFERENCES,
+        title="求职偏好还是示例内容",
+        details={"path": str(path)},
+    )
+
+
 def run_scout(
     settings: Settings,
     *,
@@ -852,6 +1256,9 @@ def run_scout(
 
     Raises:
         VaultError / SchemaValidationError: ``Job_Preferences.md`` is missing or invalid.
+        LandedError: ``Job_Preferences.md`` is still the example (code
+            :data:`EXAMPLE_PREFERENCES`, see :func:`require_own_preferences`); not with
+            ``fixture``, which scrapes nothing.
         LLMUnavailableError: ``backend="openai"`` without a key (checked before scraping).
         ExternalServiceError: every site failed.
         ConfigError: python-jobspy is missing or rejected the search arguments.
@@ -859,6 +1266,8 @@ def run_scout(
     vault = settings.paths
     day = today or config_today(settings)
     prefs = load_preferences(vault.job_preferences)
+    if fixture is None:  # a recorded fixture scrapes nothing
+        require_own_preferences(settings)
     resolved = resolve_backend(backend, settings, llm)
     report = ScoutReport(dry_run=dry_run, backend=resolved, vault=str(vault.root))
     jobs = _fetch(
@@ -925,14 +1334,19 @@ def run_scout(
 # ── packets: load / ingest / score a raw file ───────────────────────────────────────────────
 
 
-def _read_json(path: Path, what: str) -> Any:
+def _read_json(path: Path, what: str, *, missing: tuple[str, str] | None = None) -> Any:
+    """``path`` parsed as JSON; ``missing`` = ``(why, fix)`` when it does not exist."""
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
+        why, fix = missing or (
+            "路径可能写错了，或者文件已经被移动。",
+            "检查路径；`landed scout run` / `scout score` 的输出里有评分包的路径。",
+        )
         raise LandedError(
             f"找不到{what} `{path}`。",
-            why="路径可能写错了，或者文件还没有生成。",
-            fix="检查路径；评分包和评分文件都在 `vault/.landed/scout/` 下。",
+            why=why,
+            fix=fix,
             code="file_not_found",
             title="找不到文件",
             details={"path": str(path)},
@@ -1039,7 +1453,13 @@ def ingest_packet(
         scores = loaded.scores_path
     else:
         command += f" --scores {_shell_quote(_rel(scores, vault))}"
-    breakdowns = parse_claude_scores(_read_json(scores, "评分文件"), retry_command=command)
+    missing = (
+        "评分文件要先由 Claude Code 按评分包打分后写出；还没有打分，或写到了别的地方。",
+        f"先在 Claude Code 里让它给评分包打分，写到 `{_rel(scores, vault)}`，"
+        f"再运行 `{command}`；评分文件在别处时加 `--scores <评分文件>`。",
+    )
+    data = _read_json(scores, "评分文件", missing=missing)
+    breakdowns = parse_claude_scores(data, retry_command=command)
     prefs = load_preferences(vault.job_preferences)
     report = ScoutReport(
         backend="claude",
@@ -1051,7 +1471,13 @@ def ingest_packet(
         packet_path=_rel(loaded.path, vault),
         scores_path=_rel(scores, vault),
     )
-    jobs = _full_jobs(loaded, report.warnings)
+    deduped = dedupe(_full_jobs(loaded, report.warnings), None)
+    jobs = list(deduped.new)
+    if deduped.duplicates:  # a packet written before `scout score` deduped its input
+        report.warnings.append(
+            f"评分包里有 {len(deduped.duplicates)} 个重复岗位（同一链接，或同公司同职位），"
+            "每个只处理了一次。"
+        )
     known = {job.key for job in jobs}
     unknown = sorted(set(breakdowns) - known)
     if unknown:
@@ -1081,27 +1507,31 @@ def score_file(
 ) -> ScoutReport:
     """Score a raw jobs file (``landed scout score``) without touching the vault notes.
 
-    Always writes a packet (``out`` or ``vault/.landed/scout/<date>_packet.json``); with the
-    OpenAI backend it also writes the matching scores file, so both backends finish with
-    ``landed scout ingest --packet P``. ``out`` must be a ``.json`` file outside the vault or
-    under ``.landed/``, and is never an existing file (except this tool's own earlier packet for
-    the same jobs).
+    The jobs are deduped first, with the batch rules of ``scout run`` (same normalised URL, or
+    same company + title): ``duplicates`` counts the dropped ones and ``new`` the rest. Always
+    writes a packet (``out`` or ``vault/.landed/scout/<date>_packet.json``); with the OpenAI
+    backend it also writes the matching scores file, so both backends finish with
+    ``landed scout ingest --packet P`` (the Claude backend after ``/scout`` wrote the scores).
+    ``out`` must be a ``.json`` file outside the vault or under ``.landed/``, and is never an
+    existing file (except this tool's own earlier packet for the same jobs).
 
     Raises:
         VaultError: ``out`` is not allowed (see above).
     """
     vault = settings.paths
     day = today or config_today(settings)
-    jobs = load_raw_jobs(raw)
+    loaded = load_raw_jobs(raw)
+    deduped = dedupe(loaded, None)
+    jobs = list(deduped.new)
     prefs = load_preferences(vault.job_preferences)
     resolved = resolve_backend(backend, settings, llm)
     report = ScoutReport(
         backend=resolved,
         vault=str(vault.root),
         queries=None,
-        fetched=len(jobs),
+        fetched=len(loaded),
         filtered_out=None,
-        duplicates=None,
+        duplicates=len(deduped.duplicates),
         new=len(jobs),
     )
     profile_text, warnings = build_profile_text(settings, prefs)

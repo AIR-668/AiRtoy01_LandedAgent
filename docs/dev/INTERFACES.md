@@ -117,7 +117,32 @@ def print_error(err: LandedError, *, verbose: bool = False) -> None   # "✗ tit
 #       use_ascii (LANDED_ASCII=1 or non-UTF-8 stream), detect_theme_mode (LANDED_THEME), build_theme
 def emit(data: Mapping[str, Any], *, json_mode: bool, human: Callable[[], None] | None = None) -> None
 def escape_controls(text: str, *, keep_newlines: bool = False) -> str   # ESC → "\x1b", U+202E → "\u202e"
+# Line breaking (Stage 9): one rule set for every terminal text, `--help` included
+def break_offsets(text: Text | str, width: int, *, fold: bool = False) -> list[int]   # line starts
+def wrap_text(text: Text | str, width: int) -> list[Text]
+def print_hanging(prefix, body, *, indent: int, console=None) -> None   # continuation at `indent`
+def print_level(level, message: Text | str, *, indent=0, keep_newlines=True, console=None) -> None
+def print_next_step(body: Text | str, *, hints=(), indent=2, label=NEXT_LABEL, console=None) -> None
+NEXT_LABEL = "下一步："   # DESIGN_SYSTEM §7.4 / §8.1; the error layout's aligned 「下一步」 is the only other form
+def no_style() -> bool    # NO_COLOR or LANDED_THEME=none: no styles at all (also for `--help`)
 ```
+**Line breaking** (`break_offsets`; `cli_help`'s help wrapper calls it with `fold=True`): a line
+breaks between Chinese characters or between Chinese and a Latin word, never inside a Latin word,
+a `<placeholder>`, backtick code, an `ld.cmd` / `ld.path` / kept span, a short 「…」 quote (≤ 16
+characters) or a full status label (`未通过 Rejected`, `已获 Offer`); closing punctuation never
+starts a line, opening punctuation never ends one; a number stays with the Chinese unit after it
+(`3 项`) and a comparison sign with its number; no line holds only one or two Chinese units
+(`全）` pulls characters down from the line above; when a Latin word or backtick code stops
+that, it comes along if both fit: `` `landed doctor` 确认。``). A unit wider than the line stays whole on its
+own line (results: copyable) or, with `fold` (help columns), quotes / labels / backtick code wider
+than the column break normally and a single over-wide word is folded. `print_success`,
+`print_info`, `print_warning`, `print_error` (title and parts) and the CLIs' result, detail and
+next-step lines all print through `print_hanging`. `print_next_step(body, hints=…)`: hints are
+`Text | str` (a `Text` hint keeps its `ld.cmd` spans, so a command in it is never split); when a
+wrapped line of the body or a hint (a command span) is wider than the space after the label and
+everything fits at `indent + 2`, 「下一步：」 stands alone and the body and hints start on the next
+lines there; when it fits nowhere the label stays and the command overflows whole on its own
+line (DESIGN_SYSTEM §8.1).
 Untrusted text never reaches the terminal raw: `print_error` (title, what / why / fix, code,
 traceback), `print_warning`, `print_success`, `print_info` and the `emit` fallback table pass
 their text through `escape_controls` (C0, DEL, C1 and the bidi controls U+061C, U+200E, U+200F,
@@ -200,6 +225,12 @@ CLI: `landed llm usage [--day YYYY-MM-DD]`, `landed llm budget`.
   parse errors that carry their own command's context. Presentation only: option
   names, parsing, validation and JSON output are unchanged. Typer is pinned `>=0.29.5,<0.30`
   (`rich_utils.highlighter` is the hook; `tests/test_cli_help.py` checks it is there).
+  Stage 9: the help wrapper uses `ui.break_offsets(..., fold=True)` (the rules of every other
+  Landed text); while help renders, Typer's markers read `[必填]`, `[默认 <值>]`, `[环境变量 <名>]`,
+  `（已弃用）` (a space, so Rich can break them), and with `ui.no_style()` (`NO_COLOR`,
+  `LANDED_THEME=none`) `rich_utils.COLOR_SYSTEM` is `None`: no bold or dim on a terminal either.
+  Typer's own values are restored afterwards. A date usage error's example is
+  `config.today()` (the machine's date only when the settings cannot be read).
 - **Usage errors** (exit 2): `cli_help.describe_usage_error(exc, command_path) -> UsageParts(what,
   why, fix, details)` translates Click's errors (bad value, missing argument or option, a value
   missing after an option, a value given to a flag, unknown option or sub-command, extra
@@ -732,6 +763,9 @@ class ScoringPrefs(BaseModel): weights: dict[str, float] = {"skill": .5, "visa":
     tier_thresholds: dict[str, int] = {"A": 85, "B": 70, "C": 55}
 class JobPreferences(BaseModel): search; filters; visa; scoring; notes: str = ""
 def load_preferences(path: Path) -> JobPreferences      # §2.5; SchemaValidationError with field + fix
+    # missing file: VaultError whose fix is the exact `cp -n <example> <file>` line (doctor.copy_example_command)
+def same_searches(prefs: JobPreferences, other: JobPreferences) -> bool  # same keywords and locations (any
+    # order, case, NFKC width, no zero-width chars); how doctor / scout run / brief run tell the example
 ```
 
 ### `scraper_jobs.py` (python-jobspy; see LIBRARY_APIS §1)
@@ -847,6 +881,79 @@ still work) and behaviour choices the contract left open:
 - **Ingest** skips jobs already seen (re-ingesting is a no-op). A job whose note fails is not
   marked seen, so the next run retries it. After new notes the Excel tracker is re-exported (best
   effort, a warning on failure).
+- **Stage 9 UX fixes.**
+  - `score_file` dedupes the raw file with the batch rules of `scout run` (`dedupe(jobs, None)`:
+    same `url_hash`, or same company + title fingerprint): `duplicates` is now an int for `score`
+    (`fetched` = rows read, `new` = jobs in the packet). `ingest_packet` dedupes an older packet
+    the same way (warning `评分包里有 N 个重复岗位…`).
+  - `by_tier`, `scored`, `top` and `skipped` of an ingest (`ingest_packet`, `run_scout` with
+    OpenAI) count only the jobs that ingest filed (`IngestResult.scored`): A + B always equals
+    `len(created)`; already-seen jobs, tracked postings and failed notes are left out.
+  - `ScoutReport.failed: int` counts the A/B jobs that were not filed (each with a warning, not
+    marked seen) and `incomplete: int` those whose job note is written although its timeline
+    entry or company note is not (`_create_note` raises `_UnfinishedNoteError`; warning
+    「「公司 · 岗位」的岗位笔记已写入 `<path>`，公司笔记没写成：…」). `failed_text(failed, incomplete)`
+    (public) words them for the ! headline: 「F 个 A/B 岗位的笔记没写完」 / 「…没能建笔记」 /
+    「…的笔记没建成或没写完」, and `retry_text(failed, incomplete)` (public) the retry:
+    `("没写完的笔记", "会接着写完")` / `("没建成笔记的岗位", "会重试")` / `("没建成或没写完的笔记",
+    "会重试并写完")`. With nothing filed, 下一步 is the same command again; with notes filed too,
+    下一步 stays `/tailor <job_id>` and a hint line under it names the rerun. The retry finishes
+    the note (no second note, the timeline entry once). The brief's scout step is `attention`:
+    the summary adds `failed_text` and the first failed note (`note_failures(report)`, public: the
+    warnings of notes not filed / half written; `StepResult.what`, + 「（另有 N 个同样没写成）」)
+    and the fix is 「按上面的提示处理后重新运行 `landed scout run`，<retry_text>（明天的晨报也会
+    重试）」, the wording of `scout`'s own retry step; with no note filed the summary leaves out
+    「新建 0 篇岗位笔记」
+    (a brief only fails notes in the OpenAI path, which leaves no packet for the scored jobs).
+  - A posting that already has a job note (`_note_for`, the rules of the batch dedupe and the
+    seen store: the same company + title fingerprint, any city, any URL or none, **or** a URL
+    that names one job; `NoteIndex` reads every job note once per ingest, by URL and by
+    fingerprint). Without the fingerprint, a URL (listing URL first, then apply URL) counts only
+    when it is a job page (`_job_page`: after `normalize_url`, a path segment below the first
+    with a run of ≥ 3 digits that no listing segment — `jobs`, `search`, `requisitions`,
+    `jobsearch.ftl` … — follows, or a job-ID query key `gh_jid` / `jk` / `currentJobId` /
+    `jobId` / `id` / `req` whose value has a digit; paging, location and search keys never
+    count, so a site root, listing or search such as `https://jobs.lever.co/contoso`, a Workday
+    `/en-US/<site>`, Oracle `/sites/CX_1001/requisitions`, Taleo `/careersection/2/jobsearch.ftl`,
+    `/en-us/2/jobs`, `/careers/v2/search`, `/careers/current-openings`, `?location=98101`,
+    `?id=engineering`, `/jobs/search?geoId=…` or `…/apply?ref=JR-1` never does), no two postings of the batch that are different jobs share it (`_shared_urls`),
+    and every note behind it is the same job as the posting (`_same_job`: one company's words a
+    subset of the other's, legal suffixes dropped, and `_close_titles`: once `Sr.` / `Jr.` /
+    `Eng.` / `Engr.` / `Mgr.` / `SWE` are expanded and a few stop words dropped, one title's words
+    a subset of the other's and Jaccard ≥ 0.6, so sibling titles such as `…, Payments` /
+    `…, Platform` are two jobs). `fingerprint()` itself is unchanged (the seen store's hashes depend on
+    it). When in doubt the posting is filed: a duplicate note is better than a lost job. A
+    matching note that /scout finished (`_note_progress`: its 「/scout 发现岗位」 timeline entry
+    and its company note exist; a job link is only seeded into a new company note) and that is
+    still Discovered A/B with a match score counts in `in_vault` (`IngestResult.in_vault` keys,
+    `ScoutReport.in_vault: int`; apart from `already_seen`, which only counts what the seen store
+    knew) after a lost seen store: marked seen, not changed. A matching note is reused only when
+    both match and `_reusable`:
+    an A/B job and a note that is still Discovered, still tier A/B, from the same `source` and
+    with a `match_score` (what an interrupted ingest leaves). `_create_note(…, earlier=…)` then finishes that note (timeline entry with its
+    `discovered_date`, company note link) instead of writing `…-2.md`. Any other matching note is
+    the user's (`vault new-job` marks nothing seen; Tailored / Applied …; a tier changed by hand):
+    marked seen with its
+    job ID, never changed, and reported only in `IngestResult.tracked` / `ScoutReport.tracked`
+    (`{job_id: note path}`; human row `已有笔记  <ids>（你已经在跟进，没有改动）`, plus
+    「（另有 ）N 个之前由 /scout 建好（没有改动）」 for `in_vault`; 「已处理过」 counts only
+    `already_seen`), never in
+    `created`, `by_tier` or `top`. When they (and `in_vault` notes) are all a run or ingest
+    found: 「没有新岗位：找到的 N 个岗位都已有你的笔记」 (「N 个岗位已有你的笔记，S 个之前已处理过」
+    with `already_seen`; 「这个评分包已入库过」 only when the seen store knew every job) and 下一步
+    `landed vault show <job_id>`;
+    the brief's scout step says 「找到的 N 个岗位都已有你的笔记，没有改动」 (with new notes:
+    「；N 个已有你的笔记，没有改动」).
+  - `require_own_preferences(settings)`: `run_scout` (not with `fixture`, which scrapes nothing;
+    dry runs included) raises `LandedError(code=EXAMPLE_PREFERENCES="example_preferences",
+    title="求职偏好还是示例内容")` before any request while `Job_Preferences.md` still searches
+    like the example (`doctor.example_reason`: the same keywords and locations as
+    `vault_template`'s fictional candidate, whatever else was edited). `brief run` turns it into an `attention` scout step.
+  - A missing scores file (`file_not_found`) says to score the packet with Claude Code first and
+    names the scores path and the exact `scout ingest` command (`--scores` when elsewhere). The
+    `scout score` human 下一步 (Claude backend) says the same before the ingest command; that
+    command works as printed for `--out` anywhere (ingest accepts packets outside the vault and
+    `--scores` is added when the scores file is outside `.landed/`).
 - **Every site failing** raises `ExternalServiceError` (exit 1). Partial failures go in `errors`.
 - **`Remote` location** → jobspy `is_remote=True`, `location=None` (LinkedIn ignores `is_remote`;
   jobspy warns).
@@ -1776,6 +1883,43 @@ Deviations from / additions to the contract above (all backwards-compatible):
     prints the result line first; on failure (exit 1, no second error block) 下一步 is the rerun
     command with 「按上面每个渠道的「修复」处理后重新运行」 under it; `--json` keeps raising
     `notify_failed` with every result in `error.details.results`.
+- **Stage 9 UX fixes (doctor).** Supersedes the matching points above.
+  - `example_reason(path, root=None) -> str | None` (public): 「仍是示例内容（虚构候选人）」 when
+    a profile file equals its `.example` copy, 「仍含示例邮箱 @example.com」, else None (also when
+    unreadable). `Job_Preferences.md` is compared by what it searches for instead
+    (`preferences.same_searches` on both parsed files: keywords and locations), so a comment
+    or any other edited field does not hide the example: 「仍用示例的关键词和城市（虚构候选人）」;
+    None when either file does not parse. The reference is `<project>/vault_template/…/
+    Job_Preferences.example.md` (the vault's own copy only when the template is missing): a
+    user who edits the vault's example and copies it with the fix below is not refused. The profile checks, `scout.require_own_preferences`
+    and therefore `brief run` share it.
+  - `copy_example_command(path, root=None) -> str | None` (public): `cp -n <example> <path>`
+    run from the repository, or None without an `.example` copy. A missing `Job_Preferences.md`
+    is fixed with it even in the repository vault (`setup.sh` no longer copies it; the other
+    profile files keep `SETUP`), and `load_preferences` puts the same line in its error.
+  - `job_preferences` missing and still the example are the same level, ! (both only stop
+    /scout and the radar; `scout run` refuses both); the detail ends with
+    「：/scout 和晨报的岗位雷达不会运行」. The other profile files stay ✗ when missing. A
+    `Job_Preferences.md` that does not load (YAML or a field; `scout run` exits 4) is ✗, the
+    detail being `load_preferences`' `what` (without backticks or 「，/scout 没有开始」) plus the
+    same suffix, with the edit command and hint 「运行 landed scout run --dry-run 查看要改的地方」.
+  - `Probes` adds `home_uv() -> Path | None` (uv in `~/.local/bin` or `~/.cargo/bin`),
+    `login_shell() -> str` (`$SHELL`) and `system_zone() -> str | None` (`TZ`, else the
+    `/etc/localtime` link). uv installed there but not on `PATH` is an error whose fix is the line
+    `setup.sh` prints: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source
+    ~/.zshrc` (`~/.bash_profile` on macOS / `~/.bashrc` elsewhere for bash); curl-install only
+    when uv is nowhere.
+  - New Automation check `timezone` (「时区」), only when `LANDED_TIMEZONE` is set explicitly
+    (`"landed_timezone" in settings.model_fields_set`: shell or `.env`) and the system zone is
+    known: ✓ when it is the same zone (same key, or the same UTC offsets now / in January / in
+    July), else ! 「晨报日期按 LANDED_TIMEZONE（X），系统时区是 Y」 with fix `open -e <.env>` and
+    hint 「改成 LANDED_TIMEZONE=<system zone>」 (the exact line; ≤ 56 cells for every IANA name),
+    or fix `export LANDED_TIMEZONE=<system zone>` when the shell sets it (the shell wins over
+    `.env`). Never "delete the line": that only falls back to a default zone.
+  - `chrome_cdp` (info) fix is `uv run landed chrome launch`, as `landed chrome status` says.
+  - CLI `gmail status`: never set up (no `credentials.json`, no `token.json`) is info, like doctor
+    — rows `i`, result `i 未设置（可选）：还没有 credentials.json 和授权`, 下一步 「需要同步 Gmail 时，
+    按 … 然后运行 `landed setup gmail`（只读授权）」; the JSON fields are unchanged.
 
 ### Stage 8 part B — board, briefing, `/morning-brief`: as built (deviations from the contract above)
 
@@ -1910,6 +2054,12 @@ Deviations from / additions to the contract above (all backwards-compatible):
   --skip-scout」. Registration (cli.py,
   not edited by Stage 8B): add `cli_brief` to the `from landed_agent import (...)` list and
   `app.add_typer(cli_brief.brief_app, name="brief")`.
+- **Stage 9 UX fixes (brief).** A written brief ends with 「下一步：在 Obsidian 里打开上面这份晨报，
+  逐项处理今天的事」 (the dry-run and unscored-packet next steps are unchanged). When
+  `run_scout` raises `scout.EXAMPLE_PREFERENCES` (the example `Job_Preferences.md`), the scout
+  step is `attention` (a ! warning) with summary 「已跳过：求职偏好还是示例内容（虚构候选人），
+  没有抓取新岗位」, the error's fix, `code="example_preferences"` and `data["not_run"]`, so the
+  brief says the radar did not run; nothing is requested and the other steps run as usual.
 - **`landed vault board`** (`cli_vault.py`): JSON `vault`, `path` (vault-relative), `changed`,
   `cards`, `by_status`, `hidden_skip` (ints), `invalid` (vault-relative paths), `backup_path`
   (vault-relative or null; the human output warns with the backup path and

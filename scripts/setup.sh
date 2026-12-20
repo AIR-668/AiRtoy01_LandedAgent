@@ -56,12 +56,15 @@ if [ -d vault_template ]; then
     created=0
     while IFS= read -r -d '' example; do
       target="${example/.example./.}"
+      # Job_Preferences.md is never copied: /scout and the morning brief would scrape with the
+      # example's searches (a fictional candidate). The next steps say how to create it.
+      [ "$(basename "$example")" = "Job_Preferences.example.md" ] && continue
       if [ "$target" != "$example" ] && [ ! -e "$target" ]; then
         cp "$example" "$target"
         created=$((created + 1))
       fi
     done < <(find "$PROFILE_DIR" -type f \( -name '*.example.md' -o -name '*.example.json' \) -print0)
-    ok "个人资料文件已就绪（新复制了 $created 份 *.example.*；请改成你的真实信息）"
+    ok "个人资料文件已就绪（新复制了 $created 份 *.example.*，求职偏好除外；请改成你的真实信息）"
   else
     warn "vault/ 里没有 $PROFILE_DIR。修复：确认 vault_template/01_Profile_Base 存在。"
   fi
@@ -123,6 +126,13 @@ if [ -n "$uv_hint" ]; then
 fi
 echo "  ${step}. 用 Obsidian 打开 ${ROOT}/vault，启用 Dataview、Kanban 和 Tasks 插件。"
 step=$((step + 1))
+PREFS="vault/01_Profile_Base/Job_Preferences.md"
+PREFS_EXAMPLE="vault/01_Profile_Base/Job_Preferences.example.md"
+if [ -f "$PREFS_EXAMPLE" ] && [ ! -e "$PREFS" ]; then
+  echo "  ${step}. 写你自己的求职偏好（/scout 和晨报按它抓取岗位）：复制示例，再改关键词、城市和签证情况。"
+  echo "     cp -n ${PREFS_EXAMPLE} ${PREFS}"
+  step=$((step + 1))
+fi
 echo "  ${step}. 填写 .env（OPENAI_API_KEY 等，每个 Key 都可以不填），并修改 vault/01_Profile_Base/。"
 step=$((step + 1))
 echo "  ${step}. 运行：uv run landed doctor"

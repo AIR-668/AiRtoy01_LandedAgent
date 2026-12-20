@@ -43,8 +43,10 @@ from landed_agent.scoring import ScoredJob
 from landed_agent.scout import (
     JobBrief,
     ScoutReport,
+    failed_text,
     ingest_command,
     ingest_packet,
+    retry_text,
     run_scout,
     score_file,
 )
@@ -59,10 +61,11 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-_NEXT = "下一步："
-_FIX = "修复："
+_NEXT = ui.NEXT_LABEL
+_FIX = ui.FIX_LABEL
 _INDENT = 2
 _CANDIDATES_SHOWN = 10
+_TRACKED_SHOWN = 3
 _LIST_BELOW = 100  # columns: narrower terminals get the list layout instead of the table
 _FULL_TABLE = 120
 _SITE_FIX = (
@@ -148,15 +151,10 @@ def _console_width() -> int:
 def _print_hanging(prefix: Text, body: Text, *, indent: int) -> None:
     """``prefix`` + ``body``, wrapped so continuation lines start at column ``indent``.
 
-    Printed line by line without padding: no trailing spaces. CJK-aware (rich cell widths).
+    :func:`landed_agent.ui.print_hanging`: the Chinese line-breaking rules of every Landed
+    text, printed line by line without trailing spaces.
     """
-    console = ui.get_console()
-    width = max(20, console.width - indent)
-    lines = body.wrap(console, width) if body.plain else [Text("")]
-    for number, line in enumerate(lines):
-        line.rstrip()
-        lead = prefix if number == 0 else Text(" " * indent)
-        console.print(Text.assemble(lead, line), soft_wrap=True, crop=False)
+    ui.print_hanging(prefix, body, indent=indent)
 
 
 def _print_block(renderable: Any) -> None:
@@ -184,11 +182,19 @@ def _cmd(text: str) -> tuple[str, str]:
     return (text, "ld.cmd")
 
 
-def _next_step(*parts: str | tuple[str, str]) -> None:
-    """``下一步：…`` (DESIGN_SYSTEM §7.4); only the command parts are styled as ``ld.cmd``."""
-    body = Text.assemble(*((_t(p), "") if isinstance(p, str) else (p[0], p[1]) for p in parts))
-    prefix = Text.assemble(" " * _INDENT, (_NEXT, "ld.muted"))
-    _print_hanging(prefix, body, indent=_INDENT + cell_len(_NEXT))
+_Part = str | tuple[str, str]
+
+
+def _assemble(*parts: _Part) -> Text:
+    """Plain parts (ASCII fallback applied) and ``_cmd`` parts (``ld.cmd``, never split)."""
+    return Text.assemble(*((_t(p), "") if isinstance(p, str) else (p[0], p[1]) for p in parts))
+
+
+def _next_step(*parts: _Part, hints: Sequence[Sequence[_Part]] = ()) -> None:
+    """``下一步：…`` (DESIGN_SYSTEM §7.4); only the command parts are styled as ``ld.cmd``, in the
+    body and in each hint line."""
+    shown = [_assemble(*hint) for hint in hints]
+    ui.print_next_step(_assemble(*parts), hints=shown, indent=_INDENT, label=_NEXT)
 
 
 def _level(level: str, message: str, *, indent: int = 0) -> None:
@@ -292,9 +298,25 @@ def _detail_rows(report: ScoutReport, *, command: str) -> list[tuple[str, Text]]
         rows.append(("花费", Text(f"{ui.usd(report.cost_usd)}{model}")))
     if report.already_seen and (report.created or report.scored):
         rows.append(("已处理过", Text(f"{report.already_seen} 个（没有重复建笔记）")))
+    if report.tracked or report.in_vault:
+        rows.append(("已有笔记", Text(_tracked(report))))
     if report.packet_path and command != "ingest":
         rows.append(("评分包", _path(report, report.packet_path)))
     return rows
+
+
+def _tracked(report: ScoutReport) -> str:
+    """The notes the vault already has for postings found again (never changed by scout): the
+    user's own (``tracked``, by ID) and those ``/scout`` filed before the seen store was lost
+    (``in_vault``, a count): together the 「已有你的笔记」 of the headline."""
+    parts = []
+    if ids := list(report.tracked):
+        more = f" 等 {len(ids)} 个" if len(ids) > _TRACKED_SHOWN else ""
+        parts.append("、".join(ids[:_TRACKED_SHOWN]) + more + "（你已经在跟进，没有改动）")
+    if report.in_vault:
+        lead = "另有 " if parts else ""
+        parts.append(f"{lead}{report.in_vault} 个之前由 /scout 建好（没有改动）")
+    return "；".join(parts)
 
 
 def _cards(report: ScoutReport) -> None:
@@ -387,7 +409,7 @@ def _site_label(site: str) -> str:
 
 
 def _has_problems(report: ScoutReport) -> bool:
-    return bool(report.errors or report.scoring_error)
+    return bool(report.errors or report.scoring_error or report.failed)
 
 
 def _problems(report: ScoutReport) -> None:
@@ -417,14 +439,30 @@ def _headline(report: ScoutReport, *, command: str) -> str:
             for tier in ("A", "B")
             if report.by_tier.get(tier, 0)
         )
-        return _t(f"新增 {len(report.created)} 个岗位（{by}），已写入 02_Jobs/")
+        head = _t(f"新增 {len(report.created)} 个岗位（{by}），已写入 02_Jobs/")
+        failed = failed_text(report.failed, report.incomplete) if report.failed else ""
+        return head + (f"；{failed}" if failed else "")
+    if report.failed:  # the reasons are the warnings below
+        rest = f"（另有 {report.scored} 个 C / Skip 已处理）" if report.scored else ""
+        return failed_text(report.failed, report.incomplete) + rest
     return _quiet_headline(report, command=command)
+
+
+def _known_headline(known: int, seen: int) -> str:
+    """Nothing new: ``known`` postings with a note in the vault (+ ``seen`` the store knew)."""
+    if seen:
+        return f"没有新岗位：{known} 个岗位已有你的笔记，{seen} 个之前已处理过"
+    return f"没有新岗位：找到的 {known} 个岗位都已有你的笔记"
 
 
 def _quiet_headline(report: ScoutReport, *, command: str) -> str:
     """Headline when no note was created."""
-    if command == "ingest" and report.already_seen and not report.scored:
+    # notes found in the vault: yours, or /scout's from before the seen store was lost
+    known = len(report.tracked) + report.in_vault
+    if command == "ingest" and report.already_seen and not report.scored and not known:
         return f"这个评分包已入库过：{report.already_seen} 个岗位都已处理，没有新建笔记"
+    if known and not report.scored and not report.unscored:
+        return _known_headline(known, report.already_seen)
     if report.packet_path and not report.scored and command != "ingest":
         return f"已生成评分包：{report.unscored} 个新岗位等待 Claude 评分"
     if report.scored:
@@ -454,7 +492,7 @@ def _render_report(report: ScoutReport, *, command: str, rerun: str = "landed sc
     if report.dry_run and report.candidates:
         _candidates(report.candidates)
     _problems(report)
-    _render_next(report, rerun=rerun)
+    _render_next(report, rerun=_ingest_hint(report) if command == "ingest" else rerun)
 
 
 def _ingest_hint(report: ScoutReport) -> str:
@@ -481,11 +519,24 @@ def _render_next(report: ScoutReport, *, rerun: str) -> None:
             _cmd(_ingest_hint(report)),
         )
     elif best := next((item for item in report.top if item.job_id), None):
-        _next_step(_cmd(f"/tailor {best.job_id}"), " 为最匹配的岗位定制简历")
+        # notes that failed next to the ones filed: the rerun as a hint line
+        retry: list[tuple[_Part, ...]] = []
+        if report.failed:
+            what, then = _retry(report)
+            retry.append((f"{what}：按上面的提示处理后重新运行 ", _cmd(rerun), f"，{then}"))
+        _next_step(_cmd(f"/tailor {best.job_id}"), " 为最匹配的岗位定制简历", hints=retry)
+    elif report.failed:
+        _next_step("按上面的提示处理后重新运行 ", _cmd(rerun), "，" + "".join(_retry(report)))
+    elif report.tracked:
+        _next_step(_cmd(f"landed vault show {next(iter(report.tracked))}"), " 查看你已有的笔记")
     elif report.new == 0 and not report.already_seen:
         _next_step(
-            "明天再运行 ", _cmd("landed scout run"), "，或在 Job_Preferences.md 里放宽关键词"
+            "明天再运行 ", _cmd("landed scout run"), "，或在 Job_Preferences.md 里放宽关键词和城市"
         )
+
+
+def _retry(report: ScoutReport) -> tuple[str, str]:
+    return retry_text(report.failed, report.incomplete)
 
 
 @contextmanager
@@ -633,7 +684,7 @@ def run_command(
             exists=True,
             dir_okay=False,
             readable=True,
-            help="用录制的 jobspy 结果（JSON / CSV）离线试跑。Offline rows.",
+            help="用录制的招聘网站抓取结果（JSON / CSV）离线试跑。Offline rows.",
         ),
     ] = None,
     backend: Annotated[
@@ -674,7 +725,7 @@ def score_command(
         typer.Argument(
             dir_okay=False,
             metavar="<岗位文件>",
-            help="`scout run` 写出的 raw.json，或 jobspy 结果。Raw jobs file.",
+            help="`scout run` 写出的 raw.json，或录制的抓取结果。Raw jobs file.",
         ),
     ],
     backend: Annotated[
@@ -713,7 +764,13 @@ def score_command(
         rows.append(("评分文件", _path(report, report.scores_path or "")))
         _rows(rows)
         _problems(report)
-        _next_step(_cmd(_ingest_hint(report)))
+        if report.backend == "claude" and report.unscored:  # Claude scores first, then ingest
+            _next_step(
+                "在 Claude Code 里让它按评分包给岗位打分（写进上面的评分文件），再运行 ",
+                _cmd(_ingest_hint(report)),
+            )
+        else:
+            _next_step(_cmd(_ingest_hint(report)))
 
     ui.emit(report_payload(report), json_mode=flags.json, human=human)
 

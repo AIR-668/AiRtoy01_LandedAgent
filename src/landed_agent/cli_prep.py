@@ -113,7 +113,7 @@ prep_app = typer.Typer(
     no_args_is_help=True,
 )
 
-_NEXT = "下一步："
+_NEXT = ui.NEXT_LABEL
 _INDENT = 2
 _SHOWN = 8
 _TOP_SHOWN = 3

@@ -625,7 +625,9 @@ def framework_origin(company_note: CompanyNote | None, framework: str | None = N
     if _custom_values((company_note.model_extra or {}).get("values")):
         return "company_values"
     raw = company_note.values_framework
-    if not str(raw or "").strip() or normalize_key(str(raw)) == "generic":
+    # A note that writes `values_framework: "generic"` (every note /scout creates) chose it: only
+    # a note without the field (the model's default) gets 「公司笔记没有写」.
+    if "values_framework" not in company_note.model_fields_set or not str(raw or "").strip():
         return "default_no_field"
     return "company_framework" if _framework_key(str(raw)) is not None else "default_unknown"
 

@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import difflib
 import re
-import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -40,7 +39,6 @@ from enum import Enum
 from typing import Any
 
 from pydantic import ValidationError
-from rich.cells import cell_len
 from rich.console import Console, JustifyMethod, OverflowMethod
 from rich.containers import Lines
 from rich.highlighter import Highlighter
@@ -60,6 +58,8 @@ from typer._click.exceptions import (
 )
 from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
 
+from landed_agent import config, ui
+from landed_agent.errors import LandedError
 from landed_agent.ui import escape_controls
 
 __all__ = [
@@ -242,130 +242,14 @@ def _polish_param(param: ClickParameter) -> None:
 
 # ── help text that wraps like Chinese ─────────────────────────────────────────────────────
 
-#: Never at the start of a line: closing punctuation stays with the character before it.
-_NO_LINE_START = frozenset("、。，．：；！？）」』】〕〉》”’…％,.:;!?)]}")
-#: Never at the end of a line: opening punctuation stays with the character after it.
-_NO_LINE_END = frozenset("（「『【〔〈《“‘([{")
-
-
-def _is_wide(char: str) -> bool:
-    return unicodedata.east_asian_width(char) in {"W", "F"}
-
-
-#: A placeholder (``<草稿.json>``, ``<YYYY-MM-DD>``) is one unit even when it holds Chinese.
-_PLACEHOLDER = re.compile(r"<[^<>\s]+>")
-#: A paragraph's last line holds at least this many Chinese characters (no "知。" widow).
-_WIDOW_MIN = 3
-
-
-def _units(text: str) -> list[tuple[int, int, int]]:
-    """``text`` split into unbreakable units: ``(start, end of the visible part, end)``.
-
-    A Latin word (with the punctuation glued to it) is one unit, every Chinese character is one
-    unit, a ``<placeholder>`` is one unit, closing punctuation joins the unit before it and
-    opening punctuation the unit after it; the spaces after a unit belong to it.
-    """
-    inside = {i for m in _PLACEHOLDER.finditer(text) for i in range(m.start() + 1, m.end())}
-    units: list[list[int]] = []
-    for i, char in enumerate(text):
-        last = units[-1] if units else None
-        if char.isspace():
-            if last is None:
-                units.append([0, 0, i + 1])
-            else:
-                last[2] = i + 1
-            continue
-        glued = (
-            last is not None
-            and last[0] < last[1] == last[2]  # a visible unit right before, no space between
-            and (
-                i in inside
-                or char in _NO_LINE_START
-                or text[i - 1] in _NO_LINE_END
-                or not (_is_wide(char) or _is_wide(text[i - 1]))  # inside a Latin word
-            )
-        )
-        if glued and last is not None:
-            last[1] = last[2] = i + 1
-        else:
-            units.append([i, i + 1, i + 1])
-    return [(start, visible, end) for start, visible, end in units]
-
-
-def _break_offsets(text: str, width: int) -> list[int]:
-    """Where the lines of ``text`` start when it is wrapped greedily to ``width`` cells.
-
-    A line of only one or two Chinese characters takes one or two more from the line above
-    (see :func:`_without_widows`).
-    """
-    units = _units(text)
-    offsets: list[int] = []
-    column = 0
-    for start, visible, end in units:
-        size = cell_len(text[start:visible])
-        if column and column + size > width:
-            offsets.append(start)
-            column = 0
-        if size > width:  # wider than a whole line (a long path): fold it between characters
-            for i in range(start, visible):
-                char_width = cell_len(text[i])
-                if column and column + char_width > width:
-                    offsets.append(i)
-                    column = 0
-                column += char_width
-        else:
-            column += size
-        column += cell_len(text[visible:end])
-    return _without_widows(text, units, offsets, width)
-
-
-def _is_widow(text: str, line: list[tuple[int, int, int]]) -> bool:
-    """A line of only one or two Chinese characters (with their punctuation)."""
-    return len(line) < _WIDOW_MIN and all(_is_wide(text[start]) for start, _, _ in line)
-
-
-def _without_widows(
-    text: str, units: list[tuple[int, int, int]], offsets: list[int], width: int
-) -> list[int]:
-    """``offsets`` with a break moved back wherever a line is a Chinese widow.
-
-    A widow (``知。`` at the end of a paragraph, ``重复。`` before an English word that did not
-    fit) pulls Chinese characters down from the line above until it holds :data:`_WIDOW_MIN`,
-    as many as it can: a Latin word or a space stops the pull, and so does leaving the line
-    above empty or a widow itself. Only the start of the short line moves, so the lines after
-    it stay as they are.
-    """
-    index = {start: i for i, (start, _, _) in enumerate(units)}
-    moved = list(offsets)
-    for line in range(len(moved)):
-        above_start = moved[line - 1] if line else 0
-        after = moved[line + 1] if line + 1 < len(moved) else len(text)
-        if not {above_start, moved[line]} <= index.keys() or (
-            after != len(text) and after not in index
-        ):
-            continue  # a line starts inside a folded long word
-        above, first = index[above_start], index[moved[line]]
-        stop = index.get(after, len(units))
-        if not _is_widow(text, units[first:stop]):
-            continue
-        pulled = first
-        while stop - pulled < _WIDOW_MIN and pulled - 1 > above:
-            start, visible, end = units[pulled - 1]
-            if not _is_wide(text[start]) or visible != end:  # only Chinese, written without a space
-                break
-            if _is_widow(text, units[above : pulled - 1]):
-                break
-            pulled -= 1
-        if pulled < first and cell_len(text[units[pulled][0] : units[stop - 1][1]]) <= width:
-            moved[line] = units[pulled][0]
-    return moved
-
 
 class _WrappingText(Text):
-    """A :class:`~rich.text.Text` that wraps like Chinese (see :func:`_units`), never with "…".
+    """A :class:`~rich.text.Text` that wraps like Chinese, never with "…".
 
     Rich breaks lines only at spaces: a Chinese run after a Latin word jumped whole onto the next
-    line, and one wider than the cell was cut with "…" (or folded inside a Latin word).
+    line, and one wider than the cell was cut with "…" (or folded inside a Latin word). The line
+    breaks are :func:`landed_agent.ui.break_offsets` (``fold=True``), the same rules as every
+    other Landed text.
     """
 
     __slots__ = ()
@@ -380,7 +264,7 @@ class _WrappingText(Text):
         tab_size: int = 8,
         no_wrap: bool | None = None,
     ) -> Lines:
-        """Rich's :meth:`~rich.text.Text.wrap`, with the line breaks of :func:`_break_offsets`."""
+        """Rich's :meth:`~rich.text.Text.wrap`, with the line breaks of ``ui.break_offsets``."""
         if (no_wrap if no_wrap is not None else self.no_wrap) or overflow == "ignore":
             return super().wrap(
                 console, width, justify=justify, overflow=overflow, tab_size=tab_size, no_wrap=True
@@ -391,7 +275,7 @@ class _WrappingText(Text):
         for line in self.split(allow_blank=True):
             if "\t" in line:
                 line.expand_tabs(tab_size)
-            new_lines = line.divide(_break_offsets(line.plain, width))
+            new_lines = line.divide(ui.break_offsets(line, width, fold=True))
             for new_line in new_lines:
                 new_line.rstrip()
             if wrap_justify:
@@ -425,9 +309,25 @@ class _WrappingHighlighter(Highlighter):
         )
 
 
+#: Typer's English help markers (``[required]``, ``[default: 8]``) in Chinese. Typer prints them
+#: as plain Rich texts, which break only at a space: 「[默认 no-write]」 keeps one so a narrow
+#: column wraps it instead of cutting it with "…".
+_HELP_STRINGS = {
+    "DEFAULT_STRING": "[默认 {}]",
+    "ENVVAR_STRING": "[环境变量 {}]",
+    "REQUIRED_LONG_STRING": "[必填]",
+    "DEPRECATED_STRING": "（已弃用）",
+}
+
+
 @contextmanager
 def _wrapping_help() -> Iterator[None]:
-    """Render Typer's help through :class:`_WrappingHighlighter` (its own one restored after).
+    """Render Typer's help the Landed way (Typer's own settings restored after).
+
+    * every help text goes through :class:`_WrappingHighlighter`, so it wraps like Chinese;
+    * the markers Typer adds (``[required]``, ``[default: …]``) are written in Chinese;
+    * with ``NO_COLOR`` / ``LANDED_THEME=none`` (:func:`landed_agent.ui.no_style`) the help has
+      no styles at all, not even bold or dim (DESIGN_SYSTEM §8.1), on a terminal too.
 
     ``typer.rich_utils.highlighter`` is the one hook every help text passes through; if a Typer
     upgrade drops it, help falls back to Typer's own wrapping (``tests/test_cli_help.py`` fails).
@@ -438,11 +338,27 @@ def _wrapping_help() -> Iterator[None]:
     if not isinstance(original, Highlighter):  # pragma: no cover - see the docstring
         yield
         return
+    saved = {name: getattr(rich_utils, name) for name in (*_HELP_STRINGS, "COLOR_SYSTEM")}
     rich_utils.highlighter = _WrappingHighlighter(original)  # type: ignore[assignment]
+    for name, value in _HELP_STRINGS.items():
+        setattr(rich_utils, name, value)
+    if ui.no_style():
+        rich_utils.COLOR_SYSTEM = None
     try:
         yield
     finally:
         rich_utils.highlighter = original  # type: ignore[assignment]
+        for name, value in saved.items():
+            setattr(rich_utils, name, value)
+
+
+def _today() -> date:
+    """Today in ``LANDED_TIMEZONE`` for an example date; the machine's date when the settings
+    themselves are broken (a usage error must still explain itself)."""
+    try:
+        return config.today()
+    except LandedError:
+        return date.today()
 
 
 class ExtraArgumentsError(UsageError):
@@ -694,7 +610,7 @@ def _bad_parameter(exc: BadParameter, command_path: str) -> UsageParts:  # noqa:
         return UsageParts(
             f"`{hint}` 的日期格式不对{shown}。",
             "日期要写成 YYYY-MM-DD，并且是真实存在的日期。",
-            f"例如 `{hint} {date.today().isoformat()}`；{_help_fix(command_path)}",
+            f"例如 `{hint} {_today().isoformat()}`；{_help_fix(command_path)}",
             details,
         )
     if annotation in {int, float}:

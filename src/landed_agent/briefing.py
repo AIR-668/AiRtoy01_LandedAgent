@@ -62,7 +62,15 @@ from landed_agent.logging_setup import redact
 from landed_agent.prep_builder import PrepReport, countdown_text, run_prep, safe_inline
 from landed_agent.runtime import is_headless
 from landed_agent.schemas import JobRecord, JobStatus, Tier
-from landed_agent.scout import ScoutReport, ingest_command, run_scout
+from landed_agent.scout import (
+    EXAMPLE_PREFERENCES,
+    ScoutReport,
+    failed_text,
+    ingest_command,
+    note_failures,
+    retry_text,
+    run_scout,
+)
 from landed_agent.search_client import no_key_fix, prep_fix
 from landed_agent.state_machine import allowed_targets
 
@@ -778,7 +786,7 @@ def _scout_info(
             return _ScoutInfo()
         data = step.data
         info = _ScoutInfo(
-            ran=step.status != "failed",
+            ran=step.status != "failed" and not data.get("not_run"),
             by_tier=data.get("by_tier"),
             unscored=int(data.get("unscored") or 0),
             packet_path=data.get("packet_path"),
@@ -1420,6 +1428,23 @@ def _error_step(name: str, label: str, err: LandedError, at: str, **extra: Any) 
     )
 
 
+def _example_preferences_step(err: LandedError, at: str) -> StepResult:
+    """The radar did not scrape: ``Job_Preferences.md`` is still the example (a fictional
+    candidate's searches). Skipped with a warning and the fix; the rest of the brief runs."""
+    return StepResult(
+        name="scout",
+        label=STEP_LABELS["scout"],
+        status="attention",
+        summary="已跳过：求职偏好还是示例内容（虚构候选人），没有抓取新岗位",
+        what=err.what,
+        why=err.why or None,
+        fix=_clean_fix(err.fix),
+        code=err.code,
+        at=at,
+        data={"not_run": True},
+    )
+
+
 def _crash_step(name: str, label: str, exc: Exception, at: str) -> StepResult:
     logger.warning("Morning brief step %s crashed (%s)", name, type(exc).__name__)
     what = f"意外错误 {type(exc).__name__}"
@@ -1481,29 +1506,52 @@ def _scout_step(report: ScoutReport, at: str) -> StepResult:
     # 「新岗位」 is reserved for the briefing's one number (job notes of today); the radar counts
     # postings it had not seen before.
     tiers = _tiers_text(dict(report.by_tier))
+    known = len(report.tracked) + report.in_vault  # postings with a note in the vault
     if report.dry_run:
         summary = f"预览：{report.new} 个没见过的岗位（未评分、未建笔记）"
     elif report.packet_path and report.unscored:
         summary = f"{report.unscored} 个没见过的岗位等待 Claude 评分"
         if report.created:
             summary = f"新建 {len(report.created)} 篇岗位笔记；" + summary
+    elif known and not report.scored and not report.failed:
+        # every posting it found already has a note (yours, or one /scout filed before the seen
+        # state was lost), as `scout` says it
+        summary = f"找到的 {known} 个岗位都已有你的笔记，没有改动"
     elif report.new:
         scored = f"评了 {report.new} 个没见过的岗位" + (f"（{tiers}）" if tiers else "")
-        summary = f"{scored}，新建 {len(report.created)} 篇岗位笔记"
+        # 「新建 0 篇岗位笔记」 is left out when the notes failed: the failure below says it
+        made = report.created or not report.failed
+        summary = scored + (f"，新建 {len(report.created)} 篇岗位笔记" if made else "")
+        if known:
+            summary += f"；{known} 个已有你的笔记，没有改动"
     else:
         summary = "没有抓到没见过的岗位"
-    problem = report.scoring_error or report.errors or report.warnings
+    what = None  # the first note that failed (never a silent daily failure: read-only 03_Companies)
+    if failures := note_failures(report):
+        more = len(failures) - 1
+        what = failures[0] + (f"（另有 {more} 个同样没写成）" if more else "")
+    if report.failed:  # the reason is shown with it: the run lines show summary + fix only
+        tail = f"：{what}" if what else "，下次运行会重试"
+        summary += f"；{failed_text(report.failed, report.incomplete)}{tail}"
+    problem = report.scoring_error or report.errors or report.warnings or report.failed
     status: StepStatus = "attention" if (problem or report.unscored) else "ok"
     fix = None
     if report.packet_path and report.unscored and not report.dry_run:
         fix = "在 Claude Code 里运行 `/morning-brief`（Claude 评分后导入）"
     if report.scoring_error:
         fix = str(report.scoring_error.get("fix") or fix or "") or None
+    if what:
+        which, then = retry_text(report.failed, report.incomplete)
+        retry = (
+            f"按上面的提示处理后重新运行 `landed scout run`，{which}{then}（明天的晨报也会重试）"
+        )
+        fix = "\n".join(line for line in (retry, fix) if line)
     return StepResult(
         name="scout",
         label=STEP_LABELS["scout"],
         status=status,
         summary=summary,
+        what=what,
         fix=fix,
         at=at,
         data={
@@ -1768,7 +1816,10 @@ def run_morning_brief(  # noqa: PLR0912, PLR0915 - one linear pipeline, every st
             scout = run.scout(settings, day, dry_run)
             results.append(_scout_step(scout, at))
         except LandedError as err:
-            results.append(_error_step("scout", STEP_LABELS["scout"], err, at))
+            if err.code == EXAMPLE_PREFERENCES:
+                results.append(_example_preferences_step(err, at))
+            else:
+                results.append(_error_step("scout", STEP_LABELS["scout"], err, at))
         except Exception as exc:
             results.append(_crash_step("scout", STEP_LABELS["scout"], exc, at))
     else:

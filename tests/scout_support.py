@@ -48,14 +48,33 @@ def fixture_rows() -> list[dict[str, Any]]:
     return rows
 
 
+#: One of the example's keywords, and the one :func:`own_preferences` writes instead.
+EXAMPLE_KEYWORD = '"distributed systems engineer"'
+OWN_KEYWORD = '"platform engineer"'
+
+
+def own_preferences(profile: Path) -> Path:
+    """``Job_Preferences.md`` with one keyword of the example replaced, so ``scout run`` no longer
+    sees the example's searches (keywords and locations) while the number of searches, every
+    fixture row and every score stay the same (the fake jobspy answers per site)."""
+    text = (profile / "Job_Preferences.example.md").read_text(encoding="utf-8")
+    assert text.count(EXAMPLE_KEYWORD) == 1
+    target = profile / "Job_Preferences.md"
+    target.write_text(text.replace(EXAMPLE_KEYWORD, OWN_KEYWORD), encoding="utf-8")
+    return target
+
+
 def make_vault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, resume: bool = True, **env: str
 ) -> Settings:
-    """A copy of the example vault with Job_Preferences.md (+ Master_Resume.md) in place."""
+    """A copy of the example vault with Job_Preferences.md (+ Master_Resume.md) in place.
+
+    The preferences are the example's searches, edited (:func:`own_preferences`): ``scout run``
+    refuses to scrape with the untouched example."""
     root = tmp_path / "vault"
     shutil.copytree(TEMPLATE, root)
     profile = root / "01_Profile_Base"
-    shutil.copyfile(profile / "Job_Preferences.example.md", profile / "Job_Preferences.md")
+    own_preferences(profile)
     if resume:
         shutil.copyfile(profile / "Master_Resume.example.md", profile / "Master_Resume.md")
     monkeypatch.setenv("LANDED_VAULT_PATH", str(root))

@@ -13,7 +13,7 @@ cssclasses: [landed-note]
 tags: [interview-prep, stage-oa]
 intel_method: "summary"
 intel_offline: true
-landed_hash: "6b0a887fd3c2a8c2"
+landed_hash: "6b84d9c368a6edf2"
 ---
 
 # Tailspin Payments · OA 备战手册
@@ -66,7 +66,7 @@ landed_hash: "6b0a887fd3c2a8c2"
 > - 「an idempotent authorization API that survives client retries and network timeouts」 — [blog.example.org](https://blog.example.org/tailspin-engineering/idempotent-ledger)
 
 ## STAR 映射表
-价值观框架：通用价值观（默认：公司笔记没有写 `values_framework`）· 按关键词匹配
+价值观框架：通用价值观（来自公司笔记的 `values_framework`）· 按关键词匹配
 
 匹配度：强 ≥ 0.60 · 中 ≥ 0.35 · 弱 < 0.35。
 

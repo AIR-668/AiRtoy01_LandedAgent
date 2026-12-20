@@ -16,7 +16,7 @@ import os
 import re
 import sys
 import traceback
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import Enum
@@ -41,6 +41,7 @@ __all__ = [
     "ERROR_LABELS",
     "KEEP_STYLE",
     "LEVEL_TOKENS",
+    "NEXT_LABEL",
     "PALETTE",
     "STATUS_TOKENS",
     "THEME",
@@ -49,6 +50,7 @@ __all__ = [
     "AppContext",
     "Token",
     "app_context",
+    "break_offsets",
     "build_theme",
     "detect_theme_mode",
     "emit",
@@ -57,9 +59,12 @@ __all__ = [
     "get_console",
     "glyph",
     "make_table",
+    "no_style",
     "print_error",
     "print_hanging",
     "print_info",
+    "print_level",
+    "print_next_step",
     "print_success",
     "print_warning",
     "status_text",
@@ -355,16 +360,23 @@ def detect_theme_mode() -> ThemeMode:
 THEME: Theme = _THEMES[detect_theme_mode()]
 
 
+def no_style() -> bool:
+    """True when output must carry no styling at all: ``NO_COLOR`` (any value) or
+    ``LANDED_THEME=none`` (DESIGN_SYSTEM §8.1, §9). No colour, and no bold or dim either.
+
+    A non-TTY stream is unstyled too, but Rich detects that by itself (``color_system="auto"``).
+    """
+    return detect_theme_mode() == "none" or bool(os.environ.get("NO_COLOR"))
+
+
 def get_console(*, stderr: bool = False) -> Console:
     """Return a Rich console with the Landed theme bound to the current stdout / stderr."""
-    mode = detect_theme_mode()
-    no_style = mode == "none" or bool(os.environ.get("NO_COLOR"))
     return Console(
-        theme=_THEMES[mode],
+        theme=_THEMES[detect_theme_mode()],
         stderr=stderr,
         highlight=False,
         emoji=False,
-        color_system=None if no_style else "auto",
+        color_system=None if no_style() else "auto",
     )
 
 
@@ -412,12 +424,7 @@ def tier_text(tier: str) -> Text:
     if token is None:
         return Text(f"[{tier}]", style="ld.muted")
     isatty = getattr(sys.stdout, "isatty", None)
-    styled = (
-        not os.environ.get("NO_COLOR")
-        and detect_theme_mode() != "none"
-        and callable(isatty)
-        and bool(isatty())
-    )
+    styled = not no_style() and callable(isatty) and bool(isatty())
     if token.key == Tier.A and styled and not use_ascii():
         return Text(f" {token.key} ", style=token.rich_style)
     return Text(glyph(token), style=token.rich_style)
@@ -429,6 +436,10 @@ def tier_text(tier: str) -> Text:
 ERROR_LABELS: tuple[str, str, str] = ("发生了什么", "为什么", "下一步")
 #: Label in front of a warning's fix (DESIGN_SYSTEM §8.1, `landed doctor`).
 FIX_LABEL = "修复："
+#: Label in front of a result's next step (DESIGN_SYSTEM §7.4; §8.1 output skeleton, step 5):
+#: always 「下一步：」 with a full-width colon. The error layout's aligned 「下一步」 column
+#: (§7.3, :data:`ERROR_LABELS`) is the only other form.
+NEXT_LABEL = "下一步："
 _CENT = 0.01
 
 
@@ -465,12 +476,6 @@ def escape_controls(text: str, *, keep_newlines: bool = False) -> str:
     return (_CONTROLS_BUT_NEWLINE if keep_newlines else _CONTROLS).sub(_written_out, text)
 
 
-def _level_line(level: str, message: str) -> Text:
-    token = LEVEL_TOKENS[level]
-    shown = escape_controls(message)
-    return Text.assemble((glyph(token), token.rich_style), " ", (shown, token.rich_style))
-
-
 def _path_text(where: str, link: str | Path | None = None) -> Text:
     text = Text(escape_controls(where), style="ld.path")
     path = Path(link if link is not None else where).expanduser()
@@ -492,6 +497,27 @@ _CJK = re.compile("[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\u3000-\
 _CODE_SPAN = re.compile(r"`[^`\n]+`")
 # A short 「…」 quote (a file or section name) stays on one line.
 _SHORT_QUOTE = re.compile(r"「[^「」\n]{1,16}」")
+#: A ``<placeholder>`` (``<job_id>``, ``<草稿.json>``) is one unit even when it holds Chinese.
+_PLACEHOLDER = re.compile(r"<[^<>\s]+>")
+#: The full display of a status without its emoji (§3.1: ``未通过 Rejected``, ``已获 Offer``)
+#: stays on one line, so 「未」 never ends a line with 「通过」 on the next.
+_STATUS_LABEL = re.compile(
+    "|".join(
+        re.escape(label)
+        for label in sorted(
+            (
+                t.label_zh if t.label_en in t.label_zh else f"{t.label_zh} {t.label_en}"
+                for t in STATUS_TOKENS.values()
+            ),
+            key=len,
+            reverse=True,
+        )
+    )
+)
+#: A line holds at least this many Chinese units (no 「知。」 or 「3 项」 alone on a line).
+_WIDOW_MIN = 3
+#: A number glued to the Chinese unit after it (``3 项``, ``1,234 个``).
+_DIGITS_THEN_CJK = re.compile("\\d[\\d,.]* *[\u2e80-\u9fff]")
 # Punctuation that may not start a line / end a line (kinsoku). Closing CJK punctuation is
 # carried down with the character before it even across a space; ASCII punctuation only when
 # glued to it ("a ." before a path is a separate word).
@@ -507,13 +533,25 @@ def _unbreakable(style: object) -> bool:
     return any(part in UNBREAKABLE_STYLES for part in str(style or "").split())
 
 
-def _locked(text: Text) -> list[bool]:
+def _locked(text: Text, fit: int | None = None) -> list[bool]:
+    """Which characters belong to an unbreakable unit.
+
+    Commands, paths, kept labels (by style) and ``<placeholders>`` are always locked. Backtick
+    code, a short 「…」 quote and a full status label are locked only when they fit in ``fit``
+    cells (``None``: always), so a narrow help column still breaks them between words instead
+    of folding them inside one.
+    """
     plain = text.plain
     if _unbreakable(text.style):  # Text(cmd, style="ld.cmd"): the whole text is one unit
         return [True] * len(plain)
     locked = [False] * len(plain)
-    ranges = [(m.start(), m.end()) for m in _CODE_SPAN.finditer(plain)]
-    ranges += [(m.start(), m.end()) for m in _SHORT_QUOTE.finditer(plain)]
+    ranges = [(m.start(), m.end()) for m in _PLACEHOLDER.finditer(plain)]
+    ranges += [
+        (m.start(), m.end())
+        for pattern in (_CODE_SPAN, _SHORT_QUOTE, _STATUS_LABEL)
+        for m in pattern.finditer(plain)
+        if fit is None or cell_len(m.group()) <= fit
+    ]
     ranges += [(span.start, span.end) for span in text.spans if _unbreakable(span.style)]
     for start, end in ranges:
         for index in range(max(0, start), min(len(plain), end)):
@@ -521,10 +559,10 @@ def _locked(text: Text) -> list[bool]:
     return locked
 
 
-def _tokens(text: Text) -> list[tuple[int, int]]:
+def _tokens(text: Text, fit: int | None = None) -> list[tuple[int, int]]:
     """Break units: one CJK character, one English word, or one unbreakable span (+ spaces)."""
     plain = text.plain
-    locked = _locked(text)
+    locked = _locked(text, fit)
     tokens: list[tuple[int, int]] = []
     index, size = 0, len(plain)
     while index < size:
@@ -550,12 +588,17 @@ def _tokens(text: Text) -> list[tuple[int, int]]:
     merged: list[tuple[int, int]] = []
     for start, end in tokens:
         previous = plain[merged[-1][0] : merged[-1][1]] if merged else ""
-        glue = bool(previous) and (
-            plain[start] in _CJK_CLOSING
-            or (plain[start] in _NO_LINE_START and not previous.endswith(" "))
-            or previous[-1] in _NO_LINE_END
-            or previous.rstrip(" ")[-1:] in _MATH_LEAD
-            or (previous.rstrip(" ").isdigit() and bool(_CJK.match(plain[start])))
+        shown = previous.rstrip(" ")
+        glue = (
+            bool(previous)
+            and (
+                plain[start] in _CJK_CLOSING
+                or (plain[start] in _NO_LINE_START and not previous.endswith(" "))
+                or previous[-1] in _NO_LINE_END
+                # a free comparison sign (not the ">" closing a <placeholder>)
+                or (shown[-1:] in _MATH_LEAD and not locked[merged[-1][0] + len(shown) - 1])
+                or (shown.isdigit() and bool(_CJK.match(plain[start])))
+            )
         )
         if glue:
             merged[-1] = (merged[-1][0], end)
@@ -564,29 +607,141 @@ def _tokens(text: Text) -> list[tuple[int, int]]:
     return merged
 
 
-def wrap_text(text: Text | str, width: int) -> list[Text]:
-    """Wrap ``text`` to ``width`` cells: CJK per character, English per word.
+def _reads_chinese(plain: str, token: tuple[int, int], locked: list[bool]) -> bool:
+    """A unit that reads as Chinese: a CJK character (with its punctuation) or a number glued
+    to one (``3 项``). Locked units (commands, quotes, labels) never count."""
+    start, end = token
+    piece = plain[start:end].rstrip(" ")
+    if not piece or any(locked[start:end]):
+        return False
+    return bool(_CJK.match(piece[0])) or bool(_DIGITS_THEN_CJK.match(piece))
 
-    Backtick spans, short ``「…」`` quotes (≤ 16 characters) and text styled ``ld.cmd`` /
-    ``ld.path`` / :data:`KEEP_STYLE` (a span, or the whole ``Text`` by its base style) are
-    never broken; a comparison sign (``≤``, ``≥`` …) stays with what follows. One that
-    does not fit starts a new line, and one wider than ``width`` stays whole on its own line
-    (print it with ``soft_wrap=True``). ``\n`` starts a new line; trailing spaces are removed.
+
+def _is_widow(plain: str, tokens: Sequence[tuple[int, int]], locked: list[bool]) -> bool:
+    """A line of only one or two Chinese units (``知。``, ``全）``, ``3 项``)."""
+    return 0 < len(tokens) < _WIDOW_MIN and all(_reads_chinese(plain, t, locked) for t in tokens)
+
+
+def _without_widows(
+    plain: str,
+    tokens: list[tuple[int, int]],
+    locked: list[bool],
+    offsets: list[int],
+    width: int,
+) -> list[int]:
+    """``offsets`` with a break moved back wherever a line is a Chinese widow.
+
+    A widow pulls Chinese units down from the line above until it holds :data:`_WIDOW_MIN`, as
+    many as it can: a Latin word, a locked unit or a space stops the pull (a space only lets a
+    number through: 「确认 3 项」), and so does leaving the line above empty or a widow itself.
+    A widow still short after that takes the Latin word or locked unit it stopped at along
+    (「`landed doctor` 确认。」 rather than 「确认。」 alone) when the two fit on one line.
+    Only the start of the short line moves, so the lines after it stay as they are.
+    """
+    index = {start: i for i, (start, _end) in enumerate(tokens)}
+    moved = list(offsets)
+    for line in range(len(moved)):
+        above_start = moved[line - 1] if line else 0
+        after = moved[line + 1] if line + 1 < len(moved) else len(plain)
+        if not {above_start, moved[line]} <= index.keys() or (
+            after != len(plain) and after not in index
+        ):
+            continue  # a line starts inside a folded long word
+        above, first = index[above_start], index[moved[line]]
+        stop = index.get(after, len(tokens))
+        if not _is_widow(plain, tokens[first:stop], locked):
+            continue
+        pulled = first
+        while stop - pulled < _WIDOW_MIN and pulled - 1 > above:
+            start, end = tokens[pulled - 1]
+            spaced = plain[start:end] != plain[start:end].rstrip(" ")
+            number_next = plain[tokens[pulled][0]].isdigit()
+            if not _reads_chinese(plain, tokens[pulled - 1], locked) or (
+                spaced and not number_next
+            ):
+                break
+            if _is_widow(plain, tokens[above : pulled - 1], locked):
+                break
+            pulled -= 1
+        starts = [pulled]
+        if (
+            stop - pulled < _WIDOW_MIN
+            and pulled - 1 > above
+            and plain[tokens[pulled - 1][0]] != " "
+            and not _reads_chinese(plain, tokens[pulled - 1], locked)
+            and not _is_widow(plain, tokens[above : pulled - 1], locked)
+        ):
+            starts.insert(0, pulled - 1)  # the code span / word before it comes along
+        last_start, last_end = tokens[stop - 1]
+        visible_end = last_start + len(plain[last_start:last_end].rstrip(" "))
+        for start in starts:
+            if start < first and cell_len(plain[tokens[start][0] : visible_end]) <= width:
+                moved[line] = tokens[start][0]
+                break
+    return moved
+
+
+def break_offsets(text: Text | str, width: int, *, fold: bool = False) -> list[int]:
+    """Where the lines of one paragraph start when it is wrapped to ``width`` cells.
+
+    The one set of line-breaking rules for every Landed text (results, errors, ``--help``):
+    a line may break between two Chinese characters or between Chinese and a Latin word, never
+    inside a Latin word, a ``<placeholder>``, backtick code, a command or path span, a short
+    「…」 quote or a full status label (``未通过 Rejected``); closing punctuation never starts a
+    line and opening punctuation never ends one; a number stays with the Chinese unit after it
+    (``3 项``) and a comparison sign with its number (``≤ 2``); no line holds only one or two
+    Chinese units (``全）`` pulls characters down from the line above).
+
+    A unit wider than ``width`` stays whole on its own line, or with ``fold`` (help tables,
+    which would otherwise cut it) is folded between characters; backtick code, quotes and status
+    labels wider than ``width`` are broken between their words in ``fold`` mode.
+    """
+    body = text if isinstance(text, Text) else Text(text)
+    plain = body.plain
+    width = max(1, width)
+    fit = width if fold else None
+    tokens = _tokens(body, fit)
+    locked = _locked(body, fit)
+    offsets: list[int] = []
+    column = 0
+    for start, end in tokens:
+        piece = plain[start:end]
+        visible = piece.rstrip(" ")
+        size = cell_len(visible)
+        if column and column + size > width:
+            offsets.append(start)
+            column = 0
+        if fold and size > width:  # wider than a whole line (a long path): fold it
+            for index in range(start, start + len(visible)):
+                char_width = cell_len(plain[index])
+                if column and column + char_width > width:
+                    offsets.append(index)
+                    column = 0
+                column += char_width
+            column += cell_len(piece[len(visible) :])
+        else:
+            column += cell_len(piece)
+    return _without_widows(plain, tokens, locked, offsets, width)
+
+
+def wrap_text(text: Text | str, width: int) -> list[Text]:
+    """Wrap ``text`` to ``width`` cells with the rules of :func:`break_offsets`.
+
+    Backtick spans, ``<placeholders>``, short ``「…」`` quotes (≤ 16 characters), full status
+    labels and text styled ``ld.cmd`` / ``ld.path`` / :data:`KEEP_STYLE` (a span, or the whole
+    ``Text`` by its base style) are never broken; a comparison sign (``≤``, ``≥`` …) stays with
+    what follows. One that does not fit starts a new line, and one wider than ``width`` stays
+    whole on its own line (print it with ``soft_wrap=True``). ``\n`` starts a new line;
+    trailing spaces are removed.
     """
     body = text if isinstance(text, Text) else Text(text)
     width = max(1, width)
     lines: list[Text] = []
     for paragraph in body.split("\n", allow_blank=True):
-        tokens = _tokens(paragraph)
-        breaks: list[int] = []
-        used = 0
-        for number, (start, end) in enumerate(tokens):
-            piece = paragraph.plain[start:end]
-            if number and used + cell_len(piece.rstrip(" ")) > width:
-                breaks.append(start)
-                used = 0
-            used += cell_len(piece)
-        for line in paragraph.divide(breaks) if tokens else [Text("")]:
+        if not paragraph.plain:
+            lines.append(Text(""))
+            continue
+        for line in paragraph.divide(break_offsets(paragraph, width)):
             line.rstrip()
             lines.append(line)
     return lines
@@ -612,6 +767,72 @@ def print_hanging(
         out.print(Text.assemble(start, line), soft_wrap=True, crop=False)
 
 
+def print_level(
+    level: str,
+    message: Text | str,
+    *,
+    indent: int = 0,
+    keep_newlines: bool = True,
+    console: Console | None = None,
+) -> None:
+    """``✓ / i / ! / ✗ message`` (a result line) wrapped under the message, never back to the
+    glyph's column. A ``str`` message goes through :func:`escape_controls` (``keep_newlines``
+    as there); a ``Text`` is printed as built (whoever built it escaped its parts)."""
+    token = LEVEL_TOKENS[level]
+    prefix = Text.assemble(" " * indent, (glyph(token), token.rich_style), " ")
+    body = (
+        message
+        if isinstance(message, Text)
+        else Text(escape_controls(message, keep_newlines=keep_newlines), style=token.rich_style)
+    )
+    print_hanging(prefix, body, indent=indent + 2, console=console)
+
+
+def print_next_step(
+    body: Text | str,
+    *,
+    hints: Sequence[Text | str] = (),
+    indent: int = 2,
+    label: str = NEXT_LABEL,
+    console: Console | None = None,
+) -> None:
+    """``下一步：<body>`` (DESIGN_SYSTEM §7.4) indented ``indent``; wrapped lines and each muted
+    ``hint`` line up after the label. A ``str`` body or hint is plain text; style command parts
+    ``ld.cmd`` in a ``Text`` so they are never split.
+
+    When a command of the body or a hint is too wide for the space after the label but fits two
+    columns in, the label stands alone and the body and hints start on the next lines there
+    (§8.1: a command gets a line of its own, whole and copyable). When it does not fit there
+    either, the label stays and the command overflows whole on its own line.
+    """
+    out = console or get_console()
+    lead = Text.assemble(" " * indent, (label, "ld.muted"))
+    column = indent + cell_len(label)
+    shown = body if isinstance(body, Text) else Text(escape_controls(body))
+    muted = [
+        Text.assemble(hint, style="ld.muted")
+        if isinstance(hint, Text)
+        else Text(escape_controls(hint), style="ld.muted")
+        for hint in hints
+    ]
+    texts = [shown, *muted]
+    if _overflows(texts, out.width - column) and not _overflows(texts, out.width - indent - 2):
+        out.print(lead, soft_wrap=True, crop=False)
+        column = indent + 2
+        lead = Text(" " * column)
+    print_hanging(lead, shown, indent=column, console=out)
+    for hint in muted:
+        print_hanging(Text(" " * column), hint, indent=column, console=out)
+
+
+def _overflows(texts: Sequence[Text], width: int) -> bool:
+    """Whether a line of ``texts`` wrapped to ``width`` is wider than ``width`` (an unbreakable
+    command that does not fit)."""
+    if width < 1:
+        return True
+    return any(cell_len(line.plain) > width for text in texts for line in wrap_text(text, width))
+
+
 def print_success(
     message: str, *, where: str | None = None, link: str | Path | None = None
 ) -> None:
@@ -622,26 +843,20 @@ def print_success(
     behind the ``file://`` link (defaults to ``where``).
     """
     console = get_console()
-    token = LEVEL_TOKENS["success"]
-    prefix = Text.assemble((glyph(token), token.rich_style), " ")
-    body = Text(escape_controls(message, keep_newlines=True), style=token.rich_style)
-    print_hanging(prefix, body, indent=2, console=console)
+    print_level("success", message, console=console)
     if where:
         console.print(Text.assemble("  ", _path_text(where, link)), soft_wrap=True, crop=False)
 
 
 def print_info(message: str) -> None:
-    """``i message`` in the info style."""
-    get_console().print(_level_line("info", message))
+    """``i message`` in the info style (wrapped with a two-space hanging indent)."""
+    print_level("info", message, keep_newlines=False)
 
 
 def print_warning(message: str, *, fix: str | None = None) -> None:
     """``! message`` (+ an indented ``修复：fix`` line)."""
     console = get_console()
-    token = LEVEL_TOKENS["warning"]
-    prefix = Text.assemble((glyph(token), token.rich_style), " ")
-    body = Text(escape_controls(message, keep_newlines=True), style=token.rich_style)
-    print_hanging(prefix, body, indent=2, console=console)
+    print_level("warning", message, console=console)
     if fix:
         lead = Text.assemble("    ", (FIX_LABEL, "ld.muted"))
         shown = Text(escape_controls(fix, keep_newlines=True))
@@ -657,7 +872,7 @@ def print_error(err: LandedError, *, verbose: bool = False) -> None:
     an error often quotes what the user typed or what a file contained.
     """
     console = get_console(stderr=True)
-    console.print(_level_line("error", err.title))
+    print_level("error", err.title, keep_newlines=False, console=console)
     rows = [
         (label, value)
         for label, value in zip(ERROR_LABELS, (err.what, err.why, err.fix), strict=True)
