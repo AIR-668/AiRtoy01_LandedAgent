@@ -30,7 +30,6 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
-import click
 import typer
 from rich import box
 from rich.cells import cell_len
@@ -1197,8 +1196,9 @@ def _start_flow(ref: str, options: dict[str, Any], *, json_mode: bool) -> None:
         raise typer.Exit(code=5)
     try:
         outcome = _interactive_loop(settings, ref, packet, options)
-    # typer.prompt raises typer.Abort (typer vendors its own click) on Ctrl+C / end of input
-    except (typer.Abort, click.exceptions.Abort, KeyboardInterrupt):
+    # typer.prompt raises typer.Abort (typer vendors its own click) on Ctrl+C / end of input; the
+    # real click package only comes with some extras, so the base install never imports it
+    except (typer.Abort, KeyboardInterrupt):
         ui.get_console().print()
         _interrupted(settings, packet.job_id)
     if isinstance(outcome, AbortResult):

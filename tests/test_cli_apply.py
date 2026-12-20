@@ -749,7 +749,7 @@ def test_ctrl_c_at_the_prompt_aborts_cleanly(backend: Backend, stdin: str) -> No
     """UI review m4: Ctrl+C → abort_application + 「已取消，没有做任何修改」.
 
     No more input makes the real ``typer.prompt`` raise ``typer.Abort`` exactly like Ctrl+C
-    (typer vendors its own click, so ``click.exceptions.Abort`` alone is not enough).
+    (typer vendors its own click; the real click package is not installed without extras).
     """
     result = run("apply", "start", JOB_ID, stdin=stdin)
     assert result.exit_code == 130, result.output
