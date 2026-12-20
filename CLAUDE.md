@@ -41,8 +41,13 @@ workflows (section 6, completed as stages land).
 
 ## 3. Development workflow (summary of `docs/CONTRIBUTING.md`)
 
-- Branches: `main` (releases only) ← `release/*` ← `develop` ← `feature/<module>`; `test` mirrors
-  `develop` at milestones. **No direct commits to `main` or `develop`** (the guard hook enforces it).
+- Branches: `main` (tested releases only) ← `version/vN` (one long-lived line per major version,
+  e.g. `version/v1`) ← `develop` ← `feature/<module>` / `fix/<issue>`; `test` mirrors `develop` at
+  milestones. **No direct commits to `main`, `develop` or `version/*`** (the guard hook enforces it).
+- Release candidates (`v1.0.0-rc.N`) and later `v1.0.x` / `v1.x.0` tags go on `version/v1`; fixes for
+  that line are `fix/*` branches cut from it and merged back with `--no-ff`. **`version/vN` is merged
+  into `main` (and the final tag set there) only after the maintainer has tested it and said OK**;
+  then `version/vN` is merged back into `develop`.
 - Conventional Commits: `<type>(<scope>): <subject>` — one kind of change per commit, ≤ 3 problems.
 - **Only the main session runs `git commit / merge / push / tag`.** Subagents edit files and run tests.
 - Before merging a feature: `bash scripts/ci_local.sh` green + `code-reviewer` approval
