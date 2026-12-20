@@ -8,7 +8,7 @@
 | 项目 | 值 |
 | :--- | :--- |
 | 当前 Stage | `v1.0.0-rc.2` 已在 `release/v1.0.0` 上，等你按 `docs/RC2_TEST_CHECKLIST.md` 在 Mac / Windows 上测试；说 OK 之后才合入 `main` 并打 `v1.0.0` |
-| 当前分支 | `develop`；发布分支 `release/v1.0.0`（2026-12-20 从 develop 切出）；rc.1 所在的 `version/v1` 只作历史保留 |
+| 当前分支 | `develop`；发布分支 `release/v1.0.0`（2026-12-20 从 develop 切出）；rc.1 所在的 `version/v1` 只在本地、从未推送 |
 | 最新 tag | `v1.0.0-rc.2`（`release/v1.0.0`，已推送）；`v1.0.0-rc.1` 只在本地打过、从未推送，已删除 |
 | 远程同步 | GitHub `AIR-668/AiRtoy01_LandedAgent`：`develop`、`release/v1.0.0`、`v1.0.0-rc.2` 已推送（普通 push）；`main` 等你测试后再合并 |
 
@@ -346,7 +346,7 @@
   12. 如何给我（开发者）反馈：用 `ux-feedback` Issue 模板，或在 `docs/FEEDBACK.md` 按「场景 / 期望 / 实际 / 截图」记录
 - [x] `docs/FEEDBACK.md` 模板 + `docs/ROADMAP_v1.1.0.md` 草稿（列出 v1.0.0 已知限制、「待凭证验证」未完成项、候选改进）（2026-12-20 完成；`ROADMAP_v1.1.0.md` 列出已知问题 #1–#25 中仍未关闭的项）
 - [x] 把 `feature/user-guide` 合入 develop，然后 `git switch -c release/v1.0.0 develop`；只修 bug；版本改 `1.0.0`；`CHANGELOG.md` 写 `[1.0.0]`；tag `v1.0.0-rc.1`；在 rc 上再跑一遍全量测试与 e2e（**偏离**：按你的版本分支要求，发布线是长期的 `version/v1`，不建 `release/v1.0.0`；版本先改 `1.0.0rc1`，CHANGELOG 写 `[1.0.0-rc.1]`，正式的 `1.0.0` 在你测试通过、合入 main 之前再改）
-- [ ] 全部通过后：`release/v1.0.0` → `main`（`--no-ff`）→ tag **`v1.0.0`** → 回合并 `develop` → push 分支与 tag → 用 `gh api` 创建 GitHub Release（正文为 CHANGELOG `[1.0.0]`）（**等你测试 `v1.0.0-rc.1` 并说 OK**：之后改版本为 `1.0.0` → `version/v1` 合入 `main` → 在合并提交上打 `v1.0.0` → 回合并 `develop` → 推送 → 创建 Release）
+- [ ] 全部通过后：`release/v1.0.0` → `main`（`--no-ff`）→ tag **`v1.0.0`** → 回合并 `develop` → push 分支与 tag → 用 `gh api` 创建 GitHub Release（正文为 CHANGELOG `[1.0.0]`）（**等你测试 `v1.0.0-rc.2` 并说 OK**：之后在 `release/v1.0.0` 上改版本为 `1.0.0` → 合入 `main` → 在合并提交上打 `v1.0.0` → 回合并 `develop` → 推送 → 创建 Release）
 - [ ] 在对话中给我**最终交付报告**：
   - 版本与 Release 链接、各 Stage 完成情况
   - 「需要我手动做」清单（按顺序）

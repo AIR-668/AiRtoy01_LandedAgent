@@ -16,8 +16,8 @@ This file is the binding engineering contract for humans **and** Claude Code ses
 | `release/vX.Y.Z` | One release being tested (UAT), e.g. `release/v1.0.0` | `develop` | `main` (after the maintainer's OK) + back into `develop` | No direct commits: only version bumps, CHANGELOG and bug fixes, through `chore/release-*` / `fix/*` branches merged with `--no-ff`. Candidate tags (`v1.0.0-rc.N`) live here; the final tag goes on `main`. Deleted after it is merged back. |
 | `fix/<issue>` | A bug fix | `release/vX.Y.Z` (or `develop`) | the branch it came from | Delete after merge. |
 
-`version/v1` was the release line up to `v1.0.0-rc.1`; from `v1.0.0-rc.2` on, every release has
-its own `release/vX.Y.Z` branch. The `version/v1` branch and its rc.1 tag are kept as history.
+`version/v1` was the local release line of `v1.0.0-rc.1` (never published); from `v1.0.0-rc.2`
+on, every release has its own `release/vX.Y.Z` branch.
 
 ### Releases
 
