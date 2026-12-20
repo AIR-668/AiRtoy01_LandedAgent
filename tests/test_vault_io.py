@@ -706,6 +706,43 @@ def test_create_job_note_body_and_validation(vault: VaultPaths) -> None:
     assert v.validate_vault(vault).ok
 
 
+def test_new_job_and_company_notes_get_the_landed_note_styles(vault: VaultPaths) -> None:
+    """Fix round (UI): like the briefing and prep docs, new notes carry
+    `cssclasses: [landed-note]` (after `tags`); notes without it stay valid and unchanged."""
+    job = JobNote(job_id="northwind-sre-20261219", company="Northwind Traders", role="SRE")
+    path = v.create_job_note(vault, job, today=date(2026, 12, 19))
+    keys = frontmatter_keys(path)
+    assert keys[-2:] == ["tags", "cssclasses"]
+    assert "\ncssclasses: [landed-note]\n---\n" in path.read_text(encoding="utf-8")
+    assert v.load_job(path).cssclasses == ["landed-note"]
+    company = v.ensure_company_note(vault, "Northwind Traders")
+    assert v.read_note(company).metadata["cssclasses"] == ["landed-note"]
+    for template in (vault.jobs / "_Job_Template.md", vault.companies / "_Company_Template.md"):
+        assert "\ncssclasses: [landed-note]\n---\n" in template.read_text(encoding="utf-8")
+    # an existing note without the key: valid, and an edit does not add it
+    old = job_path(vault)
+    assert "cssclasses" not in old.read_text(encoding="utf-8")
+    assert "cssclasses" not in v.load_job(old).to_frontmatter()
+    v.update_job(vault, TAILSPIN_ID, location="Remote")
+    assert "cssclasses" not in old.read_text(encoding="utf-8")
+    assert v.validate_vault(vault).ok
+    # the user's own classes are kept as written
+    custom = JobNote(
+        job_id="northwind-pm-20261219", company="Northwind Traders", role="PM", cssclasses="wide"
+    )
+    mine = v.create_job_note(vault, custom, today=date(2026, 12, 19))
+    assert v.load_job(mine).cssclasses == ["wide"]
+
+
+def test_a_bad_cssclasses_value_is_reported(vault: VaultPaths) -> None:
+    path = job_path(vault)
+    text = path.read_text(encoding="utf-8").replace("tags:", "cssclasses: {a: 1}\ntags:", 1)
+    path.write_text(text, encoding="utf-8")
+    issues = [i for i in v.validate_vault(vault).errors if i.path == path]
+    assert [i.field for i in issues] == ["cssclasses"]
+    assert "字符串列表" in issues[0].message and "cssclasses: [a, b]" in issues[0].fix
+
+
 def test_create_job_note_refuses_duplicates(vault: VaultPaths) -> None:
     existing = v.load_job(job_path(vault))
     with pytest.raises(VaultError) as info:
@@ -837,6 +874,50 @@ def test_list_jobs_filters_and_skips_invalid(
     assert v.list_jobs(empty) == []
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "line"),
+    [
+        ("next_deadline", "2026-02-30", 19),
+        ("last_email_date", "2026-12-32", 18),
+        ("applied_date", "2026-13-01", 17),
+    ],
+)
+def test_an_impossible_date_is_a_schema_error_naming_file_and_field(
+    vault: VaultPaths, caplog: pytest.LogCaptureFixture, field: str, value: str, line: int
+) -> None:
+    """Fix round: `2026-02-30` (YAML reads it as a date, but there is no such day) used to
+    crash every command with a bare ValueError; now it is one broken note like any other."""
+    path = job_path(vault)
+    text = path.read_text(encoding="utf-8")
+    old = next(row for row in text.splitlines() if row.startswith(f"{field}: "))
+    path.write_text(text.replace(old, f"{field}: {value}"), encoding="utf-8")
+    with pytest.raises(SchemaValidationError) as info:
+        v.read_note(path)
+    error = info.value
+    assert path.name in error.what and field in error.what
+    assert "应为 YYYY-MM-DD" in error.why
+    assert f"第 {line} 行" in error.why and value in error.why
+    assert field in error.fix and "vault validate" in error.fix
+    assert error.details["field"] == field
+    assert [e["field"] for e in error.details["errors"]] == [field]
+    # validate reports it like its other errors (and goes on with the rest of the vault)
+    report = v.validate_vault(vault)
+    issues = [i for i in report.errors if i.path == path]
+    assert [i.field for i in issues] == [field]
+    assert "应为 YYYY-MM-DD" in issues[0].message
+    # the other commands skip the note with a warning
+    with caplog.at_level(logging.WARNING, logger="landed_agent.vault_io"):
+        records, invalid = v.scan_jobs(vault)
+    assert invalid == [path]
+    assert len(records) == 5
+    assert path.name in caplog.text
+    # set-status of another job still works; the broken one is named, not "not found"
+    v.set_status(vault, WOODGROVE_ID, JobStatus.REJECTED, note="no", day=date(2026, 12, 19))
+    with pytest.raises(SchemaValidationError) as named:
+        v.find_job(vault, TAILSPIN_ID)
+    assert field in named.value.what
+
+
 def test_list_jobs_needs_a_vault(tmp_path: Path) -> None:
     with pytest.raises(VaultError):
         v.list_jobs(VaultPaths.from_root(tmp_path / "missing"))
@@ -854,7 +935,8 @@ def test_ensure_company_note_creates_template_shape(vault: VaultPaths) -> None:
     text = path.read_text(encoding="utf-8")
     assert text.startswith(
         '---\ntype: company\nname: "Northwind Traders"\ndomains: ["northwind.example"]\n'
-        'careers_url: null\nats: "other"\nvalues_framework: "generic"\ntags: []\n---\n'
+        'careers_url: null\nats: "other"\nvalues_framework: "generic"\ntags: []\n'
+        "cssclasses: [landed-note]\n---\n"
     )
     body_text = v.read_note(path).content
     assert body_text == template.split("---\n", 2)[2].replace("# \n", "# Northwind Traders\n")

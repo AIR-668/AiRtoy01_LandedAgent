@@ -6,6 +6,7 @@ careers_url: ""
 ats: "other"                 # greenhouse | lever | workday | ashby | other
 values_framework: "generic"  # amazon_lp | google | meta | generic
 tags: []
+cssclasses: [landed-note]
 ---
 
 # 
