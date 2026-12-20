@@ -286,9 +286,36 @@ def test_a_half_hour_offset_is_reported_as_inexact(
     local_tz("IST-5:30")
     zone = config.detect_system_timezone()
     assert zone.name == "Etc/GMT-6" and not zone.exact
-    assert zone.note is not None and "UTC+05:30" in zone.note and "半小时" in zone.note
+    assert zone.note is not None and "UTC+05:30" in zone.note and "可能差 30 分钟；" in zone.note
     assert "暂按 UTC+06:00 计算" in zone.note and "Etc/GMT" not in zone.note  # not read as UTC−6
     assert config.system_timezone() == "Etc/GMT-6"
+    ZoneInfo(zone.name)
+
+
+@pytest.mark.parametrize(
+    ("tz", "expected"),
+    [
+        pytest.param("<+0545>-5:45", ("UTC+05:45", "UTC+06:00", 15), id="Nepal"),
+        pytest.param("<+0845>-8:45", ("UTC+08:45", "UTC+09:00", 15), id="Eucla"),
+        pytest.param("<-0330>3:30", ("UTC-03:30", "UTC-03:00", 30), id="Newfoundland"),
+        pytest.param("<+1245>-12:45", ("UTC+12:45", "UTC+13:00", 15), id="Chatham"),
+    ],
+)
+def test_the_note_says_how_many_minutes_today_can_be_off(
+    no_system_zone: Path,
+    local_tz: Callable[[str], None],
+    tz: str,
+    expected: tuple[str, str, int],
+) -> None:
+    """Review: a +05:45 offset (Nepal) is 15 minutes from its stand-in, not half an hour."""
+    shown, used, gap = expected
+    local_tz(tz)
+    zone = config.detect_system_timezone()
+    assert not zone.exact and zone.note is not None
+    assert zone.note.startswith(
+        f"本机时区（{shown}）不是整小时，暂按 {used} 计算，「今天」在午夜前后可能差 {gap} 分钟；"
+    )
+    assert "半小时" not in zone.note
     ZoneInfo(zone.name)
 
 

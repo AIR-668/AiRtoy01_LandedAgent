@@ -124,6 +124,39 @@ def test_overflow_is_reported_and_fit_loop_reaches_one_page(tmp_path: Path, bank
     assert {b.text for b in original if b.priority == 1} <= {b.text for b in kept}
 
 
+def test_fit_actions_say_what_changed_in_plain_words(
+    tmp_path: Path, bank: FactBank, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each fit action names the change (layout level, dropped bullet), never ``density 0 → 1``
+    or a bare ``priority 3``."""
+    long = _load("tailored_overflow.json")
+    calls: list[int] = []
+
+    def fake_render(tailored: TailoredResume, out: Path, **kw: Any) -> engine.RenderResult:
+        calls.append(kw["density"])
+        lines = 6 if len(calls) < 4 else 0  # three overflowing renders, then it fits
+        check = engine.PageCheck(
+            pages=2 if lines else 1,
+            fits=not lines,
+            overflow_lines=lines,
+            overflow_height_pt=lines * 12.0,
+            page_height_pt=792.0,
+        )
+        return engine.RenderResult(
+            pdf_path=out, renderer="weasyprint", template="modern_clean", density=0, check=check
+        )
+
+    monkeypatch.setattr(engine, "render_pdf", fake_render)
+    fit = engine.fit_to_one_page(long, tmp_path / "fit.pdf", bank=bank, max_rounds=3)
+    assert calls == [0, 1, 2, 3]
+    tighten = [a for a in fit.actions if a.startswith("版式收紧")]
+    assert tighten == ["版式收紧：标准 → 稍紧", "版式收紧：稍紧 → 紧凑", "版式收紧：紧凑 → 最紧凑"]
+    dropped = [a for a in fit.actions if a not in tighten]
+    assert dropped and all(a.startswith("省略了 ") and "的一条要点（优先级 " in a for a in dropped)
+    assert all("（优先级 3，来源 " in a or "（优先级 2，来源 " in a for a in dropped)
+    assert not any("density" in a or "priority" in a for a in fit.actions)
+
+
 def test_preview_rejects_missing_page(tmp_path: Path) -> None:
     pdf = tmp_path / "blank.pdf"
     from pypdf import PdfWriter
@@ -207,3 +240,11 @@ def test_chromium_render_stays_offline(tmp_path: Path, monkeypatch: pytest.Monke
     assert "https://tracker.example.com/x.css" in blocked
     assert "https://tracker.example.com/pixel.png" in blocked
     assert all(verdict == "blocked" for verdict, _ in seen)
+
+
+def test_job_pdf_name_follows_the_job_note() -> None:
+    """Same-day jobs have notes ``…_SWE.md`` and ``…_SWE-2.md``: their PDFs never collide."""
+    first = engine.job_pdf_name(Path("02_Jobs/2026-12-19_Contoso_Software-Engineer.md"))
+    second = engine.job_pdf_name(Path("02_Jobs/2026-12-19_Contoso_Software-Engineer-2.md"))
+    assert first == "2026-12-19_Contoso_Software-Engineer.pdf"
+    assert second == "2026-12-19_Contoso_Software-Engineer-2.pdf"

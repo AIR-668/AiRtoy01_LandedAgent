@@ -17,7 +17,6 @@ import math
 import os
 import tempfile
 from collections.abc import Sequence
-from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
@@ -52,6 +51,7 @@ logger = logging.getLogger(__name__)
 TEMPLATE_DIR = Path(__file__).parent / "templates" / "resume"
 TEMPLATES: tuple[str, ...] = ("modern_clean", "compact_pro")
 MAX_DENSITY = 3
+_DENSITY_NAMES = ("标准", "稍紧", "紧凑", "最紧凑")  # user-facing name of each density level
 STANDARD_SECTIONS = ("Summary", "Experience", "Projects", "Education", "Skills")
 _FONT_FORMATS = {".woff2": "woff2", ".woff": "woff", ".ttf": "truetype", ".otf": "opentype"}
 _FONT_MIME = {".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf"}
@@ -452,8 +452,8 @@ def _drop_bullets(tailored: TailoredResume, count: int) -> tuple[TailoredResume,
         entry = draft.sections[si].entries[ei]
         bullet = entry.bullets.pop(bi)
         dropped.append(
-            f"删除 {entry.org} 的要点（priority {bullet.priority}，"
-            f"{', '.join(bullet.source_fact_ids)}）"
+            f"省略了 {entry.org} 的一条要点（优先级 {bullet.priority}，"
+            f"来源 {'、'.join(bullet.source_fact_ids)}）"
         )
     return draft, dropped
 
@@ -483,7 +483,7 @@ def fit_to_one_page(
         overflow = max(1, result.check.overflow_lines)
         if density < MAX_DENSITY:
             density += 1
-            actions.append(f"收紧版式 density {density - 1} → {density}")
+            actions.append(f"版式收紧：{_DENSITY_NAMES[density - 1]} → {_DENSITY_NAMES[density]}")
         if overflow > 2 or density == MAX_DENSITY:
             draft, dropped = _drop_bullets(draft, math.ceil(overflow / 2))
             actions.extend(dropped)
@@ -522,8 +522,10 @@ def preview_png(pdf: Path, out: Path, *, page: int = 0, scale: float = 2.0) -> P
     return out
 
 
-def default_pdf_name(day: date, company: str, role: str) -> str:
-    """``YYYY-MM-DD_Company_Role.pdf`` using the vault filename rules."""
-    from landed_agent.vault_io import job_filename  # noqa: PLC0415 - avoid import cycle at load
+def job_pdf_name(note: Path) -> str:
+    """The résumé PDF name of the job whose note is ``note``: ``<note name>.pdf``.
 
-    return job_filename(day, company, role).removesuffix(".md") + ".pdf"
+    Job note names are unique in ``02_Jobs/`` (``2026-12-19_Contoso_SWE.md``, a second job of the
+    same day ``2026-12-19_Contoso_SWE-2.md``), so two jobs never share — and overwrite — one PDF.
+    """
+    return f"{note.stem}.pdf"

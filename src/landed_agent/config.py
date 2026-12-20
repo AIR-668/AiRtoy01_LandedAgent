@@ -308,7 +308,8 @@ def _offset_zone(source: str, fixed: int | None = None) -> SystemZone:
 
     ``fixed``: the offset of a POSIX rule without daylight saving (exact when it is a whole hour).
     Otherwise the current local offset, never exact: such a zone has no daylight saving time.
-    A half-hour offset (India, UTC+05:30) is rounded to the nearest hour, never exact either.
+    A half-hour offset (India, UTC+05:30; Nepal, UTC+05:45) is rounded to the nearest hour, never
+    exact either; the note says by how many minutes 「今天」 can be off (30, 15).
     ``Etc/GMT+5`` is UTC−5 (POSIX signs), so the note names the stand-in as ``UTC-05:00``.
     The note is ``<cause>；<what to set>``: ``landed doctor`` shows the cause and its own fix.
     """
@@ -328,8 +329,10 @@ def _offset_zone(source: str, fixed: int | None = None) -> SystemZone:
         return SystemZone(name, source, exact=True, note=None)  # e.g. CST-8 is Etc/GMT-8
     if seconds % 3600:
         used = f"UTC{'+' if stand_in >= 0 else '-'}{abs(stand_in):02d}:00"  # not Etc/GMT-6
+        gap = max(1, round(abs(seconds - stand_in * 3600) / 60))  # 30 for India, 15 for Nepal
         note = (
-            f"本机时区（{shown}）不是整小时，暂按 {used} 计算，「今天」在午夜前后可能差半小时；"
+            f"本机时区（{shown}）不是整小时，暂按 {used} 计算，"
+            f"「今天」在午夜前后可能差 {gap} 分钟；"
             "在 `.env` 里设置 LANDED_TIMEZONE（例如 `LANDED_TIMEZONE=Asia/Kolkata`）。"
         )
     else:
@@ -340,7 +343,7 @@ def _offset_zone(source: str, fixed: int | None = None) -> SystemZone:
     return SystemZone(name, source, exact=False, note=note)
 
 
-def detect_system_timezone() -> SystemZone:
+def detect_system_timezone(*, use_tz: bool = True) -> SystemZone:
     """This computer's time zone, with where it came from and whether it is exact.
 
     ``TZ`` first, since it also sets the C library's local time: an IANA name (``Asia/Shanghai``,
@@ -349,9 +352,10 @@ def detect_system_timezone() -> SystemZone:
     hour; any other value only tells the current offset (:func:`_offset_zone`). Without
     ``TZ`` (or with ``TZ=:/etc/localtime``): the ``/etc/localtime`` link
     (``…/zoneinfo/America/New_York``), then ``/etc/timezone``, then the current offset.
+    ``use_tz=False`` skips ``TZ`` (launchd never sees the shell's ``TZ``).
     Standard library only; never raises.
     """
-    raw = os.environ.get("TZ", "").strip()
+    raw = os.environ.get("TZ", "").strip() if use_tz else ""
     value = raw.removeprefix(":")
     if value and Path(value) != LOCALTIME_LINK:
         key = _zone_key(value) or _after_zoneinfo(value)

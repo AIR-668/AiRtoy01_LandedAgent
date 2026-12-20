@@ -248,13 +248,13 @@ KPI 卡片内边距 `12px 16px`、间距 `12px`；callout 之间 1 个空行；�
   为什么      预算护栏会在调用前拦截，防止意外扣费。已评分的 12 个岗位已保存到 vault/02_Jobs/。
   下一步      · 明天（本地时间 00:00）自动恢复；或
               · 在 .env 中调高 LLM_DAILY_BUDGET_USD 后重跑 `landed scout run`；或
-              · 改用不花 OpenAI 额度的 `landed scout score <raw.json> --backend claude`
+              · 改用不花 OpenAI 额度的 `landed scout score --backend claude <raw.json>`
 
 ✗ 无法把「Stripe · Senior SWE」从 已发现 Discovered 改为 终面 Onsite
   发生了什么  这不是合法的状态流转，笔记没有做任何修改。
   为什么      Discovered 之后只能进入 Tailored（或 Rejected / Ghosted），顺序是 Tailored → Applied → OA/Screen → Onsite。
   下一步      如果这些步骤确实已经发生，请按顺序逐个设置（每一步都会写进时间线）：
-              landed vault set-status stripe-swe-20261218 Tailored --note "…"
+              landed vault set-status stripe-swe-20261218 Tailored
 ```
 
 `--json` 模式下出错输出 `{"ok": false, "error": {"code": "invalid_transition", "what": "…", "why": "…", "fix": "…"}}`，三个字段和上面三行一一对应（对应 `LandedError`）。Traceback 只在 `--verbose` 时显示。
@@ -411,6 +411,8 @@ ANSI = Theme({  # 跟随终端自身配色；.badge 变体与基础样式相同
 | 文件、目录、其他文本 | 中文名词；知道是哪种文件就写出来 | `<文件>`、`<目录>`、`<路径>`、`<文本>`、`<草稿.json>`、`<PDF>` |
 
 不出现 Python 的类型名和格式串：`<bool>`、`<str>`、`<list[…]>`、`<int range> [x>=1]`、`<%Y-%m-%d>`、`{ref}`、`CHANNEL`。用法行里的参数也写占位符：`landed vault set-status [OPTIONS] <job_id> <状态>`。
+
+**建议命令里的占位符**（修复、下一步、晨报里的「确认后」）：不加引号的 `<占位符>` 在 shell 里是重定向，所以命令里有占位符时，最后一个词必须是占位符，选项写在前面：`landed vault set-status --force <job_id> <状态>`，不写 `<状态> --force`（照抄时 `> --force` 会写出一个名为 `--force` 的文件）。最后一个 `>` 后面没有文件名，整行就是语法错误，什么都不会运行。已知状态前的 `<job_id>` 加引号（`'<job_id>' Offer`），是一个不存在的岗位 ID。不用 `"…"` 当占位符：照抄会真的写进时间线，或建出一个叫「…」的岗位。
 
 帮助文字先写中文，再写一句很短的英文：`时间线日期，默认今天。Timeline date.`（中文句末和英文之间自动补一个空格，方便折行）。最要紧的提醒放在最前面：`只预览：仍会联网，但不写入、不推送。`。补充说明另起一段（`\n\n`）；命令列表里只显示第一段。帮助文字按中文的习惯换行：两个汉字之间、汉字和英文之间都可以断开，英文单词和 `<占位符>` 不拆开；句末标点（。，、；：）」）不放在行首，开括号（（「）不放在行尾；不用「…」截断。不出现只有一两个汉字的行（段落末行也一样：`知。` 会从上一行拉下一两个字，变成 `送通知。`）。每个命令的 `--help` 在 60 列和 80 列下都要完整（`tests/test_cli_help.py` 逐个检查）。`--help -h` 写「显示帮助。Show this help.」。Typer 自动加的标记也写中文：`[必填]`、`[默认 auto]`、`[环境变量 NAME]`、`（已弃用）`。
 

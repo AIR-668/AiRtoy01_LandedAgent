@@ -17,7 +17,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime, tzinfo
 from typing import Literal, cast
 
 from pydantic import BaseModel, Field
@@ -34,6 +34,7 @@ from landed_agent.schemas import single_line
 __all__ = [
     "CATEGORY_LABELS",
     "CLASSIFY_PURPOSE",
+    "CONFLICT_REASON",
     "LLM_MAX_CONFIDENCE",
     "LLM_UNCONFIRMED_REASON",
     "SUSPICIOUS_REASON",
@@ -42,6 +43,7 @@ __all__ = [
     "build_prompt",
     "classify",
     "classify_rules",
+    "local_day",
 ]
 
 logger = logging.getLogger(__name__)
@@ -77,6 +79,12 @@ LLM_UNCONFIRMED_REASON = "llm_unconfirmed"
 _UNCONFIRMED_MARGIN = 0.05
 #: Reason recorded when the text looks like instructions aimed at an AI.
 SUSPICIOUS_REASON = "suspicious_instructions"
+#: Reason recorded when a rejection / offer rule and a forward-looking OA / interview invitation
+#: both match ("unfortunately not for this role, but we would like to invite you to interview
+#: for …"), or a rejection / offer appears only inside a condition: the e-mail goes to
+#: 待人工确认 and never moves a status.
+CONFLICT_REASON = "rule_conflict"
+_CONFLICT_CAP = 0.5
 _SUSPICIOUS_CAP = 0.4
 _UNSURE = 0.3
 _STRONG = 0.6
@@ -95,7 +103,8 @@ class EmailClassification(BaseModel):
     """What one e-mail is about. ``cost_usd`` is the LLM cost of this classification (0 for
     rules); ``phone_screen`` marks a phone / recruiter screen; ``suspicious`` marks text that
     looks like instructions aimed at an AI; ``rule_confirmed`` = local rules found this category
-    (only then may the e-mail move a job's status)."""
+    (only then may the e-mail move a job's status); ``conflict`` = the other category the rules
+    also found (a rejection / offer next to an OA / interview invitation): a human decides."""
 
     category: EmailCategory
     confidence: float = Field(ge=0.0, le=1.0)
@@ -111,6 +120,7 @@ class EmailClassification(BaseModel):
     method: Literal["rules", "llm"] = "rules"
     suspicious: bool = False
     rule_confirmed: bool = False
+    conflict: EmailCategory | None = None
     cost_usd: float = 0.0
 
 
@@ -123,45 +133,212 @@ class _Rule:
     name: str
     pattern: re.Pattern[str]
     weight: float
+    negatable: bool = False  # a negation right before a match cancels it ("not … an offer")
 
 
 def _r(category: str, name: str, pattern: str, weight: float, flags: int = _I) -> _Rule:
     return _Rule(category, f"{category}.{name}", re.compile(pattern, flags), weight)
 
 
+#: … to another candidate / applicant: someone else for sure (a rejection when an offer or the
+#: role went there; "return it to someone in People Ops" is no other person).
+_OTHER_PERSON = (
+    r"to\s+(?:another|other|a\s+different|an?\s+(?:internal|external))\s+(?:[\w-]+\s+)?"
+    r"(?:candidates?|applicants?|finalists?|persons?|people|individuals?)\b|to\s+someone\s+else\b"
+)
+#: "… to a candidate who aced every round. That candidate is you!" or "… to a candidate whose
+#: experience more closely matches the role": the reader or someone else. Never decides alone;
+#: next to an offer rule it makes the mail a conflict (see :func:`_scores`).
+_A_CANDIDATE = re.compile(
+    r"\bto\s+an?\s+(?:[\w-]+,?\s+){0,3}?(?:candidate|applicant|finalist)\b", re.IGNORECASE
+)
+#: The person words "to …" / "by …" may name someone other than the reader.
+_PERSON = r"candidates?|finalists?|applicants?|someone|somebody|person|individuals?|colleagues?"
+_WEEKDAY_OR_MONTH = (
+    r"(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|January|February|March|April|May|June|July"
+    r"|August|September|October|November|December"
+)
+#: Who "to …" / "by …" names: a person word ("to the other finalist", "by the successful
+#: applicant", "to someone whose …", "to a colleague from …"), another / other(s) / one of / an
+#: internal or external …, or a capitalised name before ", our … finalist" / ", who" ("to
+#: Jordan, our other finalist"). Never a team, an office, an account or a date ("to the Seattle
+#: office", "to the DocuSign account", "to this Friday", "to the ML Platform org").
+_SOMEONE = (
+    rf"(?:(?:the|an?|our|their|this|that|each|all|both|several|two|three)\s+(?:[\w-]+\s+){{0,2}}?)?"
+    rf"(?:{_PERSON})\b"
+    r"|another\b|others?\b|one\s+of\b|an?\s+(?:internal|external)\b"
+    rf"|(?-i:(?!(?:{_WEEKDAY_OR_MONTH})\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?),?\s+"
+    rf"(?:who|whom|whose|our\s+(?:[\w-]+\s+){{0,2}}?(?:{_PERSON}|hire))\b"
+)
+#: Words that end the gap before "to": a new clause ("and return it to someone in People Ops")
+#: or a fixed phrase ("reporting to the CTO", "subject to the background check").
+_GAP_STOP = (
+    r"to|by|and|or|then|it|them|please|reporting|reports?|subject|due|thanks|according|prior"
+    r"|next|close|up|contingent"
+)
+#: After an offer rule, at most five words on in the same clause and before any word of
+#: :data:`_GAP_STOP`: "to" / "by" + :data:`_SOMEONE` ("extend an offer to someone whose …",
+#: "the offer letter was signed yesterday by the successful applicant", "our verbal offer was
+#: accepted by another candidate"), or "elsewhere" ("extend an offer elsewhere"). Whose offer
+#: it is stays open: like :data:`_A_CANDIDATE` it never decides alone; next to the offer rule it
+#: is a conflict.
+_TO_SOMEONE = re.compile(
+    rf"(?:\s+(?!(?:{_GAP_STOP})\b)[\w'-]+){{0,5}}?\s+(?:elsewhere\b|(?:to|by)\s+(?:{_SOMEONE}))",
+    re.IGNORECASE,
+)
+#: One named other person anywhere in the mail: "which the other finalist accepted", "the
+#: successful applicant", "congratulations to our new hire" (not "you are / as our new hire"
+#: and not the plural "won't be moving forward with other candidates").
+_THIRD_PARTY = re.compile(
+    r"(?<!\bas\s)(?<!\bare\s)(?<!\bre\s)(?<!\bbe\s)\b(?:another|the\s+other|our\s+other"
+    r"|the\s+successful|the\s+selected|the\s+chosen|our\s+new(?:est)?)\s+(?:[\w-]+\s+)?"
+    r"(?:candidate|applicant|finalist|hire|person|individual)\b",
+    re.IGNORECASE,
+)
+
+
+def _offer(name: str, pattern: str, weight: float) -> _Rule:
+    """An offer rule: never right before "… to another candidate", never negated ("decided not
+    to extend an offer")."""
+    rule = _r(
+        "offer", name, rf"(?:{pattern})(?!(?:\s+[\w'-]+){{0,5}}?\s+(?:{_OTHER_PERSON}))", weight
+    )
+    return _Rule(rule.category, rule.name, rule.pattern, rule.weight, negatable=True)
+
+
+#: A negation at most two words before a negatable match, in the same sentence; "can't wait
+#: to", "can't help but" and "it's not often / every day / only …" are no negation.
+_NOT_REALLY_WORDS = r"wait|help|often|every|only|just|always|many"
+_NOT_REALLY = rf"(?!\s+(?:{_NOT_REALLY_WORDS})\b)"
+#: ("will not be able to extend an offer" is one negation, so the offer is right behind it)
+_NEGATION = re.compile(
+    rf"\b(?:not\s+(?:be\s+)?able\s+to|not(?:\s+in\s+a\s+position\s+to)?|cannot|unable\s+to"
+    rf"|no\s+longer|decided\s+against){_NOT_REALLY}\b|n't(?:\s+(?:be\s+)?able\s+to)?\b{_NOT_REALLY}",
+    _I,
+)
+_NEGATION_GAP = 2
+#: Words between "not" and "extend … offer" that keep it a real offer ("could not be happier to
+#: extend you an offer").
+_GLAD = (
+    r"(?!(?:happier|more|better|prouder|excited|thrilled|pleased|happy|delighted"
+    rf"|{_NOT_REALLY_WORDS})\b)"
+)
+
+
+#: "… with other candidates" right after "not moving forward" / "not proceeding": the others are
+#: out, not the reader ("we won't be moving forward with other candidates").
+_NOT_THE_OTHERS = (
+    r"(?!\s+(?:forward\s+)?(?:with\s+)?(?:any\s+|the\s+|our\s+)?(?:other|another|remaining)"
+    r"\s+(?:[\w-]+\s+)?(?:candidates?|applicants?|finalists?)\b)"
+)
+_OTHER_CANDIDATES = _Rule(
+    "rejection",
+    "rejection.other_candidates",
+    re.compile(
+        r"(?:move|moving|go|proceed|proceeding|continue)\s+(?:forward\s+)?with\s+(?:other|another)"
+        r"\s+(?:candidates?|applicants?)|pursu(?:e|ing)\s+other\s+(?:candidates?|applicants?)",
+        _I,
+    ),
+    0.95,
+    negatable=True,  # "we won't be moving forward with other candidates": the reader is chosen
+)
+
+
 _RULES: tuple[_Rule, ...] = (
     # rejection
     _r("rejection", "unfortunately", r"\bunfortunately\b", 0.55),
+    _OTHER_CANDIDATES,
     _r(
         "rejection",
-        "other_candidates",
-        r"(?:move|moving|go|proceed|proceeding|continue)\s+(?:forward\s+)?with\s+(?:other|another)"
-        r"\s+(?:candidates?|applicants?)|pursue\s+other\s+candidates",
-        0.95,
+        "chose_another",
+        r"\b(?:chosen|chose|selected|picked|hired)\s+(?:to\s+(?:move\s+forward|proceed)\s+with\s+)?"
+        r"(?:another|other|a\s+different)\s+(?:[\w-]+\s+)?(?:candidates?|applicants?|finalists?)\b",
+        0.9,
     ),
-    _r("rejection", "not_moving_forward", r"\bnot\s+(?:be\s+)?mov(?:e|ing)\s+forward\b", 0.9),
+    _r("rejection", "not_successful", r"\bnot\s+(?:been\s+)?successful\b|\bunsuccessful\b", 0.85),
     _r(
-        "rejection", "not_proceed", r"\b(?:not|won't|will\s+not)\s+(?:be\s+)?proceed(?:ing)?\b", 0.9
+        "rejection",
+        "other_direction",
+        r"\b(?:go|going|gone|went|move|moving)\s+in\s+a\s+different\s+direction\b",
+        0.9,
     ),
-    _r("rejection", "decided_not", r"decided\s+not\s+to\s+(?:proceed|move|continue|pursue)", 0.9),
+    _r(
+        "rejection",
+        "not_moving_forward",
+        rf"\b(?:not|won't|wouldn't|cannot|can't)\s+(?:be\s+)?mov(?:e|ing)\s+forward\b{_NOT_THE_OTHERS}",
+        0.9,
+    ),
+    _r(
+        "rejection",
+        "not_proceed",
+        rf"\b(?:not|won't|will\s+not)\s+(?:be\s+)?proceed(?:ing)?\b{_NOT_THE_OTHERS}",
+        0.9,
+    ),
+    _r(
+        "rejection",
+        "decided_not",
+        rf"decided\s+not\s+to\s+(?:proceed|move|continue|pursue|advance)\b{_NOT_THE_OTHERS}",
+        0.9,
+    ),
     _r("rejection", "filled", r"(?:position|role|opening)\s+has\s+(?:now\s+)?been\s+filled", 0.9),
     _r("rejection", "regret", r"\bregret\s+to\s+inform\b", 0.9),
     _r("rejection", "not_selected", r"\bnot\s+(?:been\s+)?selected\b", 0.85),
     _r("rejection", "no_longer", r"no\s+longer\s+(?:being\s+)?considered", 0.85),
     _r("rejection", "unable_offer", r"unable\s+to\s+(?:offer\s+you|move\s+forward)", 0.9),
     _r("rejection", "zh", r"很遗憾|未能通过|不太匹配|暂不考虑", 0.85),
-    # offer
     _r(
-        "offer",
-        "pleased",
-        r"(?:pleased|delighted|thrilled|excited|happy)\s+to\s+(?:extend|offer)",
+        "rejection",
+        "zh_other",
+        r"(?:录用|选择|发给|给了?|向|决定录用)了?"
+        r"(?:(?:其他|另一位|别的)(?:候选人|人选|申请人|同学|人)|别人)",
         0.9,
     ),
-    _r("offer", "letter", r"\boffer\s+letter\b", 0.9),
-    _r("offer", "extend", r"\bextend(?:ing)?\s+(?:you\s+)?(?:an?|our|a\s+formal)\s+offer\b", 0.9),
-    _r("offer", "employment", r"\boffer\s+of\s+employment\b", 0.95),
-    _r("offer", "formal", r"\b(?:verbal|formal|written)\s+offer\b", 0.85),
-    _r("offer", "your_offer", r"\byour\s+offer\s+(?:from|with|package|details)\b", 0.85),
+    _r(
+        "rejection",
+        "no_offer",
+        # "decided not to extend an offer", "will not be extending an offer", "unable to make
+        # an offer", "not in a position to extend an offer", "cannot extend a formal offer"
+        # "aren't able to extend you an offer", "decided against extending an offer"
+        r"\b(?:not\s+in\s+a\s+position\s+to|not|cannot|\w+n't|unable\s+to"
+        rf"|decided\s+against)\s+(?:{_GLAD}[\w'-]+\s+){{0,3}}?"
+        r"(?:extend(?:ing)?|mak(?:e|ing)|offer(?:ing)?)\s+(?:you\s+)?(?:an?|the|a\s+formal|any)\s+"
+        r"offer\b",
+        0.9,
+    ),
+    _r(
+        "rejection",
+        "offer_elsewhere",
+        # "we extended an offer to another candidate", "offer this role to another applicant",
+        # "the position has been offered to an internal candidate"
+        r"\b(?:extend(?:ed|ing|s)?|offer(?:ed|ing|s)?|g[ai]ve|giv(?:en|ing)|ma(?:de|kes?|king))\s+"
+        r"(?:[\w'-]+\s+){0,3}?"
+        rf"(?:offer|position|role|job)\s+(?:[\w'-]+\s+){{0,3}}?(?:{_OTHER_PERSON})"
+        rf"|\b(?:offered|extended|given)\s+(?:{_OTHER_PERSON})"
+        rf"|\b(?:offer|position|role|job)\s+(?:has|have|had)\s+(?:now\s+)?(?:gone|been\s+given)"
+        rf"\s+(?:{_OTHER_PERSON})",
+        0.9,
+    ),
+    # offer
+    _offer(
+        "pleased",
+        # "pleased to offer you the position" — not "… to offer you an onsite interview" or
+        # "… to extend an invitation to interview"
+        # (an "offer" word in between makes it an offer again: "… to extend this offer
+        # following the call")
+        r"(?:pleased|delighted|thrilled|excited|happy)\s+to\s+(?:extend|offer)\b"
+        r"(?!(?:\s+(?!offers?\b)[\w-]+){0,4}?\s+(?:interviews?|on-?site|call|chat|conversation"
+        r"|phone|screen|invitation|invite|meeting|assessment|round|stage)\b)",
+        0.9,
+    ),
+    _offer("letter", r"\boffer\s+letter\b", 0.9),
+    _offer(
+        "extend",
+        r"\bextend(?:ing)?\s+(?:you\s+)?(?:an?|our|this|the|a\s+formal)\s+offer\b",
+        0.9,
+    ),
+    _offer("employment", r"\boffer\s+of\s+employment\b", 0.95),
+    _offer("formal", r"\b(?:verbal|formal|written)\s+offer\b", 0.85),
+    _offer("your_offer", r"\byour\s+offer\s+(?:from|with|package|details)\b", 0.85),
     _r("offer", "zh", r"录用通知|录取通知|正式\s*offer", 0.9),
     # online assessment
     _r("oa_invite", "online_assessment", r"\bonline\s+assessment\b", 0.9),
@@ -200,7 +377,8 @@ _RULES: tuple[_Rule, ...] = (
     _r(
         "interview_invite",
         "invitation",
-        r"\binterview\s+(?:invitation|invite|request|availability|schedule|confirmation)\b",
+        r"\binterview\s+(?:invitation|invite|request|availability|schedule|confirmation)\b"
+        r"|\binvitation\s+to\s+(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,2}(?:interview|on-?site)\b",
         0.9,
     ),
     _r(
@@ -282,9 +460,47 @@ _DOMAIN_RULES: tuple[tuple[str, frozenset[str], float], ...] = (
     ("interview_invite", frozenset({"hirevue.com"}), 0.75),
 )
 
-#: Categories that win whenever they are strong: rejections quote "thank you for applying" and
-#: "interview"; offers mention earlier rounds.
+#: Categories that win whenever they are strong (rejections quote "thank you for applying",
+#: "following your onsite"), unless a forward-looking invitation is in the same e-mail.
 _DOMINANT: tuple[str, ...] = ("rejection", "offer")
+#: Invitations that a rejection / offer wording must not swallow.
+_INVITES: tuple[str, ...] = ("oa_invite", "interview_invite")
+#: The rules that ask the candidate to do something next. Only these make a rejection / offer a
+#: conflict, and only where they look ahead (:func:`_looks_ahead`); a mere mention ("after
+#: your onsite", "the final round", "the online assessment you took", "our phone screen")
+#: never blocks a strong rejection or offer.
+_FORWARD_RULES = frozenset(
+    {
+        "interview_invite.invite",
+        "interview_invite.invitation",
+        "interview_invite.schedule",
+        "interview_invite.availability",
+        "oa_invite.complete",
+        "oa_invite.invite",
+    }
+)
+#: A rejection / offer phrase inside a real condition is not a decision: "If you pass the
+#: onsite, we will extend an offer", "Candidates who do not complete it will not be moving
+#: forward". Nothing broader: "the many candidates who applied" is no condition.
+_CONDITION = re.compile(
+    r"\b(?:if|unless|should\s+you)\b"
+    r"|\b(?:who|that)\s+(?:do\s+not|does\s+not|did\s+not|don't|doesn't|didn't|fail(?:s|ed)?\s+to)"
+    r"\s+(?:complete|submit|finish|respond)\b",
+    _I,
+)
+_SENTENCE_END = re.compile(r"[.!?。！？](?:\s|$)|\n")
+#: Mentions that only look like a next step (see :func:`_looks_ahead`).
+_THANKED_FOR = re.compile(r"\bthank(?:s|\s+you)\s+for\s+(?:taking\s+the\s+time\s+to\s+)?$", _I)
+_FUTURE_ROLES = re.compile(r"\bfuture\s+(?:roles?|opportunit(?:y|ies)|openings?|positions?)\b", _I)
+#: "schedule a call to share feedback", "set up a short feedback chat" (not "the panel's feedback
+#: was strong, so we'd like to schedule your final interview").
+_FEEDBACK = re.compile(
+    r"\b(?:call|chat|meeting|conversation|session)\b(?:\s+[\w'-]+){0,4}?\s+(?:to\s+)?"
+    r"(?:share|discuss|give|provide|offer|go\s+over|walk\s+(?:you\s+)?through)\s+"
+    r"(?:[\w'-]+\s+){0,2}?feedback\b"
+    r"|\bfeedback\s+(?:call|chat|meeting|conversation|session)\b",
+    _I,
+)
 #: Tie-break order (scores within 0.05) for the other categories: OA invites mention later
 #: interview rounds, interview invites thank you for applying.
 _TIE_ORDER: tuple[str, ...] = (
@@ -308,13 +524,134 @@ _ROLE_GUESS = re.compile(
 )
 
 
-def _scores(msg: EmailMessage) -> tuple[dict[str, float], list[str]]:
+def _conditional(text: str, match: re.Match[str]) -> bool:
+    """Whether ``match`` sits in a condition of its own sentence ("… who do not … will not …")."""
+    starts = [m.end() for m in _SENTENCE_END.finditer(text, 0, match.start())]
+    condition = _CONDITION.search(text, starts[-1] if starts else 0, match.end())
+    return condition is not None and condition.start() < match.start()
+
+
+def _looks_ahead(rule: _Rule, text: str, match: re.Match[str]) -> bool:
+    """Whether a forward-looking rule's ``match`` really asks for a next step.
+
+    Not after "thank you for (taking the time to) …" ("… complete the coding assessment"), not
+    in a sentence about future roles ("we may invite you to interview for future openings")
+    and not "schedule a call … feedback".
+    """
+    starts = [m.end() for m in _SENTENCE_END.finditer(text, 0, match.start())]
+    start = starts[-1] if starts else 0
+    after = _SENTENCE_END.search(text, match.end())
+    sentence = text[start : after.start() if after else len(text)]
+    if _THANKED_FOR.search(text, start, match.start()):
+        return False
+    if _FUTURE_ROLES.search(sentence):
+        return False
+    return not (rule.name == "interview_invite.schedule" and _FEEDBACK.search(sentence))
+
+
+def _negated(text: str, match: re.Match[str]) -> bool:
+    """Whether a negation sits at most two words before ``match`` in its sentence ("decided
+    not to extend an offer", "unable to extend an offer", "decided against extending an offer";
+    not "don't forget to sign your offer letter", not "we can't wait to extend you an offer").
+    Curly apostrophes are already straight (:attr:`EmailMessage.text`)."""
+    starts = [m.end() for m in _SENTENCE_END.finditer(text, 0, match.start())]
+    head = text[starts[-1] if starts else 0 : match.start()]
+    return any(
+        len(re.findall(r"[\w'-]+", head[neg.end() :])) <= _NEGATION_GAP
+        for neg in _NEGATION.finditer(head)
+    )
+
+
+def _hit(rule: _Rule, text: str) -> bool | None:
+    """``True`` = the rule matched; ``None`` = it only matched inside a condition."""
+    matches = list(rule.pattern.finditer(text))
+    if rule.negatable:
+        matches = [m for m in matches if not _negated(text, m)]
+    if not matches:
+        return False
+    if rule.category in _DOMINANT and all(_conditional(text, m) for m in matches):
+        return None
+    return True
+
+
+#: Rejection rules that only read "the offer went elsewhere / no offer"; next to any offer rule
+#: or a direct offer to the reader they are a conflict, never a rejection.
+_OFFER_REJECTIONS = frozenset({"rejection.offer_elsewhere", "rejection.no_offer"})
+#: An offer made to the reader ("extend you an offer", "offer you the position", "your offer
+#: letter", "the offer letter is attached"); see :func:`_direct_offer`.
+_DIRECT_OFFER = re.compile(
+    r"\bextend(?:ing)?\s+you\s+(?:an?|our|this|the|a\s+formal)\s+offer\b"
+    r"|\boffer\s+you\s+(?:the|this|a|an|our)\s+(?:[\w-]+\s+){0,2}?(?:position|role|job)\b"
+    r"|\byour\s+(?:formal\s+|written\s+)?offer\s+(?:letter|package)\b"
+    r"|\boffer\s+letter\s+(?:is|has\s+been)\s+attached\b"
+    r"|\battached\s+(?:is\s+)?(?:your|the)\s+offer\s+letter\b",
+    _I,
+)
+_CONGRATULATIONS = re.compile(r"\bcongratulations\b|恭喜", _I)
+_AN_OFFER = re.compile(rf"\boffer\b(?!(?:\s+[\w'-]+){{0,5}}?\s+(?:{_OTHER_PERSON}))", _I)
+
+
+def _offer_to_someone(text: str) -> bool:
+    """Whether an offer rule that is not negated goes on to "to" + someone who may not be the
+    reader (:data:`_TO_SOMEONE`)."""
+    return any(
+        _TO_SOMEONE.match(text, m.end()) is not None and not _negated(text, m)
+        for rule in _RULES
+        if rule.category == "offer"
+        for m in rule.pattern.finditer(text)
+    )
+
+
+def _declined_others(text: str) -> bool:
+    """ "We won't be moving forward with other candidates": the other candidates are out."""
+    return any(_negated(text, m) for m in _OTHER_CANDIDATES.pattern.finditer(text))
+
+
+def _direct_offer(text: str) -> bool:
+    """Whether the mail offers the job to its reader: a :data:`_DIRECT_OFFER` phrase, or
+    "Congratulations" with a later "offer" that is not negated and not "… to another
+    candidate"."""
+    if any(not _negated(text, m) for m in _DIRECT_OFFER.finditer(text)):
+        return True
+    congrats = _CONGRATULATIONS.search(text)
+    return congrats is not None and any(
+        not _negated(text, m) for m in _AN_OFFER.finditer(text, congrats.end())
+    )
+
+
+@dataclass
+class _Evidence:
+    """What the rules found: ``scores`` per category, the categories with a forward-looking
+    invitation rule, the rejection / offer categories found only inside a condition, and
+    whether the mail has an offer signal and a rejection signal at once (``offer_clash``)."""
+
+    scores: dict[str, float]
+    reasons: list[str]
+    forward: set[str]
+    conditional: set[str]
+    offer_clash: bool = False
+
+
+def _scores(msg: EmailMessage) -> _Evidence:
     text = msg.text
     best: dict[str, float] = {}
     hits: dict[str, int] = {}
     reasons: list[str] = []
+    forward: set[str] = set()
+    conditional: set[str] = set()
     for rule in _RULES:
-        if rule.pattern.search(text):
+        hit = _hit(rule, text)
+        if hit is None:
+            reasons.append(f"conditional:{rule.name}")  # never a category reason
+            conditional.add(rule.category)
+        elif hit:
+            if rule.name in _FORWARD_RULES:
+                if not any(_looks_ahead(rule, text, m) for m in rule.pattern.finditer(text)):
+                    # "thank you for taking the time to complete the assessment", "we may
+                    # invite you to interview for future roles": no next step, no score
+                    reasons.append(f"not_ahead:{rule.name}")
+                    continue
+                forward.add(rule.category)
             best[rule.category] = max(best.get(rule.category, 0.0), rule.weight)
             hits[rule.category] = hits.get(rule.category, 0) + 1
             reasons.append(rule.name)
@@ -327,12 +664,64 @@ def _scores(msg: EmailMessage) -> tuple[dict[str, float], list[str]]:
         category: min(_MAX_RULE_CONFIDENCE, value + _BONUS_PER_HIT * (hits[category] - 1))
         for category, value in best.items()
     }
-    return scores, reasons
+    # an offer signal and a rejection signal in one mail: a human decides, no side wins
+    offer_rejection = bool(_OFFER_REJECTIONS & set(reasons))
+    offered = "offer" in scores or (offer_rejection and _direct_offer(text))
+    rejected = (
+        offer_rejection
+        or scores.get("rejection", 0.0) >= _STRONG
+        or _A_CANDIDATE.search(text) is not None
+        or _THIRD_PARTY.search(text) is not None
+        or ("offer" in scores and _offer_to_someone(text))
+    )
+    # "Congratulations" next to a rejection signal, or next to "we won't be moving forward with
+    # other candidates" (no offer rule): the reader may be chosen or turned down
+    congrats = _CONGRATULATIONS.search(text) is not None
+    cheered = congrats and (rejected or (not offered and _declined_others(text)))
+    # any rejection rule at all next to an offer, even a weak one ("unfortunately")
+    clash = (offered and (rejected or "rejection" in scores)) or cheered
+    return _Evidence(scores, reasons, forward, conditional - set(scores), clash)
 
 
-def _pick(scores: dict[str, float]) -> tuple[EmailCategory, float]:
-    """Winner and confidence; a rival rejection hint (≥ 0.5) costs 0.2 confidence."""
+def _pick(found: _Evidence) -> tuple[EmailCategory, float, EmailCategory | None]:
+    """Winner, confidence and the conflicting category (if any).
+
+    A mail with an offer signal (an offer rule; a direct offer to the reader next to "the offer
+    went elsewhere") and a rejection signal (a strong rejection rule, :data:`_OFFER_REJECTIONS`,
+    the ambiguous "to a candidate …" of :data:`_A_CANDIDATE`, an offer rule going on "to" someone
+    of :data:`_TO_SOMEONE`) is an offer / rejection conflict at ≤ 0.5: no side wins on wording.
+    So is "Congratulations" / 恭喜 next to a rejection signal, or next to "we won't be moving
+    forward with other candidates" without an offer rule, and so is an offer rule next to any
+    rejection rule. The category with the stronger rule
+    comes first (the offer on a tie). A strong rejection / offer wins unless a forward-looking
+    invitation (:data:`_FORWARD_RULES`) is in the same e-mail; then it is a conflict reported at
+    ≤ 0.5 — the rejection / offer first unless the invitation is clearly stronger — and a human
+    decides. A rejection / offer found only inside a condition with no OA / interview rule at all
+    is a conflict too (never silently another category). A rival rejection hint (≥ 0.5) costs
+    0.2 confidence.
+    """
+    scores = found.scores
     winner: str | None = next((c for c in _DOMINANT if scores.get(c, 0.0) >= _STRONG), None)
+    if found.offer_clash:
+        # "extend an offer to a candidate who …" / "another candidate … your offer letter" /
+        # "Congratulations … unfortunately": the side with the stronger rule comes first
+        ahead = scores.get("rejection", 0.0) > scores.get("offer", 0.0)
+        first, other = ("rejection", "offer") if ahead else ("offer", "rejection")
+        confidence = round(min(scores.get(first, _UNSURE), _CONFLICT_CAP), 2)
+        return cast("EmailCategory", first), confidence, cast("EmailCategory", other)
+    invites = [c for c in _INVITES if c in found.forward]
+    if winner is not None and invites:
+        invite = max(invites, key=lambda c: scores[c])
+        ahead = scores[invite] > scores[winner] + _TIE
+        first, other = (invite, winner) if ahead else (winner, invite)
+        confidence = round(min(scores[first], _CONFLICT_CAP), 2)
+        return cast("EmailCategory", first), confidence, cast("EmailCategory", other)
+    hidden = next((c for c in _DOMINANT if c in found.conditional), None)
+    if winner is None and hidden is not None and not set(_INVITES) & scores.keys():
+        rest = {c: v for c, v in scores.items() if c not in _DOMINANT}
+        first = max(rest, key=lambda c: rest[c]) if rest else "other"
+        confidence = round(min(rest.get(first, _UNSURE), _CONFLICT_CAP), 2)
+        return cast("EmailCategory", first), confidence, cast("EmailCategory", hidden)
     if winner is None:
         strong = [c for c in _TIE_ORDER if scores.get(c, 0.0) >= _STRONG]
         if strong:
@@ -340,13 +729,13 @@ def _pick(scores: dict[str, float]) -> tuple[EmailCategory, float]:
             winner = next(c for c in strong if scores[c] >= top - _TIE)
     if winner is None:
         if not scores:
-            return "other", _UNSURE
+            return "other", _UNSURE, None
         weakest = max(scores, key=lambda key: scores[key])
-        return cast("EmailCategory", weakest), round(min(scores[weakest], 0.5), 2)
+        return cast("EmailCategory", weakest), round(min(scores[weakest], 0.5), 2), None
     score = scores[winner]
     if winner != "rejection" and scores.get("rejection", 0.0) >= _REJECTION_HINT:
         score -= _CONFLICT_PENALTY
-    return cast("EmailCategory", winner), round(max(score, 0.0), 2)
+    return cast("EmailCategory", winner), round(max(score, 0.0), 2), None
 
 
 def _guess_role(text: str) -> str | None:
@@ -354,38 +743,64 @@ def _guess_role(text: str) -> str | None:
     return single_line(match.group("role"))[:_GUESS_MAX] if match else None
 
 
-def classify_rules(msg: EmailMessage, *, today: date) -> EmailClassification:
+def local_day(moment: datetime, tz: tzinfo | None = None) -> date:
+    """The calendar day of ``moment`` in ``tz`` (default: the configured ``LANDED_TIMEZONE``).
+
+    An e-mail sent at 18:30 PT on 12-17 is 02:30 UTC on 12-18; "by tomorrow" means 12-18. A
+    naive ``moment`` is taken as UTC (as :mod:`gmail_client` does for a missing zone).
+    """
+    zone = tz if tz is not None else get_settings().tz
+    aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+    return aware.astimezone(zone).date()
+
+
+def classify_rules(
+    msg: EmailMessage, *, today: date, tz: tzinfo | None = None
+) -> EmailClassification:
     """Classify ``msg`` with local rules only.
 
     The confidence is the strongest matching rule of the winning category (+0.04 per extra hit,
     −0.2 when a rejection hint is also present). ``other`` at 0.3 means "no rule matched".
-    ``deadline`` is the OA due date or the offer reply date. ``today`` is only a fallback
-    reference for dates; normally the e-mail's own date is used. Text that looks like
-    instructions aimed at an AI is marked ``suspicious`` and capped at 0.4.
+    A rejection / offer phrase inside a condition ("candidates who do not complete it will not
+    be moving forward") does not count. An offer that went to someone else ("extending the
+    offer to another candidate") is a rejection, never an offer; an offer rule next to any
+    rejection rule or signal is an offer / rejection conflict (``email_sync`` never sets Offer
+    on its own either way). A rejection / offer next to a forward-looking OA / interview
+    invitation (not "thank you for taking the time to complete the assessment", "future roles"
+    or "a call to share feedback"), or one found only inside a condition when no OA / interview
+    rule matched, is a conflict (≤ 0.5, ``conflict`` set, :data:`CONFLICT_REASON`, never
+    ``rule_confirmed``): a human decides.
+    ``deadline`` is the OA due date or the offer reply date, counted from the e-mail's own day
+    in ``tz`` (default: the configured zone); ``today`` is only the fallback reference. Text
+    that looks like instructions aimed at an AI is marked ``suspicious`` and capped at 0.4.
     """
-    scores, reasons = _scores(msg)
-    category, confidence = _pick(scores)
+    evidence = _scores(msg)
+    reasons = evidence.reasons
+    category, confidence, conflict = _pick(evidence)
     text = msg.text
-    reference = msg.date.date() if msg.date else today
+    reference = local_day(msg.date, tz) if msg.date else today
     suspicious = email_rules.detect_injection(text)
+    if conflict is not None:
+        reasons.append(CONFLICT_REASON)
     if suspicious:
         confidence = min(confidence, _SUSPICIOUS_CAP)
         reasons.append(SUSPICIOUS_REASON)
-    is_interview = category == "interview_invite"
+    found = {category, conflict}
+    is_interview = "interview_invite" in found
     return EmailClassification(
         category=category,
         confidence=confidence,
         deadline=email_rules.extract_deadline(text, reference=reference)
-        if category in {"oa_invite", "offer"}
+        if found & {"oa_invite", "offer"}
         else None,
         interview_date=email_rules.extract_interview_date(text, reference=reference)
-        if is_interview
+        if "interview_invite" in found
         else None,
         platform=email_rules.detect_platform(text, msg.sender_domain)
-        if category in {"oa_invite", "interview_invite"}
+        if found & {"oa_invite", "interview_invite"}
         else None,
         duration_minutes=email_rules.extract_duration_minutes(text)
-        if category in {"oa_invite", "interview_invite"}
+        if found & {"oa_invite", "interview_invite"}
         else None,
         onsite=is_interview and bool(_ONSITE.search(text)),
         phone_screen=is_interview and bool(_PHONE.search(text)),
@@ -393,7 +808,8 @@ def classify_rules(msg: EmailMessage, *, today: date) -> EmailClassification:
         reasons=reasons,
         method="rules",
         suspicious=suspicious,
-        rule_confirmed=category != "other" and not suspicious,
+        rule_confirmed=category != "other" and not suspicious and conflict is None,
+        conflict=conflict,
     )
 
 
@@ -469,6 +885,7 @@ def classify(
     llm: LLMClient | None = None,
     today: date | None = None,
     threshold: float = 0.75,
+    tz: tzinfo | None = None,
 ) -> EmailClassification:
     """Rules first; the LLM only when the rules' confidence is below ``threshold``.
 
@@ -478,10 +895,15 @@ def classify(
     (reason :data:`LLM_UNCONFIRMED_REASON`), so the e-mail goes to 待人工确认; with a rule behind
     it the cap is :data:`LLM_MAX_CONFIDENCE`. Dates, durations and platforms always come from
     the rules. Without a usable model (none injected, no key, budget exhausted, request failed)
-    the rules' result is returned with a reason.
+    the rules' result is returned with a reason. A rule conflict (see :func:`classify_rules`)
+    is never sent either: it stays below ``threshold`` so a human decides. Dates are counted
+    from the e-mail's day in ``tz`` (default: the configured zone).
     """
     reference = today or config_today(get_settings())
-    base = classify_rules(msg, today=reference)
+    base = classify_rules(msg, today=reference, tz=tz)
+    if base.conflict is not None:
+        capped = min(base.confidence, max(0.0, threshold - _UNCONFIRMED_MARGIN))
+        return base.model_copy(update={"confidence": round(capped, 2)})
     if base.confidence >= threshold or base.suspicious or llm is None or not llm.available:
         return base
     system, user = build_prompt(msg)
@@ -501,7 +923,7 @@ def classify(
     verdict = result.data
     category = verdict.category
     text = msg.text
-    msg_day = msg.date.date()
+    msg_day = local_day(msg.date, tz)
     is_interview = category == "interview_invite"
     is_test = category in {"oa_invite", "interview_invite"}
     reason = single_line(verdict.reason)[:_REASON_MAX]
