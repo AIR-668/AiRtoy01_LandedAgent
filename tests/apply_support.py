@@ -11,7 +11,9 @@ import asyncio
 import contextlib
 import functools
 import json
+import os
 import shutil
+import signal
 import socket
 import subprocess
 import time
@@ -195,6 +197,34 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _signal_group(pgid: int, sig: signal.Signals) -> None:
+    """Send ``sig`` to process group ``pgid``; a group that is already gone is fine."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, sig)
+
+
+def _group_watchdog(pgid: int) -> subprocess.Popen[bytes]:
+    """A ``sh`` loop that ends process group ``pgid`` once this test process is gone.
+
+    It polls the parent every second, then sends TERM to the group, waits up to 5 seconds for it
+    to end and sends KILL if it has not. ``stop()`` kills the watchdog after ending the group, so
+    it only acts when the test process dies without running ``stop()``.
+    """
+    script = (
+        f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; "
+        f"kill -TERM -{pgid} 2>/dev/null; i=0; "
+        f"while kill -0 -{pgid} 2>/dev/null && [ $i -lt 25 ]; do sleep 0.2; i=$((i+1)); done; "
+        f"kill -KILL -{pgid} 2>/dev/null"
+    )
+    return subprocess.Popen(
+        ["/bin/sh", "-c", script],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
 class CdpChrome:
     """A real headless Chromium with a CDP port on 127.0.0.1 (stands in for the user's Chrome).
 
@@ -214,8 +244,14 @@ class CdpChrome:
             *OFFLINE_ARGS,
             "about:blank",
         ]
-        self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Its own process group, so stop() ends the helpers too, and a watchdog that ends the
+        # group when this test process dies without running stop() (killed by a timeout or
+        # SIGKILL), so an interrupted run never leaves a headless browser behind.
+        self.proc = subprocess.Popen(
+            args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+        )
         self.profile_dir = profile_dir
+        self._watchdog = _group_watchdog(self.proc.pid)
 
     def wait_ready(self, timeout: float = 20.0) -> None:
         """Wait until ``/json/version`` answers (fails the test when it never does)."""
@@ -231,13 +267,18 @@ class CdpChrome:
         pytest.fail("headless Chromium did not open its CDP port")
 
     def stop(self) -> None:
-        """Terminate the browser and remove its profile."""
+        """Terminate the browser's whole process group, its watchdog, and remove its profile."""
         if self.proc.poll() is None:
-            self.proc.terminate()
+            _signal_group(self.proc.pid, signal.SIGTERM)
             try:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
+                _signal_group(self.proc.pid, signal.SIGKILL)
+                self.proc.wait(5)
+        _signal_group(self.proc.pid, signal.SIGKILL)  # helpers that outlived the browser
+        if self._watchdog.poll() is None:
+            _signal_group(self._watchdog.pid, signal.SIGKILL)  # the shell and its `sleep`
+            self._watchdog.wait(5)
         shutil.rmtree(self.profile_dir, ignore_errors=True)
 
     def connector(self, site: FakeSite) -> Callable[[str], AbstractAsyncContextManager[Any]]:
