@@ -773,7 +773,8 @@ mean "across"), whose warning says the line may read as "more than / at most N" 
 fact's number as it is if that is not the meaning. A bound of another class than the source
 number's is `number_not_in_source`, inside a range or not ("over 6 min" or "nearly 6 min" from "<
 6 min", "more than 18,000" or "over 18,000" from "~18,000"). A bound word in front of a number is
-never also an unknown-word warning. The "up to" of a range ("from 4,200 up to 18,000") is no
+never also an unknown-word warning, and "sub-" never a name (s10: "sub-260 ms" is one violation,
+the number or its bound, never also 专有名词无出处 「sub-260」). The "up to" of a range ("from 4,200 up to 18,000") is no
 bound; "to just / only / a mere 6 min" passes. The scale of "3.9/4.0" or "6 of 8" used alone
 ("4.0 GPA", "Dean's List for 8 semesters") is a violation next to the numerator's words, else a
 warning; a swap message names the source pair written the same way ("4 of 8" → "6 of 8"). "Led /
@@ -883,7 +884,9 @@ As built (review round s9):
   when the PDF is under it, else absolute, shell-quoted).
 - **Error titles**: `resume preview <missing>` is titled 「找不到要预览的 PDF」, `resume ats` without
   a `resume_pdf` 「还没有可对比的简历 PDF」 and with a missing PDF 「找不到要检查的简历 PDF」 (all
-  `ResumeRenderError`, exit 1).
+  `ResumeRenderError`, exit 1). The preview's fix (s10) is
+  「先运行 `landed resume build --job <job_id> <草稿.json>`，或照它「下一步」里的命令复制路径。」
+  (no literal "…").
 - **`resume ats` keyword set**: an `i 关键词来源：…` line (and `keyword_draft` in `--json`, the draft
   path or null) says whether the stored draft's `target_keywords` were used (same set as `build`)
   or only the JD's. That line and `i 仍未覆盖：…` wrap under their text (two-space hanging indent).
@@ -1200,7 +1203,14 @@ As built (review round s9):
   for (taking the time to)", not in a sentence about "future roles / opportunities / openings /
   positions", and `schedule` not in a sentence with "feedback". A mention of an earlier round
   ("after your final round / onsite / phone screen", "the online assessment you completed") never
-  blocks a rejection or offer. A
+  blocks a rejection or offer. `invite` / `invitation` also read a (phone) screen or screening and,
+  after an article, a call (s10: "invite you to a phone screen / phone interview / 30-minute
+  screening call", "invite you for a quick phone call", "an invitation to a phone screen"; never "we
+  invite you to call us"), so "We'd like to invite you to a phone screen … Unfortunately, … your
+  other application" is a rejection / interview conflict, while "Thank you for taking the time for
+  the phone screen … unfortunately we will not move forward" stays a plain rejection.
+  `interview_invite.phone` (a mention, never forward-looking) and `phone_screen` also read "phone
+  screening" and "screening call". A
   rejection phrase inside a real condition (`if`, `unless`, `should you`, "who / that do not | fail
   to complete | submit | finish | respond") is not counted (reason `conditional:<rule>`); "the many
   candidates who applied … other candidates" is a plain rejection. When a strong rejection / offer
@@ -1264,7 +1274,28 @@ As built (review round s9):
   nothing runs whatever files exist (`set-status --force <job_id> <状态>`, `new-job --company <公司>
   --role <岗位>`). The one placeholder before a known status is quoted instead
   (`set-status --date <day> '<job_id>' Offer`: an unknown job ID). `tests/test_cli.py` scans every
-  suggested command for this. A rule conflict or a suspicious e-mail has no `action`. The rules
+  suggested command for this (the literals, and every `action` `_pending_action` can build, whose
+  placeholders the literal scan cannot see). **A suggested command is never refused** (s10): when
+  the job cannot go straight to the e-mail's status (`can_transition` false: an offer for a job in
+  Applied / OA / Screen, a confirmation for a Discovered job, …), `action` is a sentence instead,
+  its commands in code spans, shown in the briefing as it is (no 「确认后 `…`」 around it). It gives
+  the shortest legal way (`email_sync._route`, never through Rejected / Ghosted): each status to
+  record first, dated by a placeholder as its last word (`<定制简历那天>` Tailored, `<投递那天>`
+  Applied, `<面试那天>` Onsite: the real day is not in the mail), then the usual command:
+  「岗位现在是「Screen」，不能直接改成 Offer（Offer 只能接在 Onsite 之后）：确认后先运行
+  `landed vault set-status <id> Onsite --date <面试那天>` 补记 Onsite，再运行
+  `landed vault set-status --date <day> <id> Offer`」 (several steps: 「确认后先依次运行 `…`、`…` 补记
+  Tailored、Applied，再运行 `…`」; the parenthesis only when that status is the one way in). No legal
+  way: no command — 「岗位现在是「Onsite」，已经过了 OA 这一步，状态不用改」 for a status the job is
+  already past, else 「岗位现在是「Rejected」，不能再改成 Screen（状态检查不允许）」. Several
+  candidates: 「确认是哪个岗位后运行 `landed vault set-status --date <day> '<job_id>' Offer`；如果是
+  `<id>`（现在是「Screen」），要先运行 `…` 补记 Onsite」 for each candidate that needs steps,
+  「`<id>`（现在是「Rejected」）不能再改成 Offer（状态检查不允许）」 for one that cannot get there,
+  and 「候选岗位都不能改成 Offer：…」 (no command) when none can; the bare command when all can.
+  **A confident match is that job** (s10): when `match.job_id` is set (company + role, the
+  company's only job, or its only live application), the item's `candidates`, `candidate_notes`
+  (briefing links) and command name that job only; the company's other jobs and `'<job_id>'` only
+  when no single job matched. A rule conflict or a suspicious e-mail has no `action`. The rules
   cannot tell whose offer it is ("the formal offer went to a teammate; we'll keep you in mind",
   "we decided to extend the offer to Morgan instead: you were a very close second"). The offer
   signal still feeds the conflict rule, so an offer signal or "Congratulations" / 恭喜 next to a
@@ -2108,10 +2139,11 @@ Deviations from / additions to the contract above (all backwards-compatible):
     any other key, program, environment variable or value. `status().problem` is set when the
     installed plist differs from `expected_plist` at its own time. A hanging or failing launchctl
     becomes `ExternalServiceError` (`launchctl_failed`); see round 2 for what `install` restores.
-    `next_run_at` is computed in the system zone (DST-safe): `config.detect_system_timezone()`
-    when exact; a `TZ` that names no zone exactly (invalid, inexact) is skipped for
-    `detect_system_timezone(use_tz=False)` (the `/etc/localtime` link: launchd never sees the
-    shell's `TZ`); nothing exact → the C library's local rules. `DAILY_PATH` = `/usr/bin:/bin:/usr/sbin:
+    `next_run_at` is computed in the system zone (DST-safe):
+    `config.detect_system_timezone(use_tz=False)` when exact (the `/etc/localtime` link, then
+    `/etc/timezone`). The shell's `TZ` is always ignored, a valid one included (s10: `TZ=Asia/Tokyo`
+    no longer moves the next run): launchd never sees it. Nothing exact → the C library's local
+    rules. `DAILY_PATH` = `/usr/bin:/bin:/usr/sbin:
     /sbin` + the directories `run_daily.sh` appends; `HEADLESS_ENV = "LANDED_HEADLESS"`.
   - `doctor`: `Check(..., hint=None)`; `fix` is one copyable shell command run from the repository
     root (paths relative or `"$HOME"/…`, `shlex.quote`d), the explanation is `hint`. `Probes` gained
@@ -2194,8 +2226,10 @@ Deviations from / additions to the contract above (all backwards-compatible):
   - `timezone` also when `LANDED_TIMEZONE` is not set and `SystemZone.exact` is False (a
     half-hour offset such as `TZ=IST-5:30`, a POSIX rule with daylight saving, no zone name):
     ! with detail = the note's cause (the text before its first 「；」; the rest would repeat the
-    fix), fix `open -e <.env>` and hint 「加一行 LANDED_TIMEZONE=America/Los_Angeles，换成你的
-    时区」 (56 cells; only the user knows the real zone, so the zone is an example).
+    fix), fix `open -e <.env>` and hint 「加一行 LANDED_TIMEZONE=<example>，换成你的时区」 (≤ 56
+    cells; only the user knows the real zone, so the zone is an example). The example is the one
+    the zone's note suggests (s10; `doctor._tz_hint`): `Asia/Kolkata` for a half-hour offset,
+    `America/Los_Angeles` otherwise (and when the note has none).
   - `chrome_cdp` (info) fix is `uv run landed chrome launch`, as `landed chrome status` says.
   - CLI `gmail status`: never set up (no `credentials.json`, no `token.json`) is info, like doctor
     — rows `i`, result `i 未设置（可选）：还没有 credentials.json 和授权`, 下一步 「需要同步 Gmail 时，
