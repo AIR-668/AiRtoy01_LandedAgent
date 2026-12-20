@@ -252,8 +252,9 @@ claude
   加 `--no-llm` 就完全不发。
 - 看不准的邮件不会自动改状态，会列在今日晨报的「邮件待确认」里，由你决定。
 - 拒信、OA 和面试邀请在规则明确时会自动更新状态。Offer 从不自动更新：像 Offer 的邮件一律留在「邮件待确认」里，
-  你看过邮件后，运行这一项「确认后」给出的 `vault set-status … Offer` 命令（前面加 `uv run`）。
-  同一封邮件里既有 Offer / 恭喜又有拒绝的，一律不处理。
+  你看过邮件后，按这一项最后的说明运行 `vault set-status … Offer` 命令（前面加 `uv run`）。岗位还没到 Onsite 时，
+  这一项会先给出补记 Onsite 的命令；给出的命令都能通过状态检查。
+- 同一封邮件里既有 Offer / 恭喜又有拒绝的，或者拒信、Offer 旁边还邀请你做电话面试的，一律不处理，由你确认。
 
 **辅助投递（assist 模式）**
 
@@ -627,8 +628,11 @@ the safe choice.
   (e-mails to confirm) in today's briefing, for you to decide.
 - Rejections, OA and interview invites update the status automatically when the rules are clear. An
   offer never does: offer-like e-mails always wait in 「邮件待确认」. Once you have read the e-mail, run
-  the `vault set-status … Offer` command given after 「确认后」 in that item (with `uv run` in front).
-  An e-mail that mixes an offer or "Congratulations" with a rejection is never applied.
+  the `vault set-status … Offer` command the item gives (with `uv run` in front). When the job has
+  not reached Onsite yet, the item first gives the command that records Onsite; every suggested
+  command passes the status check.
+- An e-mail that mixes an offer or "Congratulations" with a rejection, or a rejection or offer with
+  a phone-screen invitation, is never applied: you decide.
 
 **Assisted applications (assist mode)**
 

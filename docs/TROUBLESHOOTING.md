@@ -296,6 +296,7 @@ uv run landed resume build vault/.landed/tailored/<job_id>.json --job <job_id> -
 | 未知的简历模板 | `uv run landed resume templates` 查看模板名，或去掉 `--template` |
 | 模板文件缺失 | `uv sync --all-extras` |
 | 这个岗位还没有定制简历 PDF（`resume ats`） | 先运行 `/tailor <job_id>`，或用 `--pdf` 指定 |
+| 找不到要预览的 PDF（`resume preview`） | 相对路径从当前目录算起。先运行 `uv run landed resume build --job <job_id> <草稿.json>`，或照它「下一步」里的命令复制 PDF 路径 |
 | 生成 PDF 失败 | 加 `--verbose` 看详情；也可以换一个渲染器（`--renderer chromium` / `weasyprint`） |
 
 ### 岗位已经投递，提示需要确认（`confirmation_required`，退出码 5）
@@ -456,25 +457,42 @@ uv run landed gmail status
 （同一个邮件会话、公司自己的域名，或写明公司和岗位的招聘系统）才会改。状态机不允许的变化
 （例如岗位还是 Discovered 就收到确认信）也不会写入，同步结果里会有一条 `!` 说明。
 
-**处理**：在晨报里核对这封邮件。确认无误后，运行这一项「确认后」给出的命令（前面加 `uv run`）。命令里还有
-`<状态>`、`'<job_id>'` 这样的占位符时，先换成实际的值：原样粘贴时它不会运行。「规则冲突」的邮件不附命令，
-原因里写着两种读法对应的状态，你确认是哪一种后自己运行 `uv run landed vault set-status`。
+**处理**：在晨报里核对这封邮件。确认无误后，按这一项最后的说明运行命令（前面加 `uv run`）：
+
+- 「确认后 `…`」：运行这一条。
+- 「岗位现在是「Discovered」，不能直接改成 Applied（Applied 只能从 Tailored 改过来）」这样的说明，后面跟着先补记
+  Tailored、再改成 Applied 的命令：按顺序运行。给出的命令都能通过状态检查。
+- 「状态不用改」或「不能再改成 …（状态检查不允许）」：不用运行任何命令。
+
+命令里还有 `<状态>`、`'<job_id>'`、`<投递那天>` 这样的占位符时，先换成实际的值：原样粘贴时它不会运行。
+「规则冲突」的邮件不附命令，原因里写着两种读法对应的状态，你确认是哪一种后自己运行 `uv run landed vault set-status`。
+同一封邮件里既有明确的电话面试邀请（phone screen、phone interview、screening call）、又有拒信或 Offer 的说法时，也是规则冲突；
+拒信只是提到或引用之前的电话面试时，照常改成 Rejected。
 
 ### 收到 Offer，岗位状态没有变成 Offer
 
 **原因**：这是设计如此。`gmail sync` 和 `/sync-gmail` 从不自动把状态改成 Offer（提到 offer 的邮件也可能是在说 Offer 给了别人）：
 这种邮件一律列进「邮件待确认」，原因是「看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认」，
-状态不变。同一封邮件里既有 Offer / 恭喜（Congratulations）又有拒绝的内容时，是「规则冲突」，一律不处理。
-拒信、OA 和面试邀请在规则明确时仍会自动更新。
+状态不变。同一封邮件里既有 Offer / 恭喜（Congratulations）又有拒绝的内容，或者 Offer 旁边还有明确的电话面试邀请时，
+是「规则冲突」，一律不处理。拒信、OA 和面试邀请在规则明确时仍会自动更新。
 
-**处理**：在晨报里看过这封邮件、确认是给你的 Offer 后，运行这一项「确认后」给出的命令，前面加 `uv run`，例如：
+**处理**：在晨报里看过这封邮件、确认是给你的 Offer 后，按这一项最后的说明运行命令，前面加 `uv run`。岗位已经是 Onsite 时
+只有一条，例如：
 
 ```bash
 uv run landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer
 ```
 
-`--date` 是收到邮件的那一天。同一家公司有几个岗位时命令里是 `'<job_id>'`，换成对的那个岗位的 `job_id`。
-岗位还停在 Applied、OA 或 Screen 时会被拒绝（`invalid_transition`）：只有 Onsite（或 Ghosted）能直接改成 Offer，先把漏记的终面补成 Onsite。
+只有 Onsite（或 Ghosted）能直接改成 Offer。岗位还停在 Applied、OA 或 Screen 时，这一项先让你补记终面：
+
+```text
+岗位现在是「Screen」，不能直接改成 Offer（Offer 只能从 Onsite 或 Ghosted 改过来）：确认后先运行 `landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-20261208 Onsite --date <面试那天>` 补记 Onsite，再运行 `landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`
+```
+
+把 `<面试那天>` 换成终面那天，先运行第一条（例如
+`uv run landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-20261208 Onsite --date 2026-12-17`），
+再运行第二条。`--date` 是收到邮件的那一天。同一家公司有几个岗位、看不出是哪一个时，命令里是 `'<job_id>'`，换成对的那个
+岗位的 `job_id`；哪个候选要先补记 Onsite，这一项会单独写出它的补记命令。
 
 ---
 
@@ -727,11 +745,18 @@ bash scripts/run_daily.sh --dry-run
 - 没有设置，而本机时区读不准：不是整小时（例如 UTC+05:30）时，暂按最近的整小时算，这一行写明「今天」在午夜前后
   可能差多少分钟；找不到时区名时，暂按当前偏移算，夏令时切换后会差一小时。
 
-**处理**：按这一行的修复，在 `.env` 里写上你所在的时区（IANA 名称），例如：
+**处理**：按这一行的修复，在 `.env` 里写上你所在的时区（IANA 名称）。本机时区读不准时，修复里的例子跟着原因走：
+不是整小时时是 `Asia/Kolkata`，找不到时区名时是 `America/Los_Angeles`。例如 UTC+05:30 时：
 
 ```text
-LANDED_TIMEZONE=America/Los_Angeles
+  ! 时区         本机时区（UTC+05:30）不是整小时，暂按 UTC+06:00 计算，「今天」在午夜前后可能
+                 差 30 分钟
+      修复：open -e .env
+            加一行 LANDED_TIMEZONE=Asia/Kolkata，换成你的时区
 ```
+
+例子只是写法示范，要换成你自己的时区，例如 `LANDED_TIMEZONE=America/Los_Angeles`。定时晨报的运行时间按 Mac 的
+系统时区算，不受 `LANDED_TIMEZONE` 和终端里的 `TZ` 影响。
 
 在终端里 `export` 过 `LANDED_TIMEZONE` 时，它比 `.env` 优先，要改 shell 配置里的那一行。写错时区名会报 `config_error`「时区设置无效」。
 

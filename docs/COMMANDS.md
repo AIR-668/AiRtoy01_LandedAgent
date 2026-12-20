@@ -279,7 +279,8 @@ uv run landed --json vault list
 2. `gmail sync`：本机规则先分类；只有规则拿不准的邮件把主题和摘要发给 OpenAI（设置了 Key 时）。
    看不准的邮件不会自动改状态，会列在今日晨报「待人工确认」一节的「邮件待确认」里，由你决定。
    拒信、OA 和面试邀请在规则明确时会自动更新状态；Offer 从不自动更新：像 Offer 的邮件一律进「邮件待确认」，
-   这一项写着「确认后」要运行的 `vault set-status … Offer` 命令；你看过邮件后才运行（见 [`gmail sync`](#landed-gmail-sync)）。
+   这一项写着确认后要运行的 `vault set-status … Offer` 命令（岗位还没到 Onsite 时先补记 Onsite）；
+   你看过邮件后才运行（见 [`gmail sync`](#landed-gmail-sync)）。
 3. `export excel`。
 4. 对新的 OA / 面试邀请，按日期最近的顺序最多运行 3 次 `/prep`，其余列为下一步。
 
@@ -394,6 +395,8 @@ Landed Agent 环境自检  2026-12-20 08:02
   凭证 Credentials（.env、OpenAI、LLM 预算、面经搜索、Gmail、通知）· 浏览器 Browser（Chromium、WeasyPrint、求职 Chrome）·
   自动化 Automation（定时晨报、Claude Code、python3、MCP 配置；需要时还有「时区」）。
 - 「时区」一行只在两种情况出现：`.env` 或终端里设置了 `LANDED_TIMEZONE`，或者本机时区读不准（不是整小时、没有时区名）。
+  读不准时，修复是在 `.env` 里加一行 `LANDED_TIMEZONE`，例子跟着原因走：不是整小时（例如 UTC+05:30）时是
+  `LANDED_TIMEZONE=Asia/Kolkata`，没有时区名时是 `LANDED_TIMEZONE=America/Los_Angeles`，照抄前换成你自己的时区。
 - 退出码：`0` = 没有 ✗（可以有 !）；`1` = 至少一项 ✗，错误码 `doctor_failed`，`error.fix` 是最重要的那条修复命令。
 - JSON：`checks[]`（`key, group, name, ok, level, detail, fix, hint`）和 `summary`（`passed, optional, warnings, errors, healthy, next_fix, next_hint, next_check`）。
 - 修复命令都从仓库根目录运行。只检查设置是否存在，不读取密钥的值。
@@ -774,7 +777,9 @@ uv run landed resume preview ~/Downloads/old_resume.pdf --out vault/.landed/old_
   vault/99_Attachments/Resumes/2026-12-19_Litware-Cloud_Software-Engineer-II-Storage-Services.png
 ```
 
-- 常见错误：`render_failed`（「找不到 PDF」）、`path_not_allowed`（2，PDF 在 vault 外又没有 `--out`，或 `--out` 不在允许的位置）。
+- 常见错误：`render_failed`（1，「找不到要预览的 PDF」：相对路径从当前目录算起；`fix` 是「先运行
+  `landed resume build --job <job_id> <草稿.json>`，或照它「下一步」里的命令复制路径。」）、`path_not_allowed`（2，PDF 在 vault 外
+  又没有 `--out`，或 `--out` 不在允许的位置）。
 
 ### `landed resume templates`
 
@@ -825,6 +830,15 @@ Landed Agent · scout run  2026-12-20
   过滤掉  职级 2 · 公司黑名单 1 · 薪资 1 · 关键词 1；重复 2
   …
 ```
+
+- 试运行最多列出 10 个新岗位。更多时表格下面多一行，给出列出全部岗位的命令：这次试运行本身，`--json` 写在 `landed`
+  后面。用 13 个虚构岗位的录制数据 `rows.json` 试运行时（节选）：
+
+  ```text
+    Lucerne Publishing         Senior Backend Engineer, Payments   Seattle, WA   $180k–$230k   LinkedIn
+    还有 3 个没列出；看完整列表运行 landed --json scout run --dry-run --fixture rows.json --limit 50（仍是试运行：不写笔记、不标记已处理）
+    下一步：去掉 --dry-run 正式运行：landed scout run --fixture rows.json --limit 50
+  ```
 
 - JSON 关键字段：`queries, fetched, filtered_out, duplicates, new`（漏斗）、`by_tier`、`created`、`notes`、`top`、
   `skipped`、`rejected`、`candidates`、`errors`（每个失败站点一条）、`scoring_error`、`cost_usd`、`packet_path`、`scores_path`、`raw_path`。
@@ -978,14 +992,29 @@ uv run landed gmail sync --fixture tests/fixtures/gmail/messages.json
   看不准的邮件不会自动改状态，会列在今日晨报的「邮件待确认」里，由你决定。
 - 拒信、OA 和面试邀请在规则明确时会自动更新状态。**Offer 从不自动更新**：看起来和 Offer 有关的邮件一律进「邮件待确认」，
   状态不变，原因是「看起来和 Offer 有关（也可能是 Offer 给了别人）：Offer 不会自动改状态，请你看过邮件后确认」。
-- 晨报里每一项最后的「确认后 `…`」是你看过邮件之后要运行的命令（前面加 `uv run`；JSON 里是 `pending[].action`），例如
+- 晨报里每一项的最后是你看过邮件之后要做的事（JSON 里是 `pending[].action`；命令前面加 `uv run`）。岗位能直接改到
+  邮件说的状态时，是「确认后 `…`」一条命令，例如岗位已经是 Onsite 时
   `landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`。
-  `--date` 是收到邮件的那一天。同一家公司有几个岗位、看不出是哪一个时，命令里是 `'<job_id>'`，换成对的那个；
-  没有对应岗位的邮件给的是 `landed vault new-job --company <公司> --role <岗位>`。还带占位符的命令原样粘贴时什么都不会做
-  （shell 报语法错误，或「找不到这个岗位」）。这条命令照样要过状态机：只有 Onsite（或 Ghosted）能直接改成 Offer
-  （[`vault set-status`](#landed-vault-set-status)）。
-- 「规则冲突」：同一封邮件里既有 Offer 或 Congratulations / 恭喜、又有拒绝，或者既像面试 / OA 邀请、又像拒信或 Offer。
-  这种邮件一律不处理，也不附命令，原因里写着两种读法分别对应的状态（例如「改成 Rejected 或 Offer」）。
+  `--date` 是收到邮件的那一天。
+- 给出的命令都能通过状态机（[`vault set-status`](#landed-vault-set-status)），不会因为跳步被拒绝。岗位要先经过别的状态时，
+  这一项是一句说明，按顺序列出要先补记的每一步，日期写成 `<定制简历那天>`、`<投递那天>` 或 `<面试那天>`。上面示例里的
+  Fabrikam AI 还在 Screen，所以 fabrikam-hr.example 那一项的 `pending[].action` 是：
+
+  ```text
+  岗位现在是「Screen」，不能直接改成 Offer（Offer 只能从 Onsite 或 Ghosted 改过来）：确认后先运行 `landed vault set-status fabrikam-ai-senior-software-engineer-ml-platform-20261208 Onsite --date <面试那天>` 补记 Onsite，再运行 `landed vault set-status --date 2026-12-19 fabrikam-ai-senior-software-engineer-ml-platform-20261208 Offer`
+  ```
+
+  岗位已经是这个状态或已经过了这一步时，是「岗位已经是「Applied」，状态不用改」或「岗位现在是「Screen」，已经过了
+  Applied 这一步，状态不用改」；改不过去时是「岗位现在是「Rejected」，不能再改成 Offer（状态检查不允许）」。这三种都不附命令。
+- 只有邮件线程，或者公司域名 / 写明公司的招聘系统再加上岗位名称，能确定是哪个岗位时，这一项只写那个岗位；否则同一家公司的
+  岗位都是候选。候选不止一个时，命令里是 `'<job_id>'`，换成对的那个；要先补记一步的候选，这一项会单独写出它的补记命令。
+  候选都不用改或都改不过去时没有命令，开头是「候选岗位都不用改成 …：」「候选岗位都不能改成 …：」或
+  「候选岗位都不用或不能改成 …：」。没有对应岗位的邮件给的是 `landed vault new-job --company <公司> --role <岗位>`。
+  还带占位符的命令原样粘贴时什么都不会做（shell 报语法错误，或「找不到这个岗位」）。
+- 「规则冲突」：同一封邮件里既有 Offer 或 Congratulations / 恭喜、又有拒绝；既像面试 / OA 邀请、又像拒信或 Offer；或者发件人
+  在这封邮件里明确邀请你做电话面试（phone screen、phone interview、screening call），旁边又有明确的拒信或 Offer。
+  这种邮件一律不处理，也不附命令（`pending[].action` 是 `null`），原因里写着两种读法分别对应的状态（例如「改成 Rejected 或
+  Screen」），候选是匹配到的所有岗位。拒信只是提到或引用之前的电话面试、或者回复在那封邀请的线程里时，照常改成 Rejected。
 - 状态机不允许的变化（例如 Discovered 直接到 Applied）不会写入，终端给出 `!` 和一条由你决定是否运行的 `--force` 命令。
 - JSON 关键字段：`jobs[]`（`company, role, from_status, to_status, changed, deadline, blocked[], stage, invite_date`）、
   `pending[]`、`new_interviews`、`prep_commands`、`updated_jobs`、`new_pending`、`open_pending`、`briefing_path`、`capped_queries`、`warnings`、`cost_usd`。
@@ -1423,5 +1452,7 @@ uv run landed schedule status
 
 - JSON：`installed`、`loaded`、`time`、`supported`、`label`、`plist_path`、`repo`、`expected_repo`、`repo_matches`、
   `log_dir`、`last_log`、`last_run_at`、`last_exit_code`、`last_skipped`、`next_run_at`、`problem`、`level`、`summary`、`fix`、`hint`。
+- 「下次运行」和 `next_run_at` 按 Mac 的系统时区（`/etc/localtime`）计算，因为 launchd 就按它运行；终端里设置的 `TZ`
+  和 `LANDED_TIMEZONE` 都不影响这个时间。
 - `problem` 不为空时（例如配置文件被改过，或仓库搬了位置：`repo_matches` 为 `false`），按 `fix` 重新安装。
 - 定时任务运行 `scripts/run_daily.sh`：最多 30 分钟（超时退出码 124），找不到 `claude` 时退出码 127。
