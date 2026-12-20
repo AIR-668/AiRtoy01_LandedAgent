@@ -525,6 +525,32 @@ _IF_A_ROLE = re.compile(
     rf"{_IF}(?:\s+[\w'-]+){{0,4}}?\s+(?:roles?|positions?|openings?|opportunit(?:y|ies)|jobs?)\b",
     _I,
 )
+#: A negation anywhere before the invitation in its sentence ("you were not selected to receive
+#: an invitation to …", "No invitation to a phone screen will be sent"). Only for this check: the
+#: rules keep :data:`_NEGATION` (at most two words before).
+_NOT_BEFORE = re.compile(r"\b(?:not|no|never|without|cannot|unable)\b|n't\b", _I)
+#: "An invitation to a phone screen (for the role) will not be sent": the invitation is the
+#: subject of a negated verb (no punctuation between).
+_NOT_AFTER = re.compile(
+    r"(?:\s+[\w'-]+){0,3}?\s+(?:(?:will|would|can|could|is|was|has|have)\s+(?:not|never)\b"
+    r"|won't|wouldn't|can't|cannot|isn't|wasn't|hasn't)",
+    _I,
+)
+#: The hiring process described, not an invitation ("Our process: we invite you to a phone
+#: screen, then …", "Typically we invite you to …", "Next steps include an invitation to …").
+_PROCESS = re.compile(
+    r"\b(?:our|the)\s+(?:(?:interview|hiring|recruiting|application)\s+)?process\b"
+    r"|\b(?:typically|usually|generally|normally)\b|\bnext\s+steps?\s+include\b",
+    _I,
+)
+#: Where quoted or forwarded text starts in a snippet (one line in Gmail): "… wrote:",
+#: "Forwarded message", "Original Message", an Outlook "From: … Sent:" header, or a ">" at the
+#: start of the text, of a line or after a space (never the ">" closing "<jordan@…>").
+_QUOTE_START = re.compile(
+    r"\bwrote:|\bforwarded\s+message\b|\boriginal\s+message\b|\bFrom:\s.{0,200}?\bSent:"
+    r"|(?:^|(?<=\s))>",
+    _I | re.DOTALL,
+)
 #: Tie-break order (scores within 0.05) for the other categories: OA invites mention later
 #: interview rounds, interview invites thank you for applying.
 _TIE_ORDER: tuple[str, ...] = (
@@ -586,23 +612,39 @@ def _negated(text: str, match: re.Match[str]) -> bool:
     )
 
 
-def _phone_invite(text: str) -> bool:
-    """Whether ``text`` invites the reader to a phone screen (:data:`_PHONE_INVITE`) that looks
-    ahead: not negated ("we will not invite you to a phone screen"), not after "thank you for" /
-    "accepted our" or a condition ("should another role open up, …"), not in a sentence about
-    future roles, and with no "feedback" / "offer" or "if … role" later in its sentence ("… to a
-    phone screen to share feedback", "… if a similar position opens")."""
+def _own_words(snippet: str) -> str:
+    """``snippet`` up to the first quote marker (:data:`_QUOTE_START`): what the sender wrote,
+    not the earlier mail a reply or forward quotes."""
+    quote = _QUOTE_START.search(snippet)
+    return snippet[: quote.start()] if quote else snippet
+
+
+def _phone_invite(snippet: str) -> bool:
+    """Whether ``snippet`` invites the reader to a phone screen (:data:`_PHONE_INVITE`) that
+    looks ahead. Only the sender's own words count (:func:`_own_words`; the caller never passes
+    the subject: "Re: Invitation to a phone screen" is a reply). Not when a negation comes
+    earlier in its sentence ("you were not selected to receive an invitation to …") or right
+    after "invitation to …" ("… will not be sent"), not after "thank you for" / "accepted our" or
+    a condition ("should another role open up, …"), not in a sentence about future roles or the
+    process ("Our process: we invite you to …", "Typically …"), and with no "feedback" /
+    "offer" or "if … role" later in its sentence ("… to a phone screen to share feedback", "… if
+    a similar position opens")."""
+    text = _own_words(snippet)
     for match in _PHONE_INVITE.finditer(text):
         starts = [m.end() for m in _SENTENCE_END.finditer(text, 0, match.start())]
         start = starts[-1] if starts else 0
         after = _SENTENCE_END.search(text, match.end())
         end = after.start() if after else len(text)
+        noun = match.group().lower().startswith("invitation")
         if (
             _negated(text, match)
+            or _NOT_BEFORE.search(text, start, match.start())
+            or (noun and _NOT_AFTER.match(text, match.end()))
             or _THANKED_FOR.search(text, start, match.start())
             or _ACCEPTED.search(text, start, match.start())
             or _IF_BEFORE.search(text, start, match.start())
             or _FUTURE_ROLES.search(text, start, end)
+            or _PROCESS.search(text, start, end)
             or _FEEDBACK_OR_OFFER.search(text, match.end(), end)
             or _IF_A_ROLE.search(text, match.end(), end)
         ):
@@ -738,7 +780,7 @@ def _scores(msg: EmailMessage) -> _Evidence:
         not clash
         and not forward
         and any(scores.get(c, 0.0) >= _STRONG for c in _DOMINANT)
-        and _phone_invite(text)
+        and _phone_invite(text[len(msg.subject) + 1 :])  # the snippet (text = subject + snippet)
     )
     if phone_invite:
         reasons.append(_PHONE_INVITE_REASON)

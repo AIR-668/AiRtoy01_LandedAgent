@@ -597,9 +597,14 @@ def _only_from(target: JobStatus) -> str:
     return f"（{target.value} 只能从 {listed} 改过来）"
 
 
+def _past(current: JobStatus, target: JobStatus) -> bool:
+    """Whether a job at ``current`` is already past ``target`` on the way to an offer."""
+    return current in _STAGE and target in _STAGE and _STAGE[target] < _STAGE[current]
+
+
 def _no_way(current: JobStatus, target: JobStatus) -> str:
     """Why a job at ``current`` cannot get to ``target`` at all (no command)."""
-    if current in _STAGE and target in _STAGE and _STAGE[target] < _STAGE[current]:
+    if _past(current, target):
         return f"已经过了 {target.value} 这一步，状态不用改"
     return f"不能再改成 {target.value}（状态检查不允许）"
 
@@ -623,14 +628,18 @@ def _one_action(current: JobStatus, target: JobStatus, job_id: str, final: str) 
 def _several_action(candidates: Sequence[JobRecord], target: JobStatus, final: str) -> str:
     """The action when the job is one of ``candidates``: ``final`` (with the ``'<job_id>'``
     placeholder), plus, for each candidate that cannot go straight to ``target``, the steps it
-    needs first, that it cannot get there, or that it is there already."""
+    needs first, that it cannot get there, or that it is there already. With no command at all
+    the lead-in is true of every candidate: 「候选岗位都不用改成 X」 (there already, or past it),
+    「…都不能改成 X」 (no way there) or 「…都不用或不能改成 X」 (some of each)."""
     if all(record.job.status == target for record in candidates):
         return f"候选岗位都已经是「{target.value}」，状态不用改"
     notes: list[str] = []
     reachable = False
+    need_not = cannot = False
     for record in candidates:
         current, job_id = record.job.status, record.job.job_id  # a slug: safe in the briefing
         if current == target:
+            need_not = True
             notes.append(f"`{job_id}` 已经是「{current.value}」，状态不用改")
             continue
         steps = _route(current, target)
@@ -639,6 +648,10 @@ def _several_action(candidates: Sequence[JobRecord], target: JobStatus, final: s
             continue
         job = f"`{job_id}`（现在是「{current.value}」）"
         if steps is None:
+            if _past(current, target):
+                need_not = True
+            else:
+                cannot = True
             notes.append(f"{job}{_no_way(current, target)}")
         else:
             reachable = True
@@ -646,7 +659,8 @@ def _several_action(candidates: Sequence[JobRecord], target: JobStatus, final: s
     if not notes:
         return final
     if not reachable:
-        return f"候选岗位都不能改成 {target.value}：{'；'.join(notes)}"
+        verb = "不用或不能" if need_not and cannot else "不用" if need_not else "不能"
+        return f"候选岗位都{verb}改成 {target.value}：{'；'.join(notes)}"
     return f"确认是哪个岗位后运行 `{final}`；{'；'.join(notes)}"
 
 
@@ -1078,8 +1092,10 @@ class _Run:
     ) -> None:
         # a job found by strong evidence is that job (its ID in the command, its link only);
         # a guess (the only live application, a company name, a recruiting system that names
-        # no role) keeps every job of the company as a candidate, with `'<job_id>'`
-        matched = self.jobs.get(match.job_id or "") if _identified(match) else None
+        # no role) keeps every job of the company as a candidate, with `'<job_id>'`. So does an
+        # item with no command (a rule conflict, a suspicious mail): it may be about any of them
+        narrow = _identified(match) and cls.conflict is None and not cls.suspicious
+        matched = self.jobs.get(match.job_id or "") if narrow else None
         if matched is not None:
             candidates = [matched]
         else:

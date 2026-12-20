@@ -1219,13 +1219,28 @@ As built (review round s9):
   rejection / interview conflict, and every mail without a rejection / offer is classified exactly as
   before (the rules, `interview_invite.phone` and `phone_screen` are unchanged: "the first step is a
   20-minute screening call" in a confirmation, "invite you for a quick call", "a live community
-  call", "a background screening" score nothing new). Not counted: negated ("we will not invite you
-  to a phone screen"), after "thank you for" / "accepted our" ("Thank you for accepting our
-  invitation to the phone screen"), after a condition in its sentence ("Should another role open up,
-  we'd be glad to invite you to …") or "if / once / when … role / position / opening" after it, in a
-  sentence about future roles, or with "feedback" / "offer" later in its sentence ("… a short phone
-  screen to share feedback", "… to walk through the offer details"). "Phone call" is no phone screen
-  here. A
+  call", "a background screening" score nothing new). It reads the snippet only, never the subject
+  ("Re: Invitation to a phone screen" is a reply), and only the sender's own words: the text before
+  the first quote marker (`email_classifier._own_words`: "… wrote:", "Forwarded message", "Original
+  Message", an Outlook "From: … Sent:" header, a ">" at the start of the snippet or a line or after
+  a space). Not counted either: a negation earlier in its sentence (not, no, never, without,
+  cannot, unable, n't: "you were not selected to receive an invitation to a phone screen", "No
+  invitation to a phone screen will be sent") or right after "an invitation to …" ("… will not be
+  sent"), after "thank you for" / "accepted our" ("Thank you for accepting our invitation to the
+  phone screen"), after a condition in its sentence ("Should another role open up, we'd be glad to
+  invite you to …") or "if / once / when … role / position / opening" after it, in a sentence about
+  future roles or the process ("our / the (hiring) process", "typically", "usually", "generally",
+  "normally", "next steps include"), or with "feedback" / "offer" later in its sentence ("… a short
+  phone screen to share feedback", "… to walk through the offer details"). "Phone call" is no phone
+  screen here. Known limits, all a plain Rejected / Offer as before s10 (never a wrong new
+  change): an invitation only in the subject ("Invitation to a phone screen for the Backend role" +
+  "Unfortunately … the Data role"), after "when / once / if" or any negation in its sentence ("When
+  you have a moment, we'd like to invite you …", "Once you confirm, we'll invite you …", "Although
+  we can't move forward with the Data role, we'd like to invite you …", "… no longer open; we'd
+  like to invite you …"), or with "if … role" after it ("… if the role interests you"). The rules
+  themselves still read the subject: "Re: Invitation to a phone interview" next to a rejection is a
+  conflict through `interview_invite.invitation`, as before s10.
+  A
   rejection phrase inside a real condition (`if`, `unless`, `should you`, "who / that do not | fail
   to complete | submit | finish | respond") is not counted (reason `conditional:<rule>`); "the many
   candidates who applied … other candidates" is a plain rejection. When a strong rejection / offer
@@ -1309,8 +1324,10 @@ As built (review round s9):
   `landed vault set-status --date <day> '<job_id>' Offer`；如果是 `<id>`（现在是「Screen」），要先运行
   `…` 补记 Onsite」 for each candidate that needs steps, 「`<id>`（现在是「Rejected」）不能再改成 Offer
   （状态检查不允许）」 for one that cannot get there, 「`<id>` 已经是「Applied」，状态不用改」 for one
-  there already; 「候选岗位都已经是「Applied」，状态不用改」 when all are, 「候选岗位都不能改成 Offer：…」
-  (no command) when none can get there otherwise; the bare command when all can.
+  there already; 「候选岗位都已经是「Applied」，状态不用改」 when all are. When no candidate gets a
+  command the lead-in is true of each: 「候选岗位都不用改成 Applied：…」 (each there already or past
+  it), 「候选岗位都不能改成 Offer：…」 (none can get there), 「候选岗位都不用或不能改成 Applied：…」 (some
+  of each); the bare command when all can go straight there.
   **A job identified by strong evidence is that job** (s10, `email_sync._identified`): the Gmail
   thread, or the role named in a mail from the company's domain or from a recruiting system that
   names the company (`evidence` `thread`, or `role_match` with `domain` / `ats`) — then the item's
@@ -1319,7 +1336,9 @@ As built (review round s9):
   only live application (0.8), a company name alone (0.6, a lookalike domain, a forwarded HackerRank
   OA from a personal address), a recruiting system naming no role (the item
   「改为 Rejected 需要原邮件线程、公司域名或岗位名称佐证」) keep every job of the company, every link
-  and `'<job_id>'`. A rule conflict or a suspicious e-mail has no `action`. The rules
+  and `'<job_id>'`. So does an item with no command, a rule conflict or a suspicious e-mail, even
+  when the job is identified: it may be about another of the company's jobs. A rule conflict or a
+  suspicious e-mail has no `action`. The rules
   cannot tell whose offer it is ("the formal offer went to a teammate; we'll keep you in mind",
   "we decided to extend the offer to Morgan instead: you were a very close second"). The offer
   signal still feeds the conflict rule, so an offer signal or "Congratulations" / 恭喜 next to a

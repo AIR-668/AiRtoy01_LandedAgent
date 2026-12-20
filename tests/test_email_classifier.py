@@ -1434,3 +1434,100 @@ def test_mails_that_only_mention_a_screen_or_a_call_are_classified_as_before(
     result = classify_rules(msg(subject, snippet, **kwargs), today=TODAY)
     assert (result.category, result.confidence, result.conflict) == (category, confidence, None)
     assert result.phone_screen is False and CONFLICT_REASON not in result.reasons
+
+
+# ── docs accuracy pass (s10), code re-review: replies, quotes, far negations, the process ─────
+
+REPLY_REJECTION = (
+    "Thank you for your time. Unfortunately, we will not be moving forward with your application."
+)
+REPLY_OFFER = "We're delighted to extend you an offer for the Backend Engineer role!"
+EARLIER_INVITE = "Hi Avery, we'd like to invite you to a phone screen next week."
+REPLY_SUBJECTS = [
+    "Re: Invitation to a phone screen with Fabrikam AI",
+    "RE: Invitation to a 30-minute phone screen",
+    "Re: We'd like to invite you to a phone screen",
+    "Fwd: Invitation to a screening call",
+]
+QUOTED_INVITES = [
+    "On Mon, Dec 14, 2026 at 9:00 AM Jordan Lee <jordan@tailspin.example> wrote: > "
+    f"{EARLIER_INVITE}",
+    f"On Mon, Dec 14, 2026, Jordan Lee wrote:\n> {EARLIER_INVITE}",
+    f"---------- Forwarded message ---------- From: Jordan Lee {EARLIER_INVITE}",
+    f"Begin forwarded message: From: Jordan Lee {EARLIER_INVITE}",
+    "-----Original Message----- From: Jordan Lee Sent: Monday, December 14, 2026 9:00 AM "
+    f"Subject: Next steps {EARLIER_INVITE}",
+    "From: Jordan Lee <jordan@fabrikam.example> Sent: Monday, December 14, 2026 9:00 AM To: Avery "
+    f"Subject: Next steps {EARLIER_INVITE}",
+    f"> {EARLIER_INVITE}",
+    f"\n> {EARLIER_INVITE}",
+]
+
+
+@pytest.mark.parametrize("subject", REPLY_SUBJECTS)
+@pytest.mark.parametrize(
+    ("snippet", "category"), [(REPLY_REJECTION, "rejection"), (REPLY_OFFER, "offer")]
+)
+def test_a_reply_to_a_phone_screen_invite_is_not_an_invite(
+    subject: str, snippet: str, category: str
+) -> None:
+    """Code re-review: the subject of a reply ("Re: Invitation to a phone screen") made a plain
+    rejection / offer a conflict. The invitation check reads the snippet only."""
+    result = classify_rules(msg(subject, snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == (category, None, True)
+    assert result.confidence >= 0.9
+
+
+@pytest.mark.parametrize("quote", QUOTED_INVITES)
+@pytest.mark.parametrize(
+    ("head", "category"),
+    [("Unfortunately, we will not be moving forward.", "rejection"), (REPLY_OFFER, "offer")],
+)
+def test_a_quoted_phone_screen_invite_is_not_an_invite(
+    quote: str, head: str, category: str
+) -> None:
+    """… and a quoted or forwarded earlier invitation did the same: only the text before the
+    first quote marker counts."""
+    result = classify_rules(msg("Re: Next steps", f"{head} {quote}"), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == (category, None, True)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        f"{EARLIER_INVITE} Unfortunately, we will not be moving forward with your other "
+        "application for the Data role. On Mon, Dec 14, 2026 Jordan wrote: > Thanks for applying",
+        f"{EARLIER_INVITE} Unfortunately, we will not be moving forward with your other "
+        "application for the Data role. Best, Jordan Lee | Recruiter | 555-0142",
+    ],
+)
+def test_a_phone_screen_invite_above_the_quote_is_still_a_conflict(snippet: str) -> None:
+    result = classify_rules(msg("Re: Your applications", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("rejection", "interview_invite"), result
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # a negation earlier in the sentence, or right after "an invitation to …"
+        "Unfortunately, you were not selected to receive an invitation to a phone screen.",
+        "Unfortunately, we will not move forward with your application. No invitation to a phone "
+        "screen will be sent.",
+        "Unfortunately, we will not move forward. We are not able at this time to invite you to a "
+        "phone screen.",
+        "Unfortunately, we will not move forward. We won't be sending an invitation to a phone "
+        "screen.",
+        "Unfortunately, we will not move forward. An invitation to a phone screen will not be "
+        "sent.",
+        # the process described, not an invitation
+        "Unfortunately, we will not be moving forward with your application. Our process: we "
+        "invite you to a phone screen, then a virtual onsite.",
+        "Unfortunately, we will not move forward. Typically we invite you to a phone screen first.",
+        "Unfortunately, we will not move forward. Next steps include an invitation to a phone "
+        "screen for shortlisted candidates.",
+    ],
+)
+def test_a_negated_or_described_phone_screen_invite_is_still_a_rejection(snippet: str) -> None:
+    result = classify_rules(msg("Update on your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+    assert CONFLICT_REASON not in result.reasons
