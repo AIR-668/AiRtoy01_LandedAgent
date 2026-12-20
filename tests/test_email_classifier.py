@@ -1169,3 +1169,65 @@ def test_a_chinese_offer_to_someone_else_next_to_congratulations_is_a_conflict(
 def test_a_chinese_role_given_to_someone_else_is_a_rejection(snippet: str) -> None:
     result = classify_rules(msg("面试结果", snippet), today=TODAY)
     assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+
+
+# ── docs accuracy pass (s10): a phone-screen invitation next to a rejection ──────────────────
+
+PHONE_INVITES = [
+    "We'd like to invite you to a phone screen for the Backend Engineer role.",
+    "We'd like to invite you to a phone interview for the Backend Engineer role.",
+    "We'd like to invite you to a 30-minute screening call for the Backend Engineer role.",
+    "We'd like to invite you for a quick phone call with our recruiter about the Backend role.",
+    "We'd like to invite you to a phone screening with the hiring team next week.",
+    "We'd like to extend an invitation to a phone screen for the Backend Engineer role.",
+]
+
+
+@pytest.mark.parametrize("invite", PHONE_INVITES)
+def test_a_phone_screen_invite_next_to_a_rejection_is_a_conflict(invite: str) -> None:
+    """Docs pass: "invite you to a phone screen … Unfortunately … your other application" was a
+    rejection (0.94) and got applied as Rejected: `interview_invite.invite` did not read "phone
+    screen", and the `phone` rule alone is only a mention. Now a human decides."""
+    snippet = (
+        f"{invite} Unfortunately, we will not be moving forward with your other application "
+        "for the Data Engineer role."
+    )
+    result = classify_rules(msg("Update on your applications", snippet), today=TODAY)
+    assert (result.category, result.conflict) == ("rejection", "interview_invite"), result
+    assert result.confidence <= 0.5 and result.rule_confirmed is False
+    assert CONFLICT_REASON in result.reasons
+
+
+@pytest.mark.parametrize("invite", PHONE_INVITES)
+def test_a_phone_screen_invite_alone_is_an_interview_invite(invite: str) -> None:
+    result = classify_rules(msg("Next steps", invite), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == (
+        "interview_invite",
+        None,
+        True,
+    )
+    assert result.phone_screen  # 收到电话面试邀请 in the timeline
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "Thank you for taking the time for the phone screen last week. Unfortunately, we will "
+        "not move forward with your application.",
+        "Thank you for taking the time to join the phone interview. Unfortunately, we will not "
+        "be moving forward with your application.",
+        "Thanks for the screening call on Monday. We regret to inform you that we will not "
+        "continue with your application.",
+        "We enjoyed our phone call last week. Unfortunately, we have decided to move forward "
+        "with other candidates.",
+        "We invited you to a phone screen last month; unfortunately, the position has now "
+        "been filled.",
+    ],
+)
+def test_a_rejection_that_mentions_an_earlier_phone_screen_is_still_a_rejection(
+    snippet: str,
+) -> None:
+    result = classify_rules(msg("Update on your application", snippet), today=TODAY)
+    assert (result.category, result.conflict, result.rule_confirmed) == ("rejection", None, True)
+    assert result.confidence >= 0.75
+    assert CONFLICT_REASON not in result.reasons

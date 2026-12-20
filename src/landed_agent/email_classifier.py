@@ -244,6 +244,18 @@ _OTHER_CANDIDATES = _Rule(
 )
 
 
+#: A phone screen named as such ("phone screen", "phone screening", "phone interview", "phone
+#: call", "screening call"): a mention ("thank you for the phone screen"), never forward-looking
+#: on its own; only "invite you to …" / "invitation to …" in front of it asks for a next step.
+_PHONE_SCREEN = r"\bphone\s+(?:screen(?:ing)?|interview|call)\b|\bscreening\s+call\b"
+#: What "invite you to …" / "invitation to …" may name besides an interview: a (phone) screen
+#: or screening, after the same optional article and up to two words ("a phone screen", "a
+#: 30-minute screening call", "a phone screening").
+_A_SCREEN = r"screen(?:ing)?\b"
+#: … or a call, only after an article ("invite you for a quick call", "to a phone call";
+#: never "we invite you to call us with any questions").
+_A_CALL = r"(?:an?|the)\s+(?:[\w-]+\s+){0,2}?call\b"
+
 _RULES: tuple[_Rule, ...] = (
     # rejection
     _r("rejection", "unfortunately", r"\bunfortunately\b", 0.55),
@@ -366,19 +378,20 @@ _RULES: tuple[_Rule, ...] = (
     ),
     _r("oa_invite", "zh", r"在线测评|在线笔试|笔试邀请|测评邀请", 0.9),
     # interview
-    _r("interview_invite", "phone", r"\bphone\s+(?:screen|interview|call)\b", 0.9),
+    _r("interview_invite", "phone", _PHONE_SCREEN, 0.9),
     _r(
         "interview_invite",
         "invite",
-        r"\binvit(?:e|ing)\s+you\s+(?:to|for)\s+(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,2}"
-        r"(?:interview|onsite|on-site|conversation|chat)",
+        r"\binvit(?:e|ing)\s+you\s+(?:to|for)\s+(?:(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,2}"
+        rf"(?:interview|onsite|on-site|conversation|chat|{_A_SCREEN})|{_A_CALL})",
         0.9,
     ),
     _r(
         "interview_invite",
         "invitation",
         r"\binterview\s+(?:invitation|invite|request|availability|schedule|confirmation)\b"
-        r"|\binvitation\s+to\s+(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,2}(?:interview|on-?site)\b",
+        r"|\binvitation\s+to\s+(?:(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,2}"
+        rf"(?:(?:interview|on-?site)\b|{_A_SCREEN})|{_A_CALL})",
         0.9,
     ),
     _r(
@@ -516,9 +529,7 @@ _ONSITE = re.compile(
     r"|终面|现场面试",
     _I,
 )
-_PHONE = re.compile(
-    r"\bphone\s+(?:screen|interview|call)\b|\brecruiter\s+(?:screen|call)\b|电话面试", _I
-)
+_PHONE = re.compile(rf"{_PHONE_SCREEN}|\brecruiter\s+(?:screen|call)\b|电话面试", _I)
 _ROLE_GUESS = re.compile(
     r"\b(?:for|to)\s+the\s+(?P<role>[A-Z][\w,/&+.\- ]{2,80}?)\s+(?:role|position|opening)\b"
 )

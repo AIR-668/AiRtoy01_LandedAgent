@@ -16,7 +16,9 @@ A company name that merely appears in the text never changes anything (the e-mai
 待人工确认). Moves to Rejected and moves out of Offer need the thread, the company domain or ATS
 + role. Only a rule-confirmed category moves a status: the LLM alone never does. **Offer is never
 set by sync**: an offer (rules or LLM) goes to 待人工确认 with the command that sets it (dated the
-mail's day), because the rules cannot tell whose offer it is. An e-mail dated before the job was
+mail's day; for a job not at Onsite yet, the Onsite step first), because the rules cannot tell
+whose offer it is. A pending item never suggests a command the state machine refuses. An e-mail
+dated before the job was
 discovered goes to 待人工确认; one older than the job's latest status change, or implying an
 illegal transition, only adds a timeline line.
 
@@ -39,6 +41,7 @@ from __future__ import annotations
 import logging
 import re
 import shlex
+from collections import deque
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -74,7 +77,7 @@ from landed_agent.gmail_client import (
 from landed_agent.llm import LLMClient
 from landed_agent.logging_setup import RedactingFilter
 from landed_agent.schemas import CompanyNote, JobRecord, JobStatus, TimelineEntry
-from landed_agent.state_machine import can_transition
+from landed_agent.state_machine import ALLOWED_TRANSITIONS, allowed_targets, can_transition
 
 __all__ = [
     "CATEGORY_TO_STATUS",
@@ -177,6 +180,30 @@ _CALLOUT_HINT = (
 _DECISIONS = frozenset({"rejection", "offer", "oa_invite", "interview_invite"})
 _TEXT_UNSAFE = re.compile(r"[\[\]|*_`<>#^]")
 _LINK_UNSAFE = re.compile(r"[\[\]|`<>#^]")
+#: Statuses a suggested way to another status never passes through.
+_EXITS = frozenset({JobStatus.REJECTED, JobStatus.GHOSTED})
+#: The day of a status the user records first, on the way to the e-mail's status: a placeholder
+#: the user replaces (the real day is not in the e-mail), never a made-up date. These are the
+#: only steps :func:`_route` takes (Applied → Onsite needs no OA or Screen).
+_STEP_DAY: MappingProxyType[JobStatus, str] = MappingProxyType(
+    {
+        JobStatus.TAILORED: "<定制简历那天>",
+        JobStatus.APPLIED: "<投递那天>",
+        JobStatus.ONSITE: "<面试那天>",
+    }
+)
+#: Happy-path order (a job at Onsite is already past Applied, OA and Screen).
+_STAGE = MappingProxyType(
+    {
+        JobStatus.DISCOVERED: 0,
+        JobStatus.TAILORED: 1,
+        JobStatus.APPLIED: 2,
+        JobStatus.OA: 3,
+        JobStatus.SCREEN: 3,
+        JobStatus.ONSITE: 4,
+        JobStatus.OFFER: 5,
+    }
+)
 
 
 # ── models ──────────────────────────────────────────────────────────────────────────────────
@@ -261,7 +288,12 @@ class CandidateNote(BaseModel):
 
 
 class PendingItem(BaseModel):
-    """An e-mail the user has to look at (it changed nothing)."""
+    """An e-mail the user has to look at (it changed nothing).
+
+    ``action``: the command to run once checked (``landed …``), or a sentence with its commands
+    in code spans when the job cannot go straight to the e-mail's status (see
+    :func:`_pending_action`); None when there is nothing to suggest.
+    """
 
     message_id: str
     date: date
@@ -524,15 +556,108 @@ def _conflict_statuses(cls: EmailClassification) -> list[str]:
     return list(dict.fromkeys(t.value for t in targets if t is not None))
 
 
+def _route(current: JobStatus, target: JobStatus) -> list[JobStatus] | None:
+    """The statuses to record before ``target`` (``[]``: straight there; None: no legal way).
+
+    The shortest way through the state machine, never through Rejected / Ghosted: Screen →
+    Offer needs Onsite first, Discovered → Applied needs Tailored; Onsite → OA has none.
+    """
+    if can_transition(current, target):
+        return []
+    steps: dict[JobStatus, list[JobStatus]] = {current: []}
+    queue = deque([current])
+    while queue:
+        status = queue.popleft()
+        for following in allowed_targets(status):  # canonical order: one answer
+            if following == target:
+                return steps[status]
+            if following not in steps and following not in _EXITS:
+                steps[following] = [*steps[status], following]
+                queue.append(following)
+    return None
+
+
+def _step_commands(job_id: str, steps: Sequence[JobStatus]) -> str:
+    """「运行 `…` 补记 Onsite」: the commands that record ``steps`` for ``job_id``, each dated by
+    a placeholder as its last word (pasted unchanged, the line is a parse error: nothing runs)."""
+    quoted = shlex.quote(job_id)
+    commands = "、".join(
+        f"`landed vault set-status {quoted} {step.value} --date {_STEP_DAY.get(step, '<那天>')}`"
+        for step in steps
+    )
+    names = "、".join(step.value for step in steps)
+    return f"{'依次' if len(steps) > 1 else ''}运行 {commands} 补记 {names}"
+
+
+def _only_after(target: JobStatus, step: JobStatus) -> str:
+    """「（Offer 只能接在 Onsite 之后）」 when ``step`` is the one way into ``target``."""
+    before = {s for s, nxt in ALLOWED_TRANSITIONS.items() if target in nxt and s not in _EXITS}
+    return f"（{target.value} 只能接在 {step.value} 之后）" if before == {step} else ""
+
+
+def _no_way(current: JobStatus, target: JobStatus) -> str:
+    """Why a job at ``current`` cannot get to ``target`` at all (no command)."""
+    if current in _STAGE and target in _STAGE and _STAGE[target] < _STAGE[current]:
+        return f"已经过了 {target.value} 这一步，状态不用改"
+    return f"不能再改成 {target.value}（状态检查不允许）"
+
+
+def _one_action(current: JobStatus, target: JobStatus, job_id: str, final: str) -> str:
+    """The action of one job at ``current``: ``final`` when it may go straight to ``target``,
+    else the steps it needs first, or why it cannot get there (no command)."""
+    steps = _route(current, target)
+    if steps == []:
+        return final
+    if steps is None:
+        return f"岗位现在是「{current.value}」，{_no_way(current, target)}"
+    return (
+        f"岗位现在是「{current.value}」，不能直接改成 {target.value}"
+        f"{_only_after(target, steps[-1])}：确认后先{_step_commands(job_id, steps)}，"
+        f"再运行 `{final}`"
+    )
+
+
+def _several_action(candidates: Sequence[JobRecord], target: JobStatus, final: str) -> str:
+    """The action when the job is one of ``candidates``: ``final`` (with the ``'<job_id>'``
+    placeholder), plus, for each candidate that cannot go straight to ``target``, the steps it
+    needs first or that it cannot get there."""
+    notes: list[str] = []
+    reachable = False
+    for record in candidates:
+        current, job_id = record.job.status, record.job.job_id  # a slug: safe in the briefing
+        steps = _route(current, target)
+        if steps == []:
+            reachable = True
+            continue
+        job = f"`{job_id}`（现在是「{current.value}」）"
+        if steps is None:
+            notes.append(f"{job}{_no_way(current, target)}")
+        else:
+            reachable = True
+            notes.append(f"如果是 {job}，要先{_step_commands(job_id, steps)}")
+    if not notes:
+        return final
+    if not reachable:
+        return f"候选岗位都不能改成 {target.value}：{'；'.join(notes)}"
+    return f"确认是哪个岗位后运行 `{final}`；{'；'.join(notes)}"
+
+
 def _pending_action(
     cls: EmailClassification, candidates: Sequence[JobRecord], *, day: date, today: date
 ) -> str | None:
-    """The command the user runs once they have checked the e-mail themselves.
+    """What the user does once they have checked the e-mail themselves.
 
-    No ``--note`` (a placeholder would land in the timeline verbatim); ``--date`` is the e-mail's
-    day, so the timeline shows when the mail arrived, and is left out for a mail dated after
-    ``today`` (clock skew) — the command then dates the change the day it is run. None for a rule
-    conflict: one ready-made command would pick a side (the reason names both statuses instead).
+    Usually the command to run. No ``--note`` (a placeholder would land in the timeline
+    verbatim); ``--date`` is the e-mail's day, so the timeline shows when the mail arrived, and is
+    left out for a mail dated after ``today`` (clock skew) — the command then dates the change the
+    day it is run. None for a rule conflict: one ready-made command would pick a side (the reason
+    names both statuses instead).
+
+    Never a command the state machine refuses: when the job cannot go straight to the e-mail's
+    status, a sentence instead, with the commands in code spans: 「岗位现在是「Screen」，不能直接
+    改成 Offer（Offer 只能接在 Onsite 之后）：确认后先运行 `… Onsite --date <面试那天>` 补记
+    Onsite，再运行 `… Offer`」 (the interview day is not in the mail: a placeholder, last), or that
+    the job is already past that status / cannot get there (no command).
     """
     if cls.suspicious or cls.conflict is not None:
         return None
@@ -542,11 +667,15 @@ def _pending_action(
     # command is a shell parse error (`<状态> --date …` would redirect into a file `--date`)
     command = "landed vault set-status" + (f" --date {day.isoformat()}" if day <= today else "")
     if len(candidates) == 1:
-        return f"{command} {shlex.quote(candidates[0].job.job_id)} {status}"
+        job = candidates[0].job
+        final = f"{command} {shlex.quote(job.job_id)} {status}"
+        return final if target is None else _one_action(job.status, target, job.job_id, final)
     if candidates:
+        if target is None:
+            return f"{command} <job_id> <状态>"
         # the job is the one placeholder before a known status: quoted, it is a job ID that does
         # not exist (`<job_id> Offer` would redirect into a file `Offer`)
-        return f"{command} {'<job_id>' if target is None else shlex.quote('<job_id>')} {status}"
+        return _several_action(candidates, target, f"{command} {shlex.quote('<job_id>')} {status}")
     if cls.category in {"confirmation", "recruiter_outreach", "oa_invite", "interview_invite"}:
         # unquoted placeholders, like <job_id>: pasted as is, the shell refuses them (`"…"` would
         # create a job called "…")
@@ -590,8 +719,9 @@ def _pending_line(item: PendingItem) -> str:
             for c in item.candidate_notes
         )
         parts.append("候选 " + "、".join(links))
-    if item.action:
-        parts.append(f"确认后 `{item.action}`")
+    if item.action:  # a command, or a sentence with its commands in code spans
+        command = item.action.startswith("landed ")
+        parts.append(f"确认后 `{item.action}`" if command else item.action)
     return f"> - [ ] {' · '.join(parts)} {_MARKER.format(item.message_id)}"
 
 
@@ -928,7 +1058,13 @@ class _Run:
         *,
         seen: bool,
     ) -> None:
-        candidates = [self.jobs[j] for j in match.candidates if j in self.jobs]
+        # a confident single match is that job (its ID in the command, its link only); the
+        # other jobs of the company are candidates only when no single job matched
+        matched = self.jobs.get(match.job_id) if match.job_id else None
+        if matched is not None:
+            candidates = [matched]
+        else:
+            candidates = [self.jobs[j] for j in match.candidates if j in self.jobs]
         companies = {r.job.company_name for r in candidates}
         self.report.pending.append(
             PendingItem(
@@ -939,7 +1075,7 @@ class _Run:
                 category=cls.category,
                 confidence=cls.confidence,
                 reason=reason,
-                candidates=match.candidates,
+                candidates=[matched.job.job_id] if matched is not None else match.candidates,
                 company=companies.pop() if len(companies) == 1 else None,
                 candidate_notes=[
                     CandidateNote(job_id=r.job.job_id, note=r.path.stem, role=r.job.role)
