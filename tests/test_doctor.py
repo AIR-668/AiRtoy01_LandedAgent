@@ -386,6 +386,28 @@ def test_missing_vault_is_an_error_with_the_setup_command(
     assert caught.value.what == vault_io.vault_missing_what(tmp_path / "nowhere")
 
 
+def test_missing_folders_of_a_vault_elsewhere_are_only_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A vault outside the repository that lost some folders: the fix creates just those.
+    Copying the template again would put back the example notes the user deleted."""
+    vault = tmp_path / "my vault"
+    shutil.copytree(TEMPLATE, vault)
+    shutil.rmtree(vault / "04_Interviews")
+    shutil.rmtree(vault / "05_Daily_Briefings")
+    monkeypatch.setenv("LANDED_VAULT_PATH", str(vault))
+    reset_settings_cache()
+    check = checks_for(get_settings())["vault"]
+    assert check.level == "warning"
+    assert check.detail == "缺少目录：04_Interviews, 05_Daily_Briefings"
+    assert check.fix == (
+        f"mkdir -p {shlex.quote(str(vault / '04_Interviews'))} "
+        f"{shlex.quote(str(vault / '05_Daily_Briefings'))}"
+    )
+    assert check.hint == "只建缺少的目录，不复制示例笔记"
+    assert cell_len(check.hint or "") <= doctor.HINT_MAX_CELLS
+
+
 def test_missing_repository_vault_uses_setup(
     landed_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

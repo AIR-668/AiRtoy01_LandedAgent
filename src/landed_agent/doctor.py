@@ -29,7 +29,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -606,11 +606,16 @@ def _edit_command(path: Path, settings: Settings, root: Path) -> tuple[str, str]
     return edit_file_command(shell_path(path, root)), "在文本编辑器里"
 
 
-def _vault_fix(settings: Settings, root: Path) -> str:
-    """``setup.sh`` for the repository vault, else copy the template without overwriting."""
+def _vault_fix(settings: Settings, root: Path, missing: Sequence[Path] = ()) -> str:
+    """``setup.sh`` for the repository vault (it never puts back a deleted example note). For a
+    vault elsewhere: copy the template when the vault does not exist yet; when only some folders
+    are missing, create just those, since a template copy would put back the example notes
+    the user deleted."""
     vault = settings.paths.root
     if vault.expanduser().resolve() == (root / "vault").resolve():
         return SETUP
+    if missing:
+        return "mkdir -p " + " ".join(shell_path(path, root) for path in missing)
     target = shell_path(vault, root)
     return f"mkdir -p {target} && cp -Rn vault_template/. {target}/"
 
@@ -728,7 +733,9 @@ def _data(settings: Settings, root: Path) -> Iterable[Check]:
         for name, p in paths.directories().items()
         if name not in {"root", "state_dir", "cache_dir"}
     ]
-    missing = [p.name for p in directories if not p.is_dir()]
+    missing_dirs = [p for p in directories if not p.is_dir()]
+    missing = [p.name for p in missing_dirs]
+    fix = _vault_fix(settings, root, missing_dirs)
     yield (
         _check(
             "vault",
@@ -744,8 +751,10 @@ def _data(settings: Settings, root: Path) -> Iterable[Check]:
             "vault",
             "warning",
             "缺少目录：" + ", ".join(missing),
-            _vault_fix(settings, root),
-            "只补齐缺少的目录和文件，不覆盖已有内容",
+            fix,
+            "只补缺少的目录和文件，不覆盖已有内容，不补回示例"
+            if fix == SETUP
+            else "只建缺少的目录，不复制示例笔记",
         )
     )
     for key in _PROFILE_FILES:

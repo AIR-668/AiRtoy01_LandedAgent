@@ -50,10 +50,39 @@ else
 fi
 
 # 4. vault ---------------------------------------------------------------------------------
+# The folders that hold the user's own notes. The template's examples in them (fictional jobs,
+# companies, interview prep, a briefing, STAR stories) are copied only when the vault is created:
+# a later run (an upgrade) never puts back an example the user deleted. The PowerShell command in
+# docs/DEPLOY_GUIDE.md skips the same folders (tests/test_setup_script.py keeps the two in step).
+NOTE_DIRS="02_Jobs 03_Companies 04_Interviews 05_Daily_Briefings STAR_Stories"
+
+# Copy into $2 whatever it lacks from $1, never overwriting. A NOTE_DIRS folder is created when
+# missing, but nothing is copied into it.
+copy_missing() {
+  local src="$1" dst="$2" entry name
+  mkdir -p "$dst"
+  for entry in "$src"/* "$src"/.[!.]*; do
+    [ -e "$entry" ] || continue
+    name="$(basename "$entry")"
+    if [ -d "$entry" ]; then
+      case " $NOTE_DIRS " in *" $name "*) mkdir -p "$dst/$name"; continue ;; esac
+      copy_missing "$entry" "$dst/$name"
+    elif [ ! -e "$dst/$name" ] && [ ! -L "$dst/$name" ]; then
+      cp "$entry" "$dst/$name"
+    fi
+  done
+}
+
 if [ -d vault_template ]; then
-  mkdir -p vault
-  cp -Rn vault_template/. vault/ 2>/dev/null || true
-  ok "已用 vault_template/ 补齐 vault/（已有的文件不动）"
+  # A vault with anything in it exists already (even when a note folder was deleted).
+  if [ -n "$(ls -A vault 2>/dev/null)" ]; then
+    copy_missing vault_template vault
+    ok "已用 vault_template/ 补齐 vault/（已有的文件不动；示例岗位、公司、面试准备、晨报和 STAR 故事只在第一次创建 vault 时复制，删掉的不会再补回来）"
+  else
+    mkdir -p vault
+    cp -Rn vault_template/. vault/ 2>/dev/null || true
+    ok "已用 vault_template/ 创建 vault/（含示例数据：虚构的岗位、公司、面试准备、晨报和 STAR 故事，不需要时可以删掉）"
+  fi
   PROFILE_DIR="vault/01_Profile_Base"
   if [ -d "$PROFILE_DIR" ]; then
     created=0

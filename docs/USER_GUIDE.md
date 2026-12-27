@@ -189,6 +189,10 @@ Claude 会先提醒你母版简历还是示例，回答「用示例演示」即�
 ② 求职偏好（[3.1](#31-搜索岗位scout) 第 1 步）③ 3–5 个 STAR 故事（[3.4](#34-追踪申请状态改状态sync-gmailprep)「面试准备」）。
 需要 Gmail 同步或面经搜索时，再按 [附：配置凭证](#配置凭证) 配 Key。
 
+示例笔记看完就可以删：在 Obsidian 里删掉 `02_Jobs`、`03_Companies`、`04_Interviews`、`05_Daily_Briefings` 和
+`01_Profile_Base/STAR_Stories` 里的示例文件（文件名以 `_` 开头的和 `STAR_Template.md` 是模板，留着），再运行
+`uv run landed vault board` 和 `uv run landed export excel`，看板和 Excel 里就没有示例了。以后升级不会把它们复制回来。
+
 ---
 
 ## 3. 四个核心流程

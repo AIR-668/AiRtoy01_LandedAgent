@@ -295,7 +295,9 @@ bash scripts/setup.sh
 3. `uv run playwright install chromium`：下载 Chromium（失败只给警告）。
 4. 把 `vault_template/` 复制成 `vault/`（只补缺少的文件，已有的不动），再把 `vault/01_Profile_Base/` 里的
    `Master_Resume.example.md`、`Applicant_Profile.example.json` 各复制一份去掉 `.example` 的版本。
-   **求职偏好 `Job_Preferences.md` 不会替你生成**。
+   **求职偏好 `Job_Preferences.md` 不会替你生成**。示例笔记（虚构的岗位、公司、面试准备、晨报和 STAR 故事）只在第一次
+   创建 `vault/` 时复制；之后再运行，`02_Jobs`、`03_Companies`、`04_Interviews`、`05_Daily_Briefings` 和 `STAR_Stories`
+   这几个放你自己笔记的文件夹里不再补文件，你删掉的示例不会回来。
 5. 没有 `.env` 时从 `.env.example` 复制，权限设成 600。
 6. 在 Git 仓库里安装 pre-commit 钩子（ZIP 版本跳过）。
 7. 检查 pango，没有时提示 `brew install pango`。
@@ -392,7 +394,8 @@ git fetch --tags
 git checkout <新标签>
 ```
 
-`vault/`、`.env`、`credentials.json`、`token.json` 都被 Git 忽略，升级不会动它们。然后更新依赖并补齐新增的模板文件：
+`vault/`、`.env`、`credentials.json`、`token.json` 都被 Git 忽略，升级不会动它们。然后更新依赖并补齐新增的模板文件
+（放你自己笔记的文件夹除外）：
 
 ```bash
 uv sync --all-extras
@@ -410,7 +413,9 @@ bash scripts/setup.sh
 uv run landed doctor
 ```
 
-`setup.sh` 只补 `vault/` 里缺少的文件，不会覆盖你改过的笔记。Playwright 升级后需要配套的 Chromium，所以第二条命令也要运行。
+`setup.sh` 只补 `vault/` 里缺少的文件，不会覆盖你改过的笔记，也不会把你删掉的示例岗位、公司、面试准备、晨报和
+STAR 故事复制回来（删掉的文件夹会重新建好，是空的）。
+Playwright 升级后需要配套的 Chromium，所以第二条命令也要运行。
 
 **用 ZIP 下载的：**
 
@@ -886,10 +891,15 @@ uv run playwright install chromium
 `/XC /XN /XO` 表示已经存在的文件一律跳过）：
 
 ```powershell
-robocopy vault_template vault /E /XC /XN /XO
+if (Test-Path vault\*) { robocopy vault_template vault /E /XF *; robocopy vault_template vault /E /XC /XN /XO /XD 02_Jobs 03_Companies 04_Interviews 05_Daily_Briefings STAR_Stories } else { robocopy vault_template vault /E /XC /XN /XO }
 ```
 
-`robocopy` 会打印一张统计表。它的退出码 0–7 都表示成功，8 及以上才是出错。
+第一次运行时 `vault` 还不存在（或是空的），整个模板都会复制过去，包括示例笔记（虚构的岗位、公司、面试准备、晨报和 STAR 故事）。
+以后再运行（例如升级时，见 2.7），先补齐缺少的文件夹（`/XF *` 表示一个文件都不复制），再补齐其余缺少的文件，`/XD` 跳过
+`02_Jobs`、`03_Companies`、`04_Interviews`、`05_Daily_Briefings` 和 `STAR_Stories` 这几个放你自己笔记的文件夹：
+你删掉的示例不会被复制回来，删掉的文件夹会重新建好（空的）。macOS 的 `setup.sh` 也是这样做的。
+
+`robocopy` 会打印统计表（升级时两张）。它的退出码 0–7 都表示成功，8 及以上才是出错。
 
 **第 3 步：从示例生成简历母版和申请资料**（文件已存在时什么都不做）
 
@@ -1024,7 +1034,8 @@ git fetch --tags
 git checkout <新标签>
 ```
 
-`vault/`、`.env`、`credentials.json`、`token.json` 都被 Git 忽略，升级不会动它们。然后更新依赖、补齐新增的模板文件，再自检：
+`vault/`、`.env`、`credentials.json`、`token.json` 都被 Git 忽略，升级不会动它们。然后更新依赖、补齐新增的模板文件
+（放你自己笔记的文件夹除外），再自检：
 
 ```powershell
 uv sync --all-extras
@@ -1034,8 +1045,10 @@ uv sync --all-extras
 uv run playwright install chromium
 ```
 
+和 2.6 第 2 步是同一条命令：只补缺少的文件，不覆盖你改过的笔记，也不会把你删掉的示例笔记复制回来。
+
 ```powershell
-robocopy vault_template vault /E /XC /XN /XO
+if (Test-Path vault\*) { robocopy vault_template vault /E /XF *; robocopy vault_template vault /E /XC /XN /XO /XD 02_Jobs 03_Companies 04_Interviews 05_Daily_Briefings STAR_Stories } else { robocopy vault_template vault /E /XC /XN /XO }
 ```
 
 ```powershell
@@ -1285,6 +1298,7 @@ uv run landed vault set-status <job_id> Applied
 | `cp -n .env.example .env && chmod 600 .env` | 从示例创建 `.env` | `if (-not (Test-Path .env)) { Copy-Item .env.example .env }`（不需要 chmod） |
 | `bash scripts/setup.sh` | 建 vault、补齐文件 | 按 2.6 第 2–5 步逐条运行 |
 | `mkdir -p <文件夹> && cp -Rn vault_template/. <文件夹>/` | 按模板建 vault，不覆盖 | `robocopy vault_template <文件夹> /E /XC /XN /XO` |
+| `mkdir -p <文件夹> <文件夹> …` | 只建 vault 里缺少的文件夹 | `New-Item -ItemType Directory -Force -Path <文件夹>, <文件夹>`（几个文件夹之间用逗号隔开） |
 | `mkdir -p <文件夹> && cp <文件> <文件夹>/` | 复制 JD 文件 | 见 2.8 第 12 条 |
 | `chmod 600 token.json` | 收紧授权文件的权限 | Windows 上不需要（见上面「Gmail 授权文件」） |
 | `ls -l <文件>` | 看文件信息 | `Get-Item <文件>` |
