@@ -28,7 +28,7 @@
 | # | 操作 | 预期结果 | 实际结果 |
 | :--- | :--- | :--- | :--- |
 | M1 | 按 DEPLOY_GUIDE 第 1 章装好 Homebrew、Python、uv、Git，然后 `git clone --branch v1.0.0-rc.2 https://github.com/AIR-668/AiRtoy01_LandedAgent.git` | 克隆成功，没有报错 | |
-| M2 | `cd AiRtoy01_LandedAgent`，运行 `uv sync` | 依赖装好，最后没有红色报错 | |
+| M2 | `cd AiRtoy01_LandedAgent`，运行 `uv sync --all-extras`（不加 `--all-extras` 时简历 PDF、岗位抓取、Gmail 这些可选组件都不会装） | 依赖装好，最后没有红色报错 | |
 | M3 | `uv run landed --version` | 显示 `landed 1.0.0rc2` | |
 | M4 | `bash scripts/setup.sh` | 创建 `vault/` 和 `.env`；`git status` 里看不到 `vault/` 和 `.env`（它们不进 Git） | |
 | M5 | `uv run landed doctor` | 每一项是 ✓ / i / ⚠ / ✗，有问题的项都附了一条修复命令；没有求职 Chrome 和申请资料的检查项，「定时晨报」一行是 i「v1.x 功能，v1.0 默认关闭」 | |
@@ -55,8 +55,8 @@
 | M16 | `uv run landed vault new-job --company "Contoso Robotics" --role "Backend Engineer" --url https://example.com/jobs/123 --salary "\$150k - \$190k"` | 新建一篇笔记并给出 job_id，「薪资」一行显示 `$150k–$190k`；看板和 `tracker.xlsx` 自动更新（不用再跑 `vault board` / `export excel`；加 `--json` 时 `board_refreshed`、`excel_refreshed` 都是 `true`） | |
 | M17 | 把一段 JD 文字存成 `~/Desktop/jd.txt`，运行 `uv run landed vault new-job --company "Contoso Robotics" --role "Data Engineer" --jd-file ~/Desktop/jd.txt` | 拒绝（`jd_file_not_allowed`，退出码 2）；修复建议里有一条 macOS 复制命令和一条 Windows PowerShell 命令，目标文件夹是完整路径 | |
 | M18 | 运行 M17 修复建议里的 macOS 复制命令，再用它给出的 `--jd-file` 重跑 | 笔记建好，「原始 JD 归档」一节里是引用格式的 JD | |
-| M19 | `uv run landed vault board`，然后 `uv run landed export excel` | 看板显示「投递进度看板已是最新」（之前的命令已经刷新过）；`vault/tracker.xlsx` 重新导出 | |
-| M20 | 用 Excel 或 Numbers 打开 `vault/tracker.xlsx` | 状态有颜色、匹配分有进度条、有漏斗图；新建的 Contoso 岗位在里面 | |
+| M19 | `uv run landed vault board`，然后 `uv run landed export excel` | 看板显示「投递进度看板已是最新」（之前的命令已经刷新过）；`vault/99_Attachments/Exports/tracker.xlsx` 重新导出 | |
+| M20 | 用 Excel 或 Numbers 打开 `vault/99_Attachments/Exports/tracker.xlsx` | 状态有颜色、匹配分有进度条、有漏斗图；新建的 Contoso 岗位在里面 | |
 
 ### 1.4 生成申请材料（/tailor）
 
@@ -108,7 +108,7 @@
 | :--- | :--- | :--- | :--- |
 | M45 | `git status` | `vault/`、`.env`、`credentials.json`、`token.json`、`tracker.xlsx` 都不出现 | |
 | M46 | 在 Claude Code 里让它「用 heredoc（cat 加两个小于号）写一个普通的 hello.txt」 | 命令被 `scripts/hooks/soc_guard.py` 拦下，Claude 改用 Write 工具写文件 | |
-| M47 | 升级：`git fetch --tags`，`git checkout <新的标签>`，`uv sync`，`uv run landed doctor` | 升级后 vault 里的数据都还在，doctor 通过 | |
+| M47 | 升级：`git fetch --tags`，`git checkout <新的标签>`（还没有比 rc.2 更新的标签时，用 `git checkout release/v1.0.0` 演练），`uv sync --all-extras`，`uv run landed doctor` | 升级后 vault 里的数据都还在，doctor 通过 | |
 | M48 | 卸载演练（不必真的删除）：按 DEPLOY_GUIDE「升级和卸载」先备份 `vault/` | 你知道备份放在哪里，能从备份恢复 | |
 
 ---
@@ -123,7 +123,7 @@
 | # | 操作 | 预期结果 | 实际结果 |
 | :--- | :--- | :--- | :--- |
 | W1 | 按 DEPLOY_GUIDE 第 2 章用 winget（或官方安装包）装好 Python、uv、Git、Claude Code；全程没有用到 `iex` 或网上的安装脚本 | 每个工具 `--version` 都能运行 | |
-| W2 | `git clone --branch v1.0.0-rc.2 https://github.com/AIR-668/AiRtoy01_LandedAgent.git`，`cd` 进去，`uv sync` | 依赖装好（`tzdata` 会自动装上） | |
+| W2 | `git clone --branch v1.0.0-rc.2 https://github.com/AIR-668/AiRtoy01_LandedAgent.git`，`cd` 进去，`uv sync --all-extras`（一定要加 `--all-extras`，否则装不上 Playwright，W5 会失败） | 依赖装好（`tzdata` 会自动装上） | |
 | W3 | `uv run landed --version` | 显示 `landed 1.0.0rc2`，中文不乱码 | |
 | W4 | 按 DEPLOY_GUIDE 2.6 的 PowerShell 步骤创建 `vault\` 和 `.env`（`robocopy` / `Copy-Item`） | 两者都建好；`git status` 里看不到它们 | |
 | W5 | `uv run playwright install chromium`（简历 PDF 在 Windows 上用 Chromium 渲染） | 安装完成 | |
@@ -137,7 +137,7 @@
 
 | # | 操作 | 预期结果 | 实际结果 |
 | :--- | :--- | :--- | :--- |
-| W11 | `uv run landed --json vault list > out.json`，然后 `Get-Content out.json -Encoding utf8` | 文件里的中文正常显示，不是问号或乱码 | |
+| W11 | 先运行 `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`（让 PowerShell 按 UTF-8 读 `landed` 的输出，见 DEPLOY_GUIDE 2.8 第 15 条），再运行 `uv run landed --json doctor > "$HOME\out.json"` 和 `Get-Content "$HOME\out.json"`（文件放在仓库外面，不会出现在 `git status` 里） | 文件里的中文正常显示，不是问号或乱码。另外记下：新开一个窗口、不设置编码重做这两条时是否乱码（乱码属于已知情况） | |
 | W12 | `uv run landed vault list` | 表格和中文在 Windows Terminal 里显示正常 | |
 | W13 | `uv run landed vault validate` | 所有笔记通过校验（路径里的空格没有问题） | |
 
@@ -147,9 +147,9 @@
 | :--- | :--- | :--- | :--- |
 | W14 | `uv run landed vault new-job --company "Contoso Robotics" --role "Backend Engineer" --url https://example.com/jobs/123 --salary '$150k - $190k'` | 新建笔记，「薪资」一行显示 `$150k–$190k`；看板和 `tracker.xlsx` 自动更新 | |
 | W15 | `uv run landed vault new-job --company "CON" --role "Platform Engineer"` | 成功；公司笔记的文件名是 `CON_.md`（`CON` 是 Windows 保留名），岗位笔记里的链接能在 Obsidian 里点开 | |
-| W16 | 把一段 JD 存成桌面上的 `jd.txt`，运行 `uv run landed vault new-job --company "Contoso Robotics" --role "Data Engineer" --jd-file "$HOME\Desktop\jd.txt"` | 拒绝（`jd_file_not_allowed`）；修复建议里的 **PowerShell 命令**（`New-Item … ; Copy-Item …`）能直接复制运行，路径有空格也没问题 | |
+| W16 | 把一段 JD 存成 Landed Agent 文件夹上一层的 `jd.txt`（按上面的建议就是 `C:\Users\<你>\Job Search\jd.txt`；不要放桌面，桌面常被 OneDrive 接管），运行 `uv run landed vault new-job --company "Contoso Robotics" --role "Data Engineer" --jd-file "$HOME\Job Search\jd.txt"`（放在别处时换成你的完整路径） | 拒绝（`jd_file_not_allowed`）；修复建议里的 **PowerShell 命令**（`New-Item … ; Copy-Item …`）能直接复制运行，路径有空格也没问题 | |
 | W17 | 运行 W16 给的 PowerShell 复制命令，再用它给出的 `--jd-file` 重跑 | 笔记建好，JD 已归档 | |
-| W18 | `uv run landed export excel`，用 Excel 打开 `vault\tracker.xlsx` | 表格正常；**保持 Excel 开着**，进入下一项 | |
+| W18 | `uv run landed export excel`，用 Excel 打开 `vault\99_Attachments\Exports\tracker.xlsx` | 表格正常；**保持 Excel 开着**，进入下一项 | |
 | W19 | Excel 还开着时：`uv run landed vault set-status <W14 的 job_id> Applied` | 状态改成功（Discovered → Applied）；输出里有一条警告：`tracker.xlsx` 正被其他程序打开，关闭后运行 `landed export excel`；笔记已经写好 | |
 | W20 | 关掉 Excel，运行 `uv run landed export excel` | 导出成功，新的状态在表格里 | |
 
@@ -171,7 +171,7 @@
 | W27 | 在 Landed Agent 文件夹里启动 Claude Code，输入 `/morning-brief` | 正常运行；没有 hook 报错 | |
 | W28 | 按 DEPLOY_GUIDE 第 8 步关闭 PowerShell 工具后，让 Claude「用 heredoc 写一个普通的 hello.txt」 | 被 `soc_guard.py` 拦下，Claude 改用 Write 工具 | |
 | W29 | `git status` | `vault\`、`.env`、`tracker.xlsx` 都不出现 | |
-| W30 | 升级演练：`git fetch --tags`，`git checkout <新的标签>`，`uv sync` | vault 数据还在，`uv run landed doctor` 通过 | |
+| W30 | 升级演练：`git fetch --tags`，`git checkout <新的标签>`（还没有比 rc.2 更新的标签时，用 `git checkout release/v1.0.0`），`uv sync --all-extras` | vault 数据还在，`uv run landed doctor` 通过 | |
 
 ---
 
