@@ -155,3 +155,94 @@ def test_setup_never_makes_the_example_preferences_live(tmp_path: Path) -> None:
     assert (profile / "Job_Preferences.md").read_text(
         "utf-8"
     ) == "---\ntype: job_preferences\n---\n"
+
+
+def _note_dirs() -> list[str]:
+    match = re.search(r'^NOTE_DIRS="([^"]+)"$', SCRIPT.read_text(encoding="utf-8"), re.MULTILINE)
+    assert match, "setup.sh no longer names the note folders in NOTE_DIRS"
+    return match.group(1).split()
+
+
+def _in_note_dir(relative: Path) -> bool:
+    return any(part in _note_dirs() for part in relative.parts[:-1])
+
+
+def test_every_note_folder_is_a_folder_of_the_template() -> None:
+    """A renamed folder would silently bring the examples back on upgrade."""
+    template = ROOT / "vault_template"
+    for name in _note_dirs():
+        assert [p for p in template.rglob(name) if p.is_dir()], name
+
+
+def test_an_upgrade_never_puts_back_a_deleted_example(tmp_path: Path) -> None:
+    """The first run copies the whole template, examples included; a second run (an upgrade)
+    adds missing files outside the note folders and never an example the user deleted, and
+    leaves the user's own notes and edited files alone."""
+    first = run_setup(tmp_path, uv_on_path=True, template=True)
+    assert "已用 vault_template/ 创建 vault/（含示例数据" in first
+    template = tmp_path / "project" / "vault_template"
+    vault = tmp_path / "project" / "vault"
+    files = {p.relative_to(template) for p in template.rglob("*") if p.is_file()}
+    assert all((vault / relative).is_file() for relative in files)
+
+    # the user deletes the example notes, writes a note of their own, edits a dashboard file,
+    # and loses two files outside the note folders
+    examples = {r for r in files if _in_note_dir(r) and not r.name.startswith("_")}
+    examples -= {Path("01_Profile_Base/STAR_Stories/STAR_Template.md")}
+    assert len(examples) >= 10
+    for relative in examples:
+        (vault / relative).unlink()
+    own = vault / "02_Jobs" / "2026-12-27_Contoso_Backend-Engineer.md"
+    own.write_text("---\ntype: job\n---\n", encoding="utf-8")
+    edited = vault / ".obsidian" / "app.json"
+    edited.write_text("{}\n", encoding="utf-8")
+    lost = [
+        Path(".obsidian/snippets/landed.css"),
+        Path("99_Attachments/Exports/.gitkeep"),
+        Path("00_Dashboard/👋 从这里开始.md"),
+    ]
+    for relative in lost:
+        (vault / relative).unlink()
+
+    again = run_setup(tmp_path, uv_on_path=True, template=True)
+    assert "删掉的不会再补回来" in again
+    assert not any((vault / relative).exists() for relative in examples)
+    assert all((vault / relative).is_file() for relative in lost)
+    assert own.read_text(encoding="utf-8") == "---\ntype: job\n---\n"
+    assert edited.read_text(encoding="utf-8") == "{}\n"
+    assert (vault / "02_Jobs" / "_Job_Template.md").is_file()
+
+
+def test_a_deleted_note_folder_comes_back_empty(tmp_path: Path) -> None:
+    """A vault that lost whole note folders (02_Jobs too) is still an existing vault: the
+    folders are created again, empty, and no example comes back anywhere."""
+    run_setup(tmp_path, uv_on_path=True, template=True)
+    vault = tmp_path / "project" / "vault"
+    gone = [Path("02_Jobs"), Path("04_Interviews"), Path("01_Profile_Base/STAR_Stories")]
+    for relative in gone:
+        shutil.rmtree(vault / relative)
+    example_company = vault / "03_Companies" / "Litware Cloud.md"
+    example_company.unlink()
+
+    again = run_setup(tmp_path, uv_on_path=True, template=True)
+    assert "删掉的不会再补回来" in again
+    for relative in gone:
+        assert (vault / relative).is_dir(), relative
+        assert not any((vault / relative).iterdir()), relative
+    assert not example_company.exists()
+
+
+def test_the_powershell_command_skips_the_same_folders() -> None:
+    """DEPLOY_GUIDE's Windows command does what setup.sh does: the whole template for a new
+    (empty) vault; once the vault has anything in it, every folder (`/XF *` copies none of the
+    files) and then the files outside the note folders (robocopy /XD)."""
+    guide = (ROOT / "docs" / "DEPLOY_GUIDE.md").read_text(encoding="utf-8")
+    lines = [line for line in guide.splitlines() if "robocopy vault_template vault " in line]
+    assert len(lines) >= 2, "the install (2.6) and upgrade (2.7) steps both copy the template"
+    expected = (
+        r"if (Test-Path vault\*) { robocopy vault_template vault /E /XF *; "
+        "robocopy vault_template vault /E /XC /XN /XO /XD "
+        + " ".join(_note_dirs())
+        + " } else { robocopy vault_template vault /E /XC /XN /XO }"
+    )
+    assert all(line.strip() == expected for line in lines), lines
