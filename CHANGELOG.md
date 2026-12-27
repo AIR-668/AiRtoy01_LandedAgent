@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- `docs/RC2_TEST_CHECKLIST.md`: M2, M47, W2 and W30 install with `uv sync --all-extras` (a plain
+  `uv sync` leaves out Playwright and the other optional groups, so W5 failed); M19, M20 and W18
+  open the tracker at `vault/99_Attachments/Exports/tracker.xlsx`; W11 sets PowerShell to UTF-8
+  before reading the redirected output and writes it outside the repository; W16 keeps the JD
+  file off the Desktop, which OneDrive often takes over; M47 and W30 rehearse the upgrade with
+  `release/v1.0.0` while there is no newer tag.
+
 ## [1.0.0-rc.2] - 2026-12-20
 
 Second release candidate of v1.0.0, tagged on `release/v1.0.0` for the maintainer to test on
