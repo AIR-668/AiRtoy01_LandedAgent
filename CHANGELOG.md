@@ -7,6 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Fixed
+- Upgrades no longer put back the example notes a user deleted. `scripts/setup.sh` copies the
+  whole `vault_template/` only into a missing or empty `vault/`; once the vault has anything in
+  it, missing folders are created again (empty) and only missing files outside the note folders
+  (`02_Jobs`, `03_Companies`, `04_Interviews`, `05_Daily_Briefings`, `STAR_Stories`) are
+  copied. The Windows install and upgrade steps in `docs/DEPLOY_GUIDE.md` use one PowerShell
+  command that does the same (`robocopy … /XF *`, then `robocopy … /XD`), and
+  `docs/USER_GUIDE.md` says how to delete the examples. For a vault outside the repository
+  (`LANDED_VAULT_PATH`) that lost some folders, `landed doctor` now suggests creating just those
+  (`mkdir -p …`) instead of copying the template again. The rc.2 checklist gains M49 and W31.
 - `docs/RC2_TEST_CHECKLIST.md`: M2, M47, W2 and W30 install with `uv sync --all-extras` (a plain
   `uv sync` leaves out Playwright and the other optional groups, so W5 failed); M19, M20 and W18
   open the tracker at `vault/99_Attachments/Exports/tracker.xlsx`; W11 sets PowerShell to UTF-8

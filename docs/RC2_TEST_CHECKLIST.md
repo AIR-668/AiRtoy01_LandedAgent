@@ -110,6 +110,7 @@
 | M46 | 在 Claude Code 里让它「用 heredoc（cat 加两个小于号）写一个普通的 hello.txt」 | 命令被 `scripts/hooks/soc_guard.py` 拦下，Claude 改用 Write 工具写文件 | |
 | M47 | 升级：`git fetch --tags`，`git checkout <新的标签>`（还没有比 rc.2 更新的标签时，用 `git checkout release/v1.0.0` 演练），`uv sync --all-extras`，`uv run landed doctor` | 升级后 vault 里的数据都还在，doctor 通过 | |
 | M48 | 卸载演练（不必真的删除）：按 DEPLOY_GUIDE「升级和卸载」先备份 `vault/` | 你知道备份放在哪里，能从备份恢复 | |
+| M49 | M47 切到 `release/v1.0.0` 之后：删掉示例岗位 `vault/02_Jobs/2026-12-05_Adatum-Health_Senior-Backend-Engineer-Claims-Platform.md` 和整个 `vault/04_Interviews` 文件夹，再运行 `bash scripts/setup.sh` | 示例岗位没有回来；`04_Interviews` 重新建好，是空的；`vault/02_Jobs/_Job_Template.md` 还在；输出里有「删掉的不会再补回来」 | |
 
 ---
 
@@ -172,6 +173,7 @@
 | W28 | 按 DEPLOY_GUIDE 第 8 步关闭 PowerShell 工具后，让 Claude「用 heredoc 写一个普通的 hello.txt」 | 被 `soc_guard.py` 拦下，Claude 改用 Write 工具 | |
 | W29 | `git status` | `vault\`、`.env`、`tracker.xlsx` 都不出现 | |
 | W30 | 升级演练：`git fetch --tags`，`git checkout <新的标签>`（还没有比 rc.2 更新的标签时，用 `git checkout release/v1.0.0`），`uv sync --all-extras` | vault 数据还在，`uv run landed doctor` 通过 | |
+| W31 | W30 切到 `release/v1.0.0` 之后：删掉示例岗位 `vault\02_Jobs\2026-12-05_Adatum-Health_Senior-Backend-Engineer-Claims-Platform.md` 和整个 `vault\04_Interviews` 文件夹，再运行 DEPLOY_GUIDE 2.7 里那条以 `if (Test-Path vault\*)` 开头的命令 | 示例岗位没有回来；`04_Interviews` 重新建好，是空的；`vault\02_Jobs\_Job_Template.md` 还在 | |
 
 ---
 
