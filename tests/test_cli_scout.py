@@ -7,7 +7,8 @@ import json
 import shlex
 import shutil
 import sqlite3
-from contextlib import closing
+from collections.abc import Callable
+from contextlib import AbstractContextManager, closing
 from pathlib import Path
 from typing import Any
 
@@ -363,16 +364,14 @@ def test_an_ingest_after_the_seen_store_was_lost_names_your_notes(vault: Setting
     assert "这个评分包已入库过：2 个岗位都已处理" in third  # now the seen store knows them
 
 
-def test_ingest_with_notes_that_fail_is_a_warning(vault: Settings) -> None:
+def test_ingest_with_notes_that_fail_is_a_warning(
+    vault: Settings, readonly_folder: Callable[[Path], AbstractContextManager[None]]
+) -> None:
     """Notes that cannot be written are counted (`failed`) and the headline says so (!)."""
     _, data = run_json("scout", "run", "--fixture", str(FIXTURE), "--backend", "claude")
     write_scores(data)
-    companies = vault.paths.companies
-    companies.chmod(0o555)  # read-only 03_Companies
-    try:
+    with readonly_folder(vault.paths.companies):
         result = run("scout", "ingest", "--packet", data["packet_path"])
-    finally:
-        companies.chmod(0o755)
     assert result.exit_code == 0, result.output
     out = result.stdout
     assert "! 3 个 A/B 岗位的笔记没写完（另有 2 个 C / Skip 已处理）\n" in out
@@ -533,14 +532,14 @@ def test_score_claude(vault: Settings, tmp_path: Path) -> None:
     human = run("scout", "score", raw, "--backend", "claude")
     assert "评分包：5 个" in human.stdout
     assert "  下一步：" in human.stdout and "landed scout ingest --packet " in human.stdout
-    wide = {**ENV, "COLUMNS": "400"}
+    wide = {**ENV, "COLUMNS": str(400 + 2 * len(str(tmp_path)))}
     outside = CliRunner().invoke(
         APP,
         ["scout", "score", raw, "--backend", "claude", "--out", str(tmp_path / "y.json")],
         env=wide,
     )
     # ingest cannot find a scores file outside the vault by itself: the hint names it
-    assert f"--scores {tmp_path / 'y_scores.json'}" in outside.stdout
+    assert f"--scores {shlex.quote(str(tmp_path / 'y_scores.json'))}" in outside.stdout
 
 
 def test_score_out_cannot_overwrite_a_note(vault: Settings) -> None:
@@ -622,7 +621,7 @@ def test_score_next_step_scores_with_claude_then_ingests(
         "outside": ["--out", str(tmp_path / "elsewhere" / "p.json")],
         "state": ["--out", str(vault.paths.state_dir / "mine" / "p.json")],
     }[where]
-    wide = {**ENV, "COLUMNS": "400"}
+    wide = {**ENV, "COLUMNS": str(400 + 2 * len(str(tmp_path)))}
     args = ["scout", "score", raw, "--backend", "claude", *out]
     human = CliRunner().invoke(APP, args, env=wide)
     assert human.exit_code == 0, human.output

@@ -2021,20 +2021,25 @@ def test_the_commit_rule_reads_the_branch_of_the_git_c_folder(repo: Path, tmp_pa
     for branch in ("develop", "main"):
         subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path / branch)], check=True)
     develop, main = tmp_path / "develop", tmp_path / "main"
+    # These are Bash commands, where a raw Windows backslash escapes the next character.
+    base = shlex.quote(tmp_path.as_posix())
+    dev = shlex.quote(develop.as_posix())
+    primary = shlex.quote(main.as_posix())
+    nested = shlex.quote(f"git -C {primary} commit -am x")
     for command, branch in (
-        (f"git -C {develop} commit -m x", "develop"),
-        (f"git -C {main} commit -m x", "main"),
-        (f"git -C {tmp_path} -C develop commit -m x", "develop"),
-        (f"bash -c 'git -C {main} commit -am x'", "main"),
+        (f"git -C {dev} commit -m x", "develop"),
+        (f"git -C {primary} commit -m x", "main"),
+        (f"git -C {base} -C develop commit -m x", "develop"),
+        (f"bash -c {nested}", "main"),
     ):
         result = run_guard("Bash", {"command": command}, cwd=repo)
         assert result.returncode == 2, command
         assert f"direct commits to '{branch}'" in result.stderr
     for command in (
-        f"git -C {develop} merge --no-ff feature/x",
-        f"git -C {develop} branch -d feature/x",
-        f"git -C {main} log --oneline",
-        f"git -C {repo} commit -m x",
+        f"git -C {dev} merge --no-ff feature/x",
+        f"git -C {dev} branch -d feature/x",
+        f"git -C {primary} log --oneline",
+        f"git -C {shlex.quote(repo.as_posix())} commit -m x",
     ):
         result = run_guard("Bash", {"command": command}, cwd=develop)
         assert result.returncode == 0, (command, result.stderr)

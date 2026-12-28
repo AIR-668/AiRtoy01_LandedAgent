@@ -556,7 +556,8 @@ def test_outputs_never_replace_apply_or_intel_state(
     assert f".landed/{where}/" in error["what"] and error["why"] and error["fix"]
     # the fix names this command's own folders, never "outside the vault" (scout's wording)
     assert "vault 之外" not in error["fix"]
-    assert f"例如 `--out {vault_io.cli_path(vault.state_dir)}/" in error["fix"]
+    filename = {"facts": "facts.json", "preview": "x.png", "build": "x.pdf"}[args[1]]
+    assert f"例如 `--out {vault_io.cli_path(vault.state_dir / filename)}`" in error["fix"]
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
     assert not (folder / "new").exists()
     assert not list((vault.state_dir / "intel" / "search").iterdir())
@@ -701,7 +702,7 @@ def test_a_symlink_loop_as_output_is_a_usage_error(
 ) -> None:
     """Round 5: a loop is refused like any protected path (exit 2), never a traceback."""
     loop = tmp_path / "loop"
-    loop.symlink_to(loop)
+    loop.symlink_to(loop, target_is_directory=True)
     pdf = tmp_path / "cv.pdf"
     pdf.write_bytes(b"%PDF-1.7 stub")
     suffix = ".json" if command == "facts" else ".png"
@@ -797,7 +798,8 @@ def test_the_out_example_is_typed_from_the_current_folder(
     )
     monkeypatch.chdir(vault.root / "02_Jobs")
     _result, data = run_json("resume", "build", str(draft))
-    assert f"`--out {vault.state_dir.resolve() / 'x.pdf'}`" in data["error"]["fix"]
+    expected = shlex.quote(str(vault.state_dir.resolve() / "x.pdf"))
+    assert f"`--out {expected}`" in data["error"]["fix"]
     assert not fake_render
 
 

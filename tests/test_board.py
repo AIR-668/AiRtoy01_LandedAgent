@@ -473,7 +473,8 @@ def test_error_paths_stay_in_backticks() -> None:
     assert checked
     # briefing's missing-vault error is vault_io's (the same wording doctor shows).
     assert vault_io.vault_missing_what("/x y/z") == "vault 目录不存在：`/x y/z`"
-    assert vault_io.missing_vault_error(VaultPaths.from_root(Path("/x"))).what.endswith("`/x`")
+    root = Path("/x")
+    assert vault_io.missing_vault_error(VaultPaths.from_root(root)).what.endswith(f"`{root}`")
 
 
 def test_missing_vault_raises(tmp_path: Path) -> None:

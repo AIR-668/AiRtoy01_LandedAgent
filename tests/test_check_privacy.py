@@ -8,7 +8,9 @@ Everything the gate must *allow* is written literally, so the file doubles as a 
 from __future__ import annotations
 
 import importlib.util
+import io
 import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -471,6 +473,26 @@ def test_main_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     out = capsys.readouterr().out
     assert "GitHub token" in out
     assert "fix:" in out
+
+
+def test_windows_pipe_keeps_both_privacy_results_in_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cp, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    pipe = io.BytesIO()
+    output = io.TextIOWrapper(pipe, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", output)
+    note = tmp_path / "résumé.md"
+    note.write_text("Sample", encoding="utf-8")
+    assert cp.main([str(note)]) == 0
+    note.write_text(REAL_EMAIL, encoding="utf-8")
+    assert cp.main([str(note)]) == 1
+    output.flush()
+    text = pipe.getvalue().decode("utf-8")
+    assert "✓ privacy check passed" in text
+    assert "✗ privacy check failed" in text
+    assert note.name in text and REAL_EMAIL not in text
 
 
 def test_repo_files_lists_tracked_and_untracked_not_ignored(

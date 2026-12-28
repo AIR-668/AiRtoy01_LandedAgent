@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -112,7 +113,7 @@ def _offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, landed_home: Path)
         has_module=lambda _name: True,
         cdp_listening=lambda _port: False,
         renderers=lambda: ["chromium"],
-        schedule=scheduler.status,
+        schedule=functools.partial(scheduler.status, uid=501),  # fake launchd, even without getuid
         developer_tools=lambda: True,
         python_version=(3, 12, 1),
         platform_name="darwin",
@@ -390,7 +391,8 @@ def test_doctor_json_reports_failures_with_exit_1(tmp_path: Path, landed_home: P
     assert result.exit_code == 1
     assert data["ok"] is False
     assert data["error"]["code"] == "doctor_failed"
-    fix = f"mkdir -p {missing} && cp -Rn vault_template/. {missing}/"
+    target = doctor.shell_path(missing, landed_home)
+    fix = f"mkdir -p {target} && cp -Rn vault_template/. {target}/"
     assert data["summary"]["next_fix"] == fix
     assert f"`{fix}`" in data["error"]["fix"]
     vault = next(check for check in data["checks"] if check["key"] == "vault")
@@ -427,7 +429,8 @@ def test_doctor_human_checklist(tmp_path: Path, landed_home: Path) -> None:
     for word in ("正常", "可选未启用", "警告", "需要修复"):  # the tally's words
         assert word in legend
     assert "同上" not in out
-    assert "  下一步（简历母版）：open 'obsidian://" in out
+    opener = "Start-Process" if sys.platform == "win32" else "open"
+    assert f"  下一步（简历母版）：{opener} 'obsidian://" in out
     assert all(line == line.rstrip() for line in out.splitlines())
 
 
@@ -443,7 +446,8 @@ def test_doctor_every_row_prints_its_own_command_and_hint(
     assert out.count("修复：") + out.count("启用：") == len(fixes)
     for check in fixes:
         assert check["hint"] is None or check["hint"] in out, check
-    shared = [c for c in fixes if c["fix"] == "open -e .env"]
+    edit = "notepad .env" if sys.platform == "win32" else "open -e .env"
+    shared = [c for c in fixes if c["fix"] == edit]
     assert len(shared) >= 3  # OpenAI, 面经搜索, Slack, Discord
     # the applicant profile is only checked with the v1.x features on (/apply reads it)
     profile = [c for c in fixes if c["key"] in {"master_resume", "applicant_profile"}]
@@ -492,8 +496,11 @@ def test_tally_dims_only_the_label_and_the_separators() -> None:
 
 def test_doctor_fix_commands_are_never_split(tmp_path: Path, landed_home: Path) -> None:
     """At 80 columns every fix command is printed whole on one line (copyable)."""
-    long_vault = tmp_path / ("very-long-folder-name-" * 3) / "vault"
-    shutil.copytree(tmp_path / "vault", long_vault)
+    # Extra nesting can exceed Windows MAX_PATH when the fixture already spans 80 columns.
+    long_vault = tmp_path / "vault"
+    if len(str(long_vault)) < 80:
+        long_vault = tmp_path / ("very-long-folder-name-" * 3) / "vault"
+        shutil.copytree(tmp_path / "vault", long_vault)
     env = {
         "COLUMNS": "80",
         "LANDED_VAULT_PATH": str(long_vault),
@@ -505,6 +512,7 @@ def test_doctor_fix_commands_are_never_split(tmp_path: Path, landed_home: Path) 
     lines = human.stdout.splitlines()
     fixes = {c["fix"] for c in data["checks"] if c["level"] != "success" and c["fix"]}
     assert len(fixes) >= 5
+    assert any(cell_len(fix) > 80 for fix in fixes)
     for fix in fixes:
         assert any(fix in line for line in lines), fix
     assert all(line == line.rstrip() for line in lines)

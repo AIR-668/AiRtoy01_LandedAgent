@@ -505,6 +505,12 @@ def run(files: Iterable[str]) -> list[Finding]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # A redirected Windows stream may use an ANSI encoding that cannot print the result
+    # symbols or non-ASCII filenames. Do not change a caller's substituted text buffer.
+    if sys.platform == "win32" and not sys.stdout.isatty():
+        reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="backslashreplace")
     args = list(sys.argv[1:] if argv is None else argv)
     use_color = sys.stdout.isatty()
     green, red, dim, reset = (

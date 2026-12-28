@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -72,7 +73,9 @@ def lane(vault: VaultPaths, status: JobStatus) -> list[str]:
 
 def tracker_row(vault: VaultPaths, job_id: str) -> dict[str, Any]:
     """The ``岗位总表`` row of ``job_id`` in ``tracker.xlsx``, keyed by column key."""
-    rows = list(load_workbook(vault.tracker_xlsx, read_only=True)["岗位总表"].values)
+    # Release the read-only ZIP handle before the next export replaces the workbook.
+    with closing(load_workbook(vault.tracker_xlsx, read_only=True)) as workbook:
+        rows = list(workbook["岗位总表"].values)
     keys = [spec.key for spec in COLUMNS]
     found = [dict(zip(keys, row, strict=True)) for row in rows[1:] if job_id in row]
     assert len(found) == 1, f"{job_id} is in {len(found)} rows of tracker.xlsx"

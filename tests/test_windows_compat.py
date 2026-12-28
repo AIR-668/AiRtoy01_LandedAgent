@@ -83,15 +83,20 @@ def test_the_modules_import_on_windows(monkeypatch: pytest.MonkeyPatch, name: st
         assert module.DAILY_PATH.split(";")[:4] == ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 
-@pytest.mark.parametrize("missing", ["fcntl", "fchmod"])
+@pytest.mark.parametrize("missing", ["fcntl", "fchmod", "windows"])
 def test_the_apply_job_lock_refuses_cleanly_on_windows(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, missing: str
 ) -> None:
     vault = VaultPaths.from_root(tmp_path / "vault")
     if missing == "fcntl":
         monkeypatch.setattr(auto_applier, "fcntl", None)
+    elif missing == "fchmod":
+        monkeypatch.delattr(os, "fchmod", raising=False)
     else:
-        monkeypatch.delattr(os, "fchmod")
+        # A Windows host must refuse even if third-party shims expose POSIX names.
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(auto_applier, "fcntl", object())
+        monkeypatch.setattr(os, "fchmod", object(), raising=False)
     with pytest.raises(LandedError) as info, auto_applier.job_lock(vault, JOB_ID):
         pytest.fail("the lock must not be taken")
     error = info.value

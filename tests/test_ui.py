@@ -14,6 +14,7 @@ import pytest
 import typer
 from pydantic import BaseModel, SecretStr
 from rich.cells import cell_len
+from rich.console import Console
 from rich.style import Style
 from rich.text import Text
 
@@ -145,6 +146,7 @@ def test_status_and_tier_text(monkeypatch: pytest.MonkeyPatch) -> None:
     assert str(ui.status_text("onsite")) == "◉ Onsite"
     assert str(ui.status_text("Mystery")) == "? Mystery"
     assert str(ui.tier_text("A")) == "[A]"  # not a TTY (pytest captures stdout): no badge
+    monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr("sys.stdout", _TTY())
     assert str(ui.tier_text("A")) == " A "  # a styled terminal: the solid badge
     monkeypatch.setenv("NO_COLOR", "1")
@@ -254,11 +256,12 @@ class _Model(BaseModel):
 
 
 def test_emit_json_is_one_plain_document(capsys: pytest.CaptureFixture[str]) -> None:
+    path = Path("/tmp/x")
     ui.emit(
         {
             "day": date(2026, 12, 19),
             "at": datetime(2026, 12, 19, 8, 2),
-            "path": Path("/tmp/x"),
+            "path": path,
             "color": _Color.RED,
             "secret": SecretStr("hidden-value"),
             "model": _Model(when=date(2026, 1, 2)),
@@ -276,7 +279,7 @@ def test_emit_json_is_one_plain_document(capsys: pytest.CaptureFixture[str]) -> 
     assert data["ok"] is True
     assert data["day"] == "2026-12-19"
     assert data["at"] == "2026-12-19T08:02:00"
-    assert data["path"] == "/tmp/x"
+    assert data["path"] == str(path)
     assert data["color"] == "red"
     assert data["secret"] == "(set)"
     assert data["model"] == {"when": "2026-01-02"}
@@ -659,12 +662,13 @@ LONG_ID = "contoso-payments-senior-backend-engineer-payments-20261219"
     ],
 )
 def test_a_next_step_command_too_wide_for_the_label_gets_its_own_line(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], body: tuple[Any, ...]
+    capsys: pytest.CaptureFixture[str], body: tuple[Any, ...]
 ) -> None:
     """At 80 columns 「  下一步：landed vault show <long id>」 is 86 cells: the label stands
     alone, the command starts its own line (whole, nothing past column 80), hints follow it."""
-    monkeypatch.setenv("COLUMNS", "80")
-    ui.print_next_step(Text.assemble(*body), hints=["一行提示"])
+    # Rich reserves a column on legacy Windows consoles. This case needs 80 usable cells.
+    console = Console(width=80, legacy_windows=False, theme=ui.THEME)
+    ui.print_next_step(Text.assemble(*body), hints=["一行提示"], console=console)
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == "  下一步："
     assert any(line.strip().startswith(f"landed vault show {LONG_ID}") for line in lines[1:])

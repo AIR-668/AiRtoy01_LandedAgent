@@ -507,13 +507,36 @@ def _same_text(a: Path, b: Path) -> bool:
         return False
 
 
-def copy_example_command(path: Path, root: Path | None = None) -> str | None:
-    """``cp -n <example> <path>`` run from the repository (never overwrites), or None when the
-    file has no ``.example`` copy next to it or in ``vault_template``."""
+def _powershell_path(path: Path, root: Path) -> str:
+    """Use a literal PowerShell argument, even for apostrophes or variable-like file names."""
+    resolved = _resolved(path)
+    try:
+        value = resolved.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        value = str(resolved)
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _powershell_copy(example: Path, path: Path, root: Path) -> str:
+    target = _powershell_path(path, root)
+    return (
+        f"if (-not (Test-Path -LiteralPath {target})) {{ "
+        f"Copy-Item -LiteralPath {_powershell_path(example, root)} -Destination {target} }}"
+    )
+
+
+def copy_example_command(
+    path: Path, root: Path | None = None, *, windows: bool | None = None
+) -> str | None:
+    """Suggest copying a missing profile without overwriting an existing file."""
     root = root or project_root()
     example = _template_copy(Path(path), root)
     if example is None:
         return None
+    if windows is None:
+        windows = sys.platform == "win32"
+    if windows:
+        return _powershell_copy(example, path, root)
     return f"cp -n {shell_path(example, root)} {shell_path(path, root)}"
 
 
@@ -606,12 +629,23 @@ def _edit_command(path: Path, settings: Settings, root: Path) -> tuple[str, str]
     return edit_file_command(shell_path(path, root)), "在文本编辑器里"
 
 
-def _vault_fix(settings: Settings, root: Path, missing: Sequence[Path] = ()) -> str:
+def _vault_fix(
+    settings: Settings, root: Path, missing: Sequence[Path] = (), *, windows: bool
+) -> str:
     """``setup.sh`` for the repository vault (it never puts back a deleted example note). For a
     vault elsewhere: copy the template when the vault does not exist yet; when only some folders
     are missing, create just those, since a template copy would put back the example notes
     the user deleted."""
     vault = settings.paths.root
+    if windows:
+        if missing:
+            targets = ", ".join(_powershell_path(path, root) for path in missing)
+            return f"New-Item -ItemType Directory -Path {targets}"
+        target = _powershell_path(vault, root)
+        return (
+            f"if (-not (Test-Path -LiteralPath {target})) {{ "
+            f"robocopy vault_template {target} /E /XC /XN /XO }}"
+        )
     if vault.expanduser().resolve() == (root / "vault").resolve():
         return SETUP
     if missing:
@@ -620,11 +654,15 @@ def _vault_fix(settings: Settings, root: Path, missing: Sequence[Path] = ()) -> 
     return f"mkdir -p {target} && cp -Rn vault_template/. {target}/"
 
 
-def _missing_profile(key: str, path: Path, settings: Settings, root: Path) -> Check:
+def _missing_profile(
+    key: str, path: Path, settings: Settings, root: Path, *, windows: bool
+) -> Check:
     """A profile file that does not exist: copy its example (``setup.sh`` for the repository
     vault, except ``Job_Preferences.md``, whose searches must be the user's own)."""
     name = _PROFILE_NAMES[key]
     in_repo_vault = settings.paths.root.resolve() == (root / "vault").resolve()
+    copy = copy_example_command(path, root, windows=windows)
+    fallback = "Get-ChildItem vault_template/01_Profile_Base" if windows else SETUP
     if key == "job_preferences":  # the level of the example: only /scout and the radar stop
         return _check(
             key,
@@ -632,7 +670,7 @@ def _missing_profile(key: str, path: Path, settings: Settings, root: Path) -> Ch
             name,
             "warning",
             f"未找到 {path.name}：{_NO_RADAR}",
-            copy_example_command(path, root) or SETUP,
+            copy or fallback,
             "复制示例（不覆盖已有文件），再改成你的关键词和城市",
         )
     return _check(
@@ -641,7 +679,7 @@ def _missing_profile(key: str, path: Path, settings: Settings, root: Path) -> Ch
         name,
         "error",
         f"未找到 {path.name}",
-        (copy_example_command(path, root) if not in_repo_vault else None) or SETUP,
+        (copy if windows or not in_repo_vault else None) or fallback,
         "从示例复制（不覆盖已有文件），再填入你的真实信息",
     )
 
@@ -666,11 +704,11 @@ def _parse_problem(key: str, path: Path, text: str) -> tuple[str, str] | None:
     return None
 
 
-def _profile_check(key: str, path: Path, settings: Settings, root: Path) -> Check:
+def _profile_check(key: str, path: Path, settings: Settings, root: Path, *, windows: bool) -> Check:
     name = _PROFILE_NAMES[key]
     edit, where = _edit_command(path, settings, root)
     if not path.is_file():
-        return _missing_profile(key, path, settings, root)
+        return _missing_profile(key, path, settings, root, windows=windows)
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
@@ -690,7 +728,9 @@ def _profile_check(key: str, path: Path, settings: Settings, root: Path) -> Chec
             name,
             "error",
             f"读不了 {path.name}（{type(exc).__name__}）",
-            f"ls -l {shell_path(path, root)}",
+            f"Get-Item -LiteralPath {_powershell_path(path, root)}"
+            if windows
+            else f"ls -l {shell_path(path, root)}",
             "确认文件属于你、并且你有读取权限",
         )
     if broken := _parse_problem(key, path, text):
@@ -712,10 +752,10 @@ def _profile_check(key: str, path: Path, settings: Settings, root: Path) -> Chec
     return _check(key, "Data", name, "success", f"{path.name} 已填写")
 
 
-def _data(settings: Settings, root: Path) -> Iterable[Check]:
+def _data(settings: Settings, root: Path, *, windows: bool) -> Iterable[Check]:
     paths = settings.paths
     if not paths.root.is_dir():  # vault_io's wording for what is wrong; the hint, what fix does
-        fix = _vault_fix(settings, root)
+        fix = _vault_fix(settings, root, windows=windows)
         yield _check(
             "vault",
             "Data",
@@ -735,7 +775,7 @@ def _data(settings: Settings, root: Path) -> Iterable[Check]:
     ]
     missing_dirs = [p for p in directories if not p.is_dir()]
     missing = [p.name for p in missing_dirs]
-    fix = _vault_fix(settings, root, missing_dirs)
+    fix = _vault_fix(settings, root, missing_dirs, windows=windows)
     yield (
         _check(
             "vault",
@@ -760,7 +800,7 @@ def _data(settings: Settings, root: Path) -> Iterable[Check]:
     for key in _PROFILE_FILES:
         if key == "applicant_profile" and not settings.landed_enable_v1x:
             continue  # only /apply (v1.x) reads the applicant profile
-        yield _profile_check(key, getattr(paths, key), settings, root)
+        yield _profile_check(key, getattr(paths, key), settings, root, windows=windows)
 
 
 # ── Credentials ─────────────────────────────────────────────────────────────────────────────
@@ -846,7 +886,9 @@ def _notify(settings: Settings, probes: Probes, edit_env: str) -> Iterable[Check
             "info",
             "通知已关闭（NOTIFY_CHANNELS 为空），晨报不推送",
             edit_env,
-            "需要时写 NOTIFY_CHANNELS=macos,slack（逗号分隔）",
+            "需要时写 NOTIFY_CHANNELS=slack（多项用逗号分隔）"
+            if probes.platform_name == "win32"
+            else "需要时写 NOTIFY_CHANNELS=macos,slack（逗号分隔）",
         )
         return
     for channel in channels:
@@ -991,7 +1033,9 @@ def _credentials(settings: Settings, today: date, root: Path, probes: Probes) ->
             ".env",
             "warning",
             f"未找到 {_display_path(env_file, root)}，正在使用默认值",
-            f"cp -n {example} {target} && chmod 600 {target}",
+            _powershell_copy(root / ".env.example", env_file, root)
+            if probes.platform_name == "win32"
+            else f"cp -n {example} {target} && chmod 600 {target}",
             "然后填写需要的密钥（每一项都是可选的）",
         )
     )
@@ -1160,10 +1204,15 @@ def _literal_secrets(server: Any) -> bool:
     return _secret_in_args(server.get("args")) or _secret_in_url(server.get("url"))
 
 
-def _mcp(root: Path) -> Check:
+def _mcp(root: Path, platform_name: str) -> Check:
     path = root / ".mcp.json"
     name = "MCP 配置"
-    reference_hint = "别写密钥：值写成 ${TAVILY_API_KEY}，在终端里 export"
+    windows = platform_name == "win32"
+    reference_hint = (
+        "别写密钥：用 ${TAVILY_API_KEY} 引用环境变量"
+        if windows
+        else "别写密钥：值写成 ${TAVILY_API_KEY}，在终端里 export"
+    )
     if not path.is_file():
         return _check(
             "mcp",
@@ -1171,7 +1220,9 @@ def _mcp(root: Path) -> Check:
             name,
             "info",
             "未配置 .mcp.json（可选；landed CLI 不需要 MCP）",
-            "cp -n .mcp.json.example .mcp.json",
+            "if (-not (Test-Path .mcp.json)) { Copy-Item .mcp.json.example .mcp.json }"
+            if windows
+            else "cp -n .mcp.json.example .mcp.json",
             reference_hint,
         )
     try:
@@ -1352,7 +1403,7 @@ def _automation(settings: Settings, root: Path, probes: Probes) -> Iterable[Chec
         scheduled=scheduled,
     )
     yield _python_check(probes, scheduled=scheduled)
-    yield _mcp(root)
+    yield _mcp(root, probes.platform_name)
     yield from _timezone(settings, probes, root)
 
 
@@ -1384,7 +1435,8 @@ def _timezone(settings: Settings, probes: Probes, root: Path) -> Iterable[Check]
     ``TZ`` rule with daylight saving, no zone name: only a whole-hour stand-in is known): ! with
     the zone's note and the line to add. Set explicitly (shell or ``.env``) to another zone than
     the system's: ! with the exact line to change, since the clock shows the system's. Set while
-    the system zone is not exact: no line (the setting is what makes the dates right).
+    the system zone is not exact: Windows confirms the configured zone without comparing it
+    to the offset estimate. Other platforms omit the row.
     """
     zone = probes.system_zone()
     configured = settings.landed_timezone
@@ -1402,6 +1454,8 @@ def _timezone(settings: Settings, probes: Probes, root: Path) -> Iterable[Check]
             )
         return
     if not zone.exact:
+        if probes.platform_name == "win32":
+            yield _check("timezone", "Automation", "时区", "success", f"{configured}（已设置）")
         return
     system = zone.name
     if _same_zone(configured, system):
@@ -1494,7 +1548,7 @@ def run_checks(
     day = today or config_today(settings)
     checks = [
         *_core(probes, scheduled=settings.landed_enable_v1x),
-        *_data(settings, root),
+        *_data(settings, root, windows=probes.platform_name == "win32"),
         *_credentials(settings, day, root, probes),
         *_browser(settings, probes),
         *_automation(settings, root, probes),

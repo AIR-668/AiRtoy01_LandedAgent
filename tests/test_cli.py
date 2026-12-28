@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
@@ -298,10 +299,14 @@ def test_console_script_entry_point(landed_home: Path) -> None:
         "import sys; from landed_agent.cli import app; sys.argv = ['landed', *sys.argv[1:]]; app()"
     )
     env = {"LANDED_HOME": str(landed_home), "LANDED_TIMEZONE": "Nowhere/Land", "PATH": ""}
+    if sys.platform == "win32":
+        # Windows has no passwd database fallback for Path.home() in a minimal environment.
+        env["USERPROFILE"] = str(landed_home)
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     done = subprocess.run(
         [sys.executable, "-c", code, "--json", "config", "show"],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         env=env,
         check=False,
         timeout=60,

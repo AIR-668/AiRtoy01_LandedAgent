@@ -7,6 +7,8 @@ import json
 import os
 import shutil
 import stat
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +17,7 @@ from typing import Any, ClassVar, cast
 import pytest
 import typer
 from rich.cells import cell_len
+from rich.console import Console
 from typer.testing import CliRunner, Result
 
 from landed_agent import board, cli_vault, db, vault_io
@@ -304,7 +307,9 @@ def test_list_at_60_columns_indents_ids_and_folds_them(vault: VaultPaths) -> Non
     for line in id_lines:
         assert line.startswith("  ") and not line.startswith("   "), repr(line)
         assert cell_len(line.rstrip()) <= 60
-    assert any(cell_len(line.rstrip()) == 60 for line in id_lines)  # folded at width - 2
+    # Rich reserves the last column on legacy Windows consoles.
+    width = 60 - int(Console().legacy_windows)
+    assert any(cell_len(line.rstrip()) == width for line in id_lines)
 
 
 @pytest.mark.parametrize("columns", [80, 100])
@@ -609,6 +614,8 @@ def _jd_place(kind: str, vault: VaultPaths, tmp_path: Path, landed_home: Path) -
     if kind == "too-large":
         target.write_bytes(b"x" * (cli_vault.JD_MAX_BYTES + 1))
     elif kind == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("this platform cannot create a filesystem FIFO")
         os.mkfifo(target)
         return target
     else:
@@ -653,6 +660,13 @@ _NEVER_COPIED = [
     "hardlink-outside",
 ]
 _OUTSIDE_JD_FOLDER = _COPYABLE + _NEVER_COPIED
+
+
+def test_non_regular_jd_is_rejected(vault: VaultPaths) -> None:
+    """Exercise the open-file check even where the OS cannot create an actual FIFO."""
+    fifo = os.stat_result((stat.S_IFIFO, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    problem = cli_vault._jd_file_problem(fifo, get_settings())
+    assert problem is not None and problem[1] == "jd_file_not_allowed"
 
 
 def _copy_line(jd: Path, vault: VaultPaths) -> str:
@@ -805,9 +819,13 @@ def test_a_permanently_linked_jd_folder_is_named(
     if link.exists():
         shutil.rmtree(link)
     link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(elsewhere if linked == "jd" else elsewhere.parent / "synced-state")
+    link.symlink_to(
+        elsewhere if linked == "jd" else elsewhere.parent / "synced-state", target_is_directory=True
+    )
     if linked == "landed":
-        (elsewhere.parent / "synced-state").symlink_to(elsewhere.parent / "state-real")
+        (elsewhere.parent / "synced-state").symlink_to(
+            elsewhere.parent / "state-real", target_is_directory=True
+        )
         (elsewhere.parent / "state-real" / "jd").mkdir(parents=True)
         (elsewhere.parent / "state-real" / "jd" / "sre.md").write_text("SRE\n", encoding="utf-8")
     jd = cli_vault.jd_folder(vault) / "sre.md"
@@ -1089,7 +1107,7 @@ def _as_windows(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(cli_vault.sys, "platform", "win32")
     for name in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"):
-        monkeypatch.delattr(os, name)
+        monkeypatch.delattr(os, name, raising=False)
     monkeypatch.setattr(os, "open", windows_open)
 
 
@@ -1207,13 +1225,12 @@ def test_new_job_ignores_a_broken_company_note(vault: VaultPaths) -> None:
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores chmod")
-def test_new_job_writes_nothing_when_the_company_note_fails(vault: VaultPaths) -> None:
+def test_new_job_writes_nothing_when_the_company_note_fails(
+    vault: VaultPaths, readonly_folder: Callable[[Path], AbstractContextManager[None]]
+) -> None:
     jobs_before = sorted(p.name for p in vault.jobs.iterdir())
-    vault.companies.chmod(stat.S_IRUSR | stat.S_IXUSR)
-    try:
+    with readonly_folder(vault.companies):
         result = run("vault", "new-job", "-c", "Contoso", "-r", "SWE", "--date", "2026-12-19")
-    finally:
-        vault.companies.chmod(stat.S_IRWXU)
     assert result.exit_code == 1
     assert "无法写入" in result.stderr
     assert sorted(p.name for p in vault.jobs.iterdir()) == jobs_before

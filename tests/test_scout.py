@@ -6,6 +6,8 @@ import functools
 import json
 import re
 import shutil
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
@@ -1365,18 +1367,16 @@ def test_a_c_job_with_a_note_of_yours_is_left_out_too(vault: Settings) -> None:
     assert proseware.key not in {item.key for item in result.scored}
 
 
-def test_notes_that_fail_to_file_are_counted(vault: Settings) -> None:
+def test_notes_that_fail_to_file_are_counted(
+    vault: Settings, readonly_folder: Callable[[Path], AbstractContextManager[None]]
+) -> None:
     """A read-only 03_Companies: each A/B job note is written but its company note is not. All
     are counted in `failed` / `incomplete`, not marked seen, and the retry finishes them."""
     before = job_files(vault)
     report = score_file(vault, raw_file(vault), backend="claude", today=DAY)
     write_scores(report)
-    companies = vault.paths.companies
-    companies.chmod(0o555)
-    try:
+    with readonly_folder(vault.paths.companies):
         result = ingest_packet(vault, packet=at(report, report.packet_path), today=DAY)
-    finally:
-        companies.chmod(0o755)
     assert result.failed == result.incomplete == 3 and result.created == []
     assert result.by_tier == {"A": 0, "B": 0, "C": 1, "Skip": 1}
     written = job_files(vault) - before

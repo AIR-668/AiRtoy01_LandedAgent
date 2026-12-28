@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -90,7 +91,7 @@ def test_unknown_top_level_sections_are_kept(tmp_path: Path) -> None:
 
 
 def test_missing_file_gives_the_copy_line(landed_home: Path) -> None:
-    """setup.sh leaves Job_Preferences.md out on purpose: the fix is the exact `cp -n` line."""
+    """The suggested command copies the example without overwriting a user's preferences."""
     template = landed_home / "vault_template" / "01_Profile_Base"
     template.mkdir(parents=True)
     shutil.copyfile(EXAMPLE, template / EXAMPLE.name)
@@ -98,10 +99,15 @@ def test_missing_file_gives_the_copy_line(landed_home: Path) -> None:
     with pytest.raises(VaultError) as info:
         load_preferences(path)
     fix = info.value.fix
-    assert (
-        "在项目目录运行 `cp -n vault_template/01_Profile_Base/Job_Preferences.example.md "
-        "vault/01_Profile_Base/Job_Preferences.md`"
-    ) in fix
+    example = "vault_template/01_Profile_Base/Job_Preferences.example.md"
+    target = "vault/01_Profile_Base/Job_Preferences.md"
+    copy = (
+        f"if (-not (Test-Path -LiteralPath '{target}')) {{ "
+        f"Copy-Item -LiteralPath '{example}' -Destination '{target}' }}"
+        if sys.platform == "win32"
+        else f"cp -n {example} {target}"
+    )
+    assert f"在项目目录运行 `{copy}`" in fix
     assert "setup.sh" not in fix and fix.endswith("，再把关键词和城市改成你自己的。")
     assert fix.count("复制") == 1  # one copy step, one edit step
     assert info.value.details["path"] == str(path)

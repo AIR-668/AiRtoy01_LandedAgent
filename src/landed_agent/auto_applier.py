@@ -1424,7 +1424,8 @@ def job_lock(vault: VaultPaths, job_id: str) -> Iterator[None]:
         LandedError: ``apply_unsupported_platform`` — no ``flock`` / ``os.fchmod`` here
             (Windows); nothing was created.
     """
-    if fcntl is None or not hasattr(os, "fchmod"):  # Windows: checked before any folder is made
+    # Reject Windows before creating a folder or referencing POSIX-only lock constants.
+    if sys.platform == "win32" or fcntl is None or not hasattr(os, "fchmod"):
         raise _lock_unsupported_error(job_id)
     path = _private_dir(apply_dir(vault, job_id)) / LOCK_FILE
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -3229,7 +3230,7 @@ def _signals_blocked() -> Iterator[None]:
             continue
     mask = getattr(signal, "pthread_sigmask", None)
     held: set[int] | None = None
-    if mask is not None:
+    if sys.platform != "win32" and mask is not None:
         with contextlib.suppress(ValueError, OSError):
             held = set(mask(signal.SIG_BLOCK, _DEFERRED_SIGNALS))
     failure: BaseException | None = None
@@ -3244,7 +3245,7 @@ def _signals_blocked() -> Iterator[None]:
             if failure is not None:
                 _log_replaced(failure, pending, held)
         finally:
-            if mask is not None and held is not None:
+            if sys.platform != "win32" and mask is not None and held is not None:
                 mask(signal.SIG_SETMASK, held)  # a signal still held reaches its handler now
         for number in dict.fromkeys(pending):
             signal.raise_signal(number)

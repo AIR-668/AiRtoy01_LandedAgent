@@ -41,7 +41,7 @@ import sqlite3
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -928,7 +928,8 @@ def _prep_cell(record: JobRecord, fresh: set[str]) -> str:
     match = _WIKILINK_TARGET.search(job.prep_doc or "")
     if match:
         target = match.group(1).strip().removesuffix(".md")
-        doc = Path(f"{target}.md")
+        # Obsidian link targets always use forward slashes, even on Windows.
+        doc = PurePosixPath(f"{target}.md")
         label = "备战手册（今天新生成）" if doc.stem in fresh else "备战手册"
         return board.note_link(doc, label, table=True)
     return "待生成" if job.status in _INTERVIEWS else "—"

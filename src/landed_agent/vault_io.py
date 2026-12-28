@@ -912,11 +912,16 @@ def set_section(content: str, title: str, markdown: str) -> str:
     return "".join(lines)
 
 
+def _same_content(before: str, after: str) -> bool:
+    """Generated lines use LF. Compare logical text without rewriting the note's line endings."""
+    return before.replace("\r\n", "\n") == after.replace("\r\n", "\n")
+
+
 def replace_section(path: Path, title: str, markdown: str) -> None:
     """Replace (or create) the H2 section ``title`` of the note at ``path`` (atomic write)."""
     note = read_note(path)
     updated = set_section(note.content, title, markdown)
-    if updated != note.content:
+    if not _same_content(note.content, updated):
         note.content = updated
         write_note(note)
 
@@ -2220,7 +2225,7 @@ def replace_section_block(path: Path, title: str, block_id: str, markdown: str) 
     """
     note = read_note(path)
     updated = set_section_block(note.content, title, block_id, markdown)
-    if updated == note.content:
+    if _same_content(note.content, updated):
         return False
     note.content = updated
     write_note(note)

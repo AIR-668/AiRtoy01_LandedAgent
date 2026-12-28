@@ -259,7 +259,9 @@ def _listing(directory: Path) -> list[str]:
 
 
 def test_open_readonly_reads_without_creating_or_changing_files(tmp_path: Path) -> None:
-    path = tmp_path / "My Data #1" / "landed?.db"  # spaces, # and ? survive the file: URI
+    # Windows forbids '?'. A literal '%3F' still exercises escaping in the file URI.
+    filename = "landed%3F.db" if os.name == "nt" else "landed?.db"
+    path = tmp_path / "My Data #1" / filename
     path.parent.mkdir()
     _ledger(path)
     before, data = _listing(path.parent), path.read_bytes()
@@ -288,7 +290,9 @@ def test_open_readonly_reads_through_an_open_wal(tmp_path: Path) -> None:
         writer.close()
 
 
-def test_open_readonly_refuses_missing_files_and_directories(tmp_path: Path) -> None:
+def test_open_readonly_refuses_missing_files_and_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with pytest.raises(FileNotFoundError):
         db.open_readonly(tmp_path / "missing.db")
     assert not (tmp_path / "missing.db").exists()  # never created
@@ -297,7 +301,13 @@ def test_open_readonly_refuses_missing_files_and_directories(tmp_path: Path) -> 
     with pytest.raises(IsADirectoryError):
         db.open_readonly(folder)
     fifo = tmp_path / "pipe.db"
-    os.mkfifo(fifo)
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(fifo)
+    else:
+        # Keep the existence and directory probes real, simulating only the file type.
+        fifo.touch()
+        is_file = Path.is_file
+        monkeypatch.setattr(Path, "is_file", lambda path: path != fifo and is_file(path))
     with pytest.raises(OSError, match="not a regular file"):
         db.open_readonly(fifo)
 

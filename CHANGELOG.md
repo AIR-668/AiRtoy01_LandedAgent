@@ -7,6 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Fixed
+- Windows diagnostics suggest PowerShell commands for missing vaults, profile files and
+  configuration. They also confirm a configured time zone when only a local offset is available.
+- Repeating a note update preserves unchanged CRLF sections. Briefing links use Obsidian path
+  separators on every platform. Windows detects circular output links before writing a file.
+- The dashboard now has one title and more room for tables. Its seven-day list keeps overdue
+  deadlines and omits past interviews, which remain in the job history.
 - Upgrades no longer put back the example notes a user deleted. `scripts/setup.sh` copies the
   whole `vault_template/` only into a missing or empty `vault/`; once the vault has anything in
   it, missing folders are created again (empty) and only missing files outside the note folders
