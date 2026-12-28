@@ -50,6 +50,8 @@ def run_setup(
     project has this repository's ``vault_template/`` (setup then creates ``vault/``). Running
     again in the same ``tmp_path`` reuses the project, as a second run of setup does.
     """
+    if platform.system() == "Windows":
+        pytest.skip("setup.sh fixtures require POSIX executable bits and a Unix PATH")
     project = tmp_path / "project"
     (project / "scripts").mkdir(parents=True, exist_ok=True)
     shutil.copy2(SCRIPT, project / "scripts" / "setup.sh")
@@ -84,6 +86,7 @@ def test_setup_installs_tools_with_a_package_manager_only() -> None:
     assert "brew install uv" in text
 
 
+@pytest.mark.skipif(platform.system() == "Windows", reason="requires POSIX paths for bash")
 def test_setup_script_parses() -> None:
     assert subprocess.run(["bash", "-n", str(SCRIPT)], check=False).returncode == 0
 
