@@ -42,7 +42,7 @@ import os
 import re
 from collections.abc import Iterable
 from datetime import date, datetime
-from pathlib import Path
+from pathlib import Path, PurePath
 from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -177,7 +177,7 @@ def lane_title(status: JobStatus) -> str:
     return f"{token.emoji} {status.value} · {token.label_zh}"
 
 
-def note_link(path: Path, label: str, *, table: bool = False) -> str:
+def note_link(path: PurePath, label: str, *, table: bool = False) -> str:
     """A link to the note at ``path`` showing ``label`` (already made safe with
     :func:`safe_label`).
 

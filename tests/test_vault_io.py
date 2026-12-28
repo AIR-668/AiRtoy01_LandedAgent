@@ -80,7 +80,7 @@ def frontmatter_keys(path: Path) -> list[str]:
 
 
 def body(path: Path) -> bytes:
-    return path.read_bytes().split(b"---\n", 2)[2]
+    return re.split(rb"(?m)^---\r?\n", path.read_bytes(), maxsplit=2)[2]
 
 
 # ── loading & round trips ──────────────────────────────────────────────────────────────────
@@ -116,7 +116,8 @@ def test_read_write_round_trip_is_byte_identical(vault: VaultPaths, relative: st
 def test_fresh_dump_matches_template_style(vault: VaultPaths, folder: str) -> None:
     for path in sorted((vault.root / folder).glob("[!_]*.md")):
         note = v.read_note(path)
-        assert v.dump_frontmatter(note.metadata) == note.raw_frontmatter, path.name
+        fresh = v.dump_frontmatter(note.metadata).replace("\n", note.newline)
+        assert fresh == note.raw_frontmatter, path.name
 
 
 def test_update_changes_only_touched_lines(vault: VaultPaths) -> None:
@@ -253,7 +254,7 @@ def test_note_without_frontmatter_round_trips(tmp_path: Path) -> None:
     empty = tmp_path / "empty.md"
     empty.write_text("---\n---\nbody\n", encoding="utf-8")
     note = v.read_note(empty)
-    assert note.metadata == {} and note.content == "body\n"
+    assert note.metadata == {} and note.content == "body" + os.linesep
     v.write_note(note)
     assert empty.read_text(encoding="utf-8") == "---\n---\nbody\n"
 
@@ -323,8 +324,9 @@ def test_atomic_write_creates_dirs_and_keeps_permissions(tmp_path: Path) -> None
     v.atomic_write_text(path, "x\r\ny\n")
     assert path.read_bytes() == b"x\r\ny\n"
     path.chmod(0o600)
+    mode = stat.S_IMODE(path.stat().st_mode)  # Windows exposes only the read-only bit.
     v.atomic_write_text(path, "z\n")
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.stat().st_mode) == mode
     assert path.read_text(encoding="utf-8") == "z\n"
 
 
@@ -377,13 +379,18 @@ def test_set_section_replaces_and_creates() -> None:
 SECTION_TIMELINE = v.SECTION_TIMELINE
 
 
-def test_replace_section_writes_only_on_change(vault: VaultPaths) -> None:
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_replace_section_writes_only_on_change(
+    vault: VaultPaths, monkeypatch: pytest.MonkeyPatch, newline: bytes
+) -> None:
     path = job_path(vault)
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", newline))
     v.replace_section(path, v.SECTION_DIAGNOSIS, "- 新的诊断")
     assert v.get_section(path.read_text(encoding="utf-8"), v.SECTION_DIAGNOSIS) == "- 新的诊断"
-    before = path.stat().st_mtime_ns
+    before = path.read_bytes()
+    monkeypatch.setattr(v, "write_note", lambda _: pytest.fail("identical section was rewritten"))
     v.replace_section(path, v.SECTION_DIAGNOSIS, "- 新的诊断")
-    assert path.stat().st_mtime_ns == before
+    assert path.read_bytes() == before
 
 
 # ── timeline ───────────────────────────────────────────────────────────────────────────────
@@ -1359,6 +1366,8 @@ def test_create_new_text_reports_other_failures(
         raise OSError(errno.EIO, "Input/output error")
 
     monkeypatch.setattr(Path, "hardlink_to", broken)
+    # Windows retries every non-collision link failure as an exclusive create.
+    monkeypatch.setattr(v, "_write_new_file", broken)
     with pytest.raises(VaultError) as excinfo:
         v.create_new_text(folder / "note.md", "x\n")
     assert "原文件没有被修改" in excinfo.value.what
@@ -1567,7 +1576,7 @@ def test_crlf_note_stays_crlf_after_edits(vault: VaultPaths) -> None:
 
 def test_lf_note_with_a_stray_crlf_line_is_left_alone(vault: VaultPaths) -> None:
     path = job_path(vault)
-    data = path.read_bytes()
+    data = path.read_bytes().replace(b"\r\n", b"\n")  # Start with LF even on a CRLF checkout.
     assert data.endswith(b"\n")
     data = data[:-1] + b"\r\n"  # one CRLF line in the body
     path.write_bytes(data)
@@ -1649,6 +1658,25 @@ def test_replace_section_block_writes_only_on_change(vault: VaultPaths) -> None:
     content = v.read_note(path).content
     assert "暂无，运行 `/prep contoso-labs-x-20261219` 补充。" in content  # other sections keep it
     assert "> [!info] 情报" in (v.get_section(content, "面试情报") or "")
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_repeat_section_block_preserves_user_text_without_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newline: str
+) -> None:
+    path = tmp_path / "company.md"
+    start, end = v.section_block_markers("prep-intel")
+    prefix = f"---\ntype: company\n---\n## Interview\nMy notes above.\n{start}\n"
+    suffix = f"\n{end}\nMy notes below.\n"
+    block = "First line\nSecond line"
+    path.write_text(prefix + "Old" + suffix, encoding="utf-8", newline=newline)
+    assert v.replace_section_block(path, "Interview", "prep-intel", block)
+    expected = (prefix + block + suffix).replace("\n", newline).encode("utf-8")
+    assert path.read_bytes() == expected
+
+    monkeypatch.setattr(v, "write_note", lambda _: pytest.fail("identical block was rewritten"))
+    assert not v.replace_section_block(path, "Interview", "prep-intel", block)
+    assert path.read_bytes() == expected
 
 
 def test_set_section_block_dangling_start_survives_a_second_run() -> None:

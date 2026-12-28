@@ -164,7 +164,8 @@ def test_dry_run(fakes: Fakes) -> None:
     assert "去掉 --dry-run 正式运行：写入晨报\n" in quiet.stdout  # no 并推送 with --no-notify
     assert "联网：" not in quiet.stdout  # offline already
     _, data = run_json("brief", "run", "--dry-run")
-    assert data["written"] is False and data["markdown"].startswith("---\ntype: briefing")
+    assert data["written"] is False
+    assert data["markdown"].splitlines()[:2] == ["---", "type: briefing"]
     assert (vault().briefings / "2026-12-19_Briefing.md").read_bytes() == before
     assert fakes.sent == []
 

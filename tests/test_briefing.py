@@ -10,7 +10,9 @@ import json
 import re
 import shutil
 import sqlite3
+import sys
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -180,7 +182,7 @@ def test_build_on_the_example_vault(env: Settings) -> None:
     result = build(env)
     assert result.written and result.path == path_of(env)
     text = text_of(env)
-    assert result.markdown == text
+    assert result.markdown.encode("utf-8") == result.path.read_bytes()
     note = vault_io.read_note(result.path)
     assert note.metadata["type"] == "briefing" and note.metadata["date"] == TODAY
     assert note.metadata["cssclasses"] == ["landed-note", "landed-briefing"]
@@ -349,7 +351,7 @@ def test_dry_build_writes_nothing(env: Settings) -> None:
     result = build(env, write=False)
     assert not result.written and result.backup_path is None
     assert path_of(env).read_bytes() == before
-    assert result.markdown.startswith("---\ntype: briefing\n")
+    assert result.markdown.splitlines()[:2] == ["---", "type: briefing"]
 
 
 def test_overdue_and_due_today(env: Settings) -> None:
@@ -707,7 +709,8 @@ def test_missing_preferences_skip_the_radar_like_doctor(env: Settings) -> None:
     assert step.status == "attention" and briefing.step_level(step) == "warning"
     assert step.summary == "已跳过：未找到 Job_Preferences.md，没有抓取新岗位"
     command = doctor.copy_example_command(env.paths.job_preferences)
-    assert command is not None and command.startswith("cp -n ")
+    prefix = "if (-not (Test-Path -LiteralPath " if sys.platform == "win32" else "cp -n "
+    assert command is not None and command.startswith(prefix)
     assert briefing.fix_lines(step) == [
         f"复制示例（不覆盖已有文件）：`{command}`",
         "再把关键词和城市改成你自己的，然后运行 `landed doctor` 确认。",
@@ -1034,16 +1037,13 @@ def test_excel_step_is_skipped_in_a_vault_without_job_notes(env: Settings) -> No
     assert str(env.paths.root) not in step.model_dump_json()
 
 
-def test_readonly_briefings_folder_keeps_the_step_log(env: Settings) -> None:
-    """A real write failure (read-only folder): error raised, notification sent, steps saved."""
+def test_readonly_briefings_folder_keeps_the_step_log(
+    env: Settings, readonly_folder: Callable[[Path], AbstractContextManager[None]]
+) -> None:
+    """A folder write failure raises an error, sends a notification and saves the steps."""
     rec = Recorder()
-    folder = env.paths.briefings
-    folder.chmod(0o555)
-    try:
-        with pytest.raises(VaultError) as caught:
-            run_morning_brief(env, steps=set(), today=TODAY, runners=runners(rec))
-    finally:
-        folder.chmod(0o755)
+    with readonly_folder(env.paths.briefings), pytest.raises(VaultError) as caught:
+        run_morning_brief(env, steps=set(), today=TODAY, runners=runners(rec))
     assert rec.sent and rec.sent[0].title.startswith("❌ 晨报未完成：")
     assert str(env.paths.root) not in " ".join(rec.sent[0].lines)
     assert "`" not in rec.sent[0].title + " ".join(rec.sent[0].lines)

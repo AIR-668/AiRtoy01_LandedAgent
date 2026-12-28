@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import errno
 import ipaddress
+import os
 import re
 import socket
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from landed_agent import vault_io
 from landed_agent.config import Settings, VaultPaths, get_settings, reset_settings_cache
 from landed_agent.logging_setup import clear_registered_secrets
 from tests.local_ports import (
@@ -166,7 +170,8 @@ def _isolate(
     if request.node.get_closest_marker("v1x") is not None:
         monkeypatch.setenv("LANDED_ENABLE_V1X", "1")
     monkeypatch.setenv("TZ", TEST_TZ)
-    time.tzset()  # the C library (datetime.now().astimezone()) follows TZ too
+    if hasattr(time, "tzset"):  # Unix can also update the C library's local time zone.
+        time.tzset()
     # Without NOTIFY_CHANNELS the default depends on the OS (macOS only on a Mac); every test
     # sees the Mac default, so the Linux CI runners give the same results as a Mac.
     # tests/test_windows_compat.py checks the per-platform rule itself.
@@ -189,6 +194,35 @@ def _isolate(
     yield
     reset_settings_cache()
     clear_registered_secrets()
+
+
+@pytest.fixture
+def readonly_folder() -> Callable[[Path], AbstractContextManager[None]]:
+    """Deny writes in one folder. Windows and root can write despite POSIX mode bits."""
+
+    @contextmanager
+    def deny(folder: Path) -> Iterator[None]:
+        if os.name == "posix" and os.geteuid() != 0:
+            previous = folder.stat().st_mode
+            folder.chmod(0o555)
+            try:
+                yield
+            finally:
+                folder.chmod(previous)
+            return
+
+        write = vault_io._write_temp
+
+        def checked(path: Path, text: str | bytes, mode: int) -> Path:
+            if path.parent == folder:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return write(path, text, mode)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(vault_io, "_write_temp", checked)
+            yield
+
+    return deny
 
 
 @pytest.fixture
