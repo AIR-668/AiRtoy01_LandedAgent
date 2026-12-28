@@ -77,7 +77,13 @@ a.tag[href="#tier-C"] { color: var(--ld-tier-c-fg); background: var(--ld-tier-c-
 .landed-briefing table { display: block; max-width: 100%; overflow-x: auto; }
 /* Properties: the dashboard hides them in both modes, the briefing in reading view (documented
    Obsidian variables --metadata-display-reading / --metadata-display-editing). */
-.landed-dashboard { --metadata-display-reading: none; --metadata-display-editing: none; }
+.landed-dashboard {
+  --metadata-display-reading: none;
+  --metadata-display-editing: none;
+  --file-line-width: 1120px;
+}
+/* The dashboard has its own H1. Other notes keep the vault's inline title setting. */
+.landed-dashboard .inline-title { display: none; }
 .landed-briefing { --metadata-display-reading: none; }
 /* Kanban (obsidian-kanban 2.0.51 class names). Unscoped on purpose: the plugin's board view has no
    cssclasses hook, so these rules apply to every Kanban board in the vault (spacing only). */
