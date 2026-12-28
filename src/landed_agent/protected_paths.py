@@ -50,6 +50,14 @@ class OutputPathError(LandedError):
 def resolve_out(path: Path) -> Path:
     """``path`` with every symlink followed; a loop (or an unreadable link) → exit 2."""
     try:
+        if os.name == "nt":
+            # Non-strict resolution can silently leave a loop unresolved. Windows
+            # also reports a missing child below a looping file link, so check
+            # up to the nearest existing ancestor of a new output.
+            for candidate in (path, *path.parents):
+                with contextlib.suppress(FileNotFoundError):
+                    candidate.resolve(strict=True)
+                    break
         return path.resolve()
     except (RuntimeError, OSError) as exc:  # Python 3.12 raises RuntimeError on a loop
         raise OutputPathError(
