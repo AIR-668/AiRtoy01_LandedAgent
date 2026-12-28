@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
+import sys
 import threading
-import time
 from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,9 +48,9 @@ class InternalServerError(APIStatusError):
 
 
 class FakeResponses:
-    def __init__(self, outcomes: list[Any], delay: float = 0.0) -> None:
+    def __init__(self, outcomes: list[Any], pending: threading.Barrier | None = None) -> None:
         self.outcomes = outcomes
-        self.delay = delay
+        self.pending = pending
         self.calls: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
@@ -58,8 +58,8 @@ class FakeResponses:
         with self._lock:
             self.calls.append(kwargs)
             outcome = self.outcomes.pop(0) if self.outcomes else ok_response()
-        if self.delay:
-            time.sleep(self.delay)
+        if self.pending is not None:
+            self.pending.wait()
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
@@ -77,9 +77,12 @@ class FakeEmbeddings:
 
 class FakeClient:
     def __init__(
-        self, outcomes: list[Any] | None = None, embeddings: Any = None, delay: float = 0.0
+        self,
+        outcomes: list[Any] | None = None,
+        embeddings: Any = None,
+        pending: threading.Barrier | None = None,
     ) -> None:
-        self.responses = FakeResponses(outcomes or [], delay)
+        self.responses = FakeResponses(outcomes or [], pending)
         self.embeddings = FakeEmbeddings(embeddings)
 
 
@@ -168,7 +171,7 @@ def test_ledger_reads_without_creating_db(tmp_path: Path) -> None:
 
 
 def test_ledger_expands_user(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE" if sys.platform == "win32" else "HOME", str(tmp_path))
     ledger = UsageLedger(Path("~/state/landed.db"))
     assert ledger.db_path == tmp_path / "state" / "landed.db"
     day = date(2026, 12, 19)
@@ -439,8 +442,11 @@ def test_concurrent_calls_cannot_overspend(tmp_vault: Any) -> None:
     """8 threads (separate ledgers/connections) with budget for one call → exactly one call."""
     one_call = worst_case("s", "u", 5000, model="gpt-6-astra")
     settings = get_settings(llm_daily_budget_usd=one_call * 1.5)
-    fake = FakeClient(delay=0.2)
-    barrier = threading.Barrier(8)
+    # Keep the first reservation pending until every contender has attempted to reserve.
+    # A fixed sleep can expire while a slower filesystem is still opening connections.
+    pending = threading.Barrier(8, timeout=30)
+    fake = FakeClient(pending=pending)
+    barrier = threading.Barrier(8, timeout=30)
     outcomes: list[str] = []
     lock = threading.Lock()
 
@@ -451,6 +457,7 @@ def test_concurrent_calls_cannot_overspend(tmp_vault: Any) -> None:
             ask(client, model="gpt-6-astra", max_output_tokens=5000)
             outcome = "ok"
         except BudgetExceededError:
+            pending.wait()
             outcome = "budget"
         with lock:
             outcomes.append(outcome)

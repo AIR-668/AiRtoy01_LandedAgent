@@ -10,6 +10,7 @@ import stat
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httplib2
@@ -184,8 +185,33 @@ def client_secrets(path: Path, kind: str = "installed", **overrides: Any) -> Pat
     return write_json(path, {kind: body}, 0o644)
 
 
-def mode_of(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
+@pytest.fixture
+def mode_of(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path], int]:
+    """Verify native POSIX bits or the mode requested on the same file before replacement."""
+    if os.name != "nt":
+        return lambda path: stat.S_IMODE(path.stat().st_mode)
+
+    # Windows chmod only toggles read-only. Track requests by file ID across os.replace.
+    requested: dict[int, int] = {}
+    chmod = Path.chmod
+
+    def record(path: Path, mode: int) -> None:
+        chmod(path, mode)
+        requested[path.stat().st_ino] = mode
+
+    monkeypatch.setattr(Path, "chmod", record)
+    return lambda path: requested[path.stat().st_ino]
+
+
+@pytest.fixture
+def posix_mode(
+    monkeypatch: pytest.MonkeyPatch, mode_of: Callable[[Path], int]
+) -> Callable[[Path], int]:
+    """Exercise the POSIX repair branch even on Windows. Native Windows checks stay separate."""
+    if os.name == "nt":
+        monkeypatch.setattr(gmail_client, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(gmail_client, "_mode", mode_of)
+    return mode_of
 
 
 # ── constants and the read-only guarantee ───────────────────────────────────────────────────
@@ -657,7 +683,7 @@ def test_build_queries_overlong_term_gets_its_own_query() -> None:
 # ── token file safety ───────────────────────────────────────────────────────────────────────
 
 
-def test_write_token_is_atomic_and_private(tmp_path: Path) -> None:
+def test_write_token_is_atomic_and_private(tmp_path: Path, mode_of: Callable[[Path], int]) -> None:
     path = tmp_path / "state" / "token.json"
     write_token(path, '{"a": 1}')
     assert mode_of(path) == 0o600
@@ -685,20 +711,21 @@ def test_write_token_failure_keeps_old_file(
 
 
 def test_secure_token_file_fixes_group_readable(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, posix_mode: Callable[[Path], int]
 ) -> None:
     path = write_json(tmp_path / "token.json", token_info(), 0o644)
     caplog.set_level(logging.WARNING)
     assert secure_token_file(path) is True
-    assert mode_of(path) == 0o600
+    assert posix_mode(path) == 0o600
     assert "changed it to 600" in caplog.text
     assert secure_token_file(path) is False
 
 
 def test_secure_token_file_refuses_when_chmod_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, posix_mode: Callable[[Path], int]
 ) -> None:
     path = write_json(tmp_path / "token.json", token_info(), 0o640)
+    assert posix_mode(path) == 0o640
 
     def deny(self: Path, mode: int) -> None:
         raise PermissionError(1, "Operation not permitted")
@@ -742,10 +769,10 @@ def test_load_valid_token_without_refresh(tmp_path: Path) -> None:
     assert list(creds.scopes) == [READONLY]
 
 
-def test_load_token_fixes_insecure_mode(tmp_path: Path) -> None:
+def test_load_token_fixes_insecure_mode(tmp_path: Path, posix_mode: Callable[[Path], int]) -> None:
     path = write_json(tmp_path / "token.json", token_info(), 0o664)
     load_credentials(path)
-    assert mode_of(path) == 0o600
+    assert posix_mode(path) == 0o600
 
 
 @pytest.mark.parametrize(
@@ -791,7 +818,7 @@ def _patch_refresh(monkeypatch: pytest.MonkeyPatch, behaviour: Callable[[Any], N
 
 
 def test_expired_token_is_refreshed_and_saved_privately(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode_of: Callable[[Path], int]
 ) -> None:
     def ok(creds: Any) -> None:
         creds.token = "new-access-token"
@@ -912,7 +939,9 @@ def _factory(flow: FakeFlow, calls: list[Any]) -> Callable[..., FakeFlow]:
     return make
 
 
-def test_authorize_saves_a_private_readonly_token(tmp_path: Path) -> None:
+def test_authorize_saves_a_private_readonly_token(
+    tmp_path: Path, mode_of: Callable[[Path], int]
+) -> None:
     creds_path = client_secrets(tmp_path / "credentials.json")
     token_path = tmp_path / "token.json"
     flow, calls = FakeFlow(FakeCreds([READONLY])), []
@@ -1008,8 +1037,8 @@ def test_status_with_valid_files(landed_home: Path) -> None:
     write_json(landed_home / "token.json", token_info(), 0o644)
     status = credential_status(get_settings(), now=datetime(2026, 12, 19, tzinfo=UTC))
     assert status.credentials_ok
-    assert status.token_mode_fixed is True
-    assert status.token_mode == "600"
+    assert status.token_mode_fixed is (os.name != "nt")
+    assert status.token_mode == ("666" if os.name == "nt" else "600")
     assert status.readonly and status.authorized
     assert status.expired is False
     assert status.has_refresh_token is True

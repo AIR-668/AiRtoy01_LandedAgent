@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import shutil
 from datetime import date
 from pathlib import Path
@@ -304,8 +306,9 @@ def test_status_with_a_token(landed_home: Path, tmp_path: Path) -> None:
         store.mark_email_processed("m1", thread_id="t1", job_id=None, category="other")
     _result, data = run_json("gmail", "status")
     assert data["authorized"] is True
-    assert data["token_mode"] == "600"
-    assert data["token_mode_fixed"] is True
+    # Windows reports 666 for writable files. It does not perform a POSIX mode repair.
+    assert data["token_mode"] == ("666" if os.name == "nt" else "600")
+    assert data["token_mode_fixed"] is (os.name != "nt")
     assert data["expired"] is True
     assert data["processed_emails"] == 1
     assert data["next_step"] is None
@@ -499,7 +502,8 @@ def test_apply_fixture_is_refused_headless_and_needs_a_fixture(
     _result, data = run_json(
         "gmail", "sync", "--fixture", str(FIXTURE), "--apply-fixture", env={"LANDED_HEADLESS": "1"}
     )
-    assert f"--fixture {FIXTURE.resolve()} --apply-fixture`" in data["error"]["fix"]
+    absolute = shlex.quote(str(FIXTURE.resolve()))
+    assert f"--fixture {absolute} --apply-fixture`" in data["error"]["fix"]
     assert vault_bytes(tmp_path) == before
     assert run("gmail", "sync", "--apply-fixture").exit_code == 2
 

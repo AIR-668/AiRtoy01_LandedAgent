@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import socket
 import sys
+import threading
 import tracemalloc
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -448,7 +450,37 @@ class _NoRobotsTxt(RobotsPolicy):
 
 
 @pytest.fixture
-def fake_crawl4ai(monkeypatch: pytest.MonkeyPatch) -> type[FakeCrawler]:
+def offline_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows asyncio uses a TCP socket pair to wake its loop, even for fake pages.
+
+    These tests need only timers and worker threads. An event can wake the scheduler
+    without opening ports or relaxing the suite's network guard.
+    """
+    if sys.platform != "win32":
+        return
+
+    class OfflineLoop(asyncio.BaseEventLoop):
+        def __init__(self) -> None:
+            super().__init__()
+            self._wake = threading.Event()
+            self._selector = SimpleNamespace(select=self._wait)
+
+        def _wait(self, timeout: float | None) -> list[Any]:
+            self._wake.wait(timeout)
+            self._wake.clear()
+            return []
+
+        def _write_to_self(self) -> None:
+            self._wake.set()
+
+        def _process_events(self, event_list: list[Any]) -> None:
+            assert not event_list
+
+    monkeypatch.setattr(asyncio.events, "new_event_loop", OfflineLoop)
+
+
+@pytest.fixture
+def fake_crawl4ai(monkeypatch: pytest.MonkeyPatch, offline_loop: None) -> type[FakeCrawler]:
     monkeypatch.setattr(scraper_intel, "RobotsPolicy", _NoRobotsTxt)
     module = ModuleType("crawl4ai")
     module.AsyncWebCrawler = FakeCrawler  # type: ignore[attr-defined]
@@ -568,8 +600,6 @@ class FakeContext:
 
 
 def _routed(urls: Sequence[str], resolver: Any) -> tuple[list[str | None], FakeContext]:
-    import asyncio
-
     hook = scraper_intel.request_guard(resolver)
     context = FakeContext()
 
@@ -587,6 +617,7 @@ def _routed(urls: Sequence[str], resolver: Any) -> tuple[list[str | None], FakeC
     return asyncio.run(drive()), context
 
 
+@pytest.mark.usefixtures("offline_loop")
 def test_request_guard_blocks_sub_requests_to_private_hosts() -> None:
     dns = {"cdn.example.com": ["93.184.215.14"], "files.example.com": ["192.0.2.7"]}
     asked: list[str] = []
@@ -625,9 +656,8 @@ def test_request_guard_blocks_sub_requests_to_private_hosts() -> None:
     assert asked.count("cdn.example.com") == 1
 
 
+@pytest.mark.usefixtures("offline_loop")
 def test_request_guard_routes_the_page_without_a_context() -> None:
-    import asyncio
-
     page_obj = FakeContext()
     hook = scraper_intel.request_guard(lambda host: ["93.184.215.14"])
     asyncio.run(hook(page_obj))
