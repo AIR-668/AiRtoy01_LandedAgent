@@ -12,6 +12,14 @@
 | 最新 tag | `v1.0.0-rc.2`（`release/v1.0.0`，已推送）；`v1.0.0-rc.1` 只在本地打过、从未推送，已删除 |
 | 远程同步 | GitHub `AIR-668/AiRtoy01_LandedAgent`：`develop`、`release/v1.0.0`、`v1.0.0-rc.2` 已推送（普通 push）；`main` 等你测试后再合并 |
 
+### Windows RC2 verification
+
+The W1–W30 sample run covered spaced paths, UTF-8 output, desktop file locks and the upgrade
+from `v1.0.0-rc.2` to `release/v1.0.0`. All 67 files matched the pre-upgrade manifest and
+17 notes passed validation. The reviewer confirmed the live dashboard, board and tasks.
+W27 used the underlying offline CLI. W28 requires the interactive Claude Code runtime and
+remains outside this verification. Release approval stays with the maintainer.
+
 ## Stage 简报
 
 | Stage | 状态 | 完成日期 | 简报 |
