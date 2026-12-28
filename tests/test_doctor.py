@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import shlex
 import shutil
 import socket
 import sqlite3
+import sys
 import time
 import zoneinfo
 from collections.abc import Callable, Iterator
@@ -29,6 +31,10 @@ from landed_agent.scheduler import ScheduleStatus
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "vault_template"
 TODAY = date(2026, 12, 19)
+# Editor and URL commands use the host OS, independently of the injected package probes.
+EDITOR = "notepad" if sys.platform == "win32" else "open -e"
+OPENER = "Start-Process" if sys.platform == "win32" else "open"
+HOME_VAR = "USERPROFILE" if os.name == "nt" else "HOME"
 READONLY = "https://www.googleapis.com/auth/gmail.readonly"
 OPENAI_KEY = "sk-" + "q" * 40
 SLACK_URL = "https://hooks.slack.com/services/" + "T" * 9 + "/" + "B" * 9 + "/" + "z" * 24
@@ -229,10 +235,10 @@ def test_profile_files_that_are_still_the_example_are_warnings(vault: Path) -> N
     ]
     # Markdown opens in Obsidian; JSON (hidden in Obsidian) in a text editor.
     assert checks["master_resume"].fix == (
-        "open 'obsidian://open?vault=vault&file=01_Profile_Base%2FMaster_Resume'"
+        f"{OPENER} 'obsidian://open?vault=vault&file=01_Profile_Base%2FMaster_Resume'"
     )
     assert checks["applicant_profile"].fix == (
-        "open -e vault/01_Profile_Base/Applicant_Profile.json"
+        f"{EDITOR} vault/01_Profile_Base/Applicant_Profile.json"
     )
     assert "Obsidian" not in (checks["applicant_profile"].hint or "")
     assert "Obsidian" in (checks["master_resume"].hint or "")
@@ -286,7 +292,9 @@ def test_broken_preferences_are_errors(vault: Path, old: str, new: str, detail: 
     check = checks_for(get_settings())["job_preferences"]
     assert check.level == "error"
     assert check.detail == f"{detail}：/scout 和晨报的岗位雷达不会运行"
-    assert check.fix == "open 'obsidian://open?vault=vault&file=01_Profile_Base%2FJob_Preferences'"
+    assert check.fix == (
+        f"{OPENER} 'obsidian://open?vault=vault&file=01_Profile_Base%2FJob_Preferences'"
+    )
     assert check.hint is not None and cell_len(check.hint) <= doctor.HINT_MAX_CELLS
 
 
@@ -320,7 +328,7 @@ def test_missing_or_broken_profile_files_are_errors(vault: Path) -> None:
     broken = checks["applicant_profile"]
     assert broken.level == "error"
     assert "第 1 行" in broken.detail
-    assert broken.fix == "open -e vault/01_Profile_Base/Applicant_Profile.json"
+    assert broken.fix == f"{EDITOR} vault/01_Profile_Base/Applicant_Profile.json"
     (profile / "Job_Preferences.md").write_bytes(b"\xff\xfe not utf-8")
     undecodable = checks_for(get_settings())["job_preferences"]
     assert undecodable.level == "error"
@@ -331,7 +339,7 @@ def test_missing_or_broken_profile_files_are_errors(vault: Path) -> None:
 def test_paths_in_fixes_are_quoted_and_never_show_the_user_name(
     outside_vault: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))  # the vault is now under "home"
+    monkeypatch.setenv(HOME_VAR, str(tmp_path))  # the vault is now under "home"
     (outside_vault / "01_Profile_Base" / "Master_Resume.md").unlink(missing_ok=True)
     checks = checks_for(get_settings())
     resume = checks["master_resume"]
@@ -484,7 +492,7 @@ def test_uv_installed_but_not_on_path_gets_the_path_line(
     home = tmp_path / "fake_home"
     (home / folder).mkdir(parents=True)
     (home / folder / "uv").write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv(HOME_VAR, str(home))
     checks = checks_for(
         get_settings(),
         which=lambda name: None if name == "uv" else f"/usr/local/bin/{name}",
@@ -505,7 +513,7 @@ def test_uv_installed_but_not_on_path_gets_the_path_line(
 def test_uv_missing_from_a_fake_home_is_still_installed(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "empty_home"))
+    monkeypatch.setenv(HOME_VAR, str(tmp_path / "empty_home"))
     checks = checks_for(
         get_settings(),
         which=lambda _name: None,
@@ -535,7 +543,7 @@ def test_landed_timezone_in_env_file_that_differs_from_the_system_warns(
     )
     # the exact line for .env, set to the system zone; never "delete it" (that only falls back
     # to a default zone, which hides the warning without fixing the dates)
-    assert check.fix == "open -e .env"
+    assert check.fix == f"{EDITOR} .env"
     assert check.hint == "改成 LANDED_TIMEZONE=America/New_York"
     assert "删" not in check.hint and "unset" not in check.hint
 
@@ -574,7 +582,7 @@ def test_landed_timezone_equal_to_the_system_zone_is_fine(
 
 @pytest.fixture
 def local_tz(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Callable[[str], None]]:
-    """Set a fake ``TZ`` for the C library too (``""``: UTC there, and no zone name for Landed);
+    """Set a fake ``TZ``, updating the C library too where supported.
     ``/etc/localtime`` and ``/etc/timezone`` are files under tmp that do not exist. conftest pins
     TZ, so it is set back afterwards."""
     monkeypatch.setattr(config, "LOCALTIME_LINK", tmp_path / "localtime")
@@ -582,12 +590,14 @@ def local_tz(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Callab
 
     def use(value: str) -> None:
         monkeypatch.setenv("TZ", value)
-        time.tzset()
+        if hasattr(time, "tzset"):
+            time.tzset()
         reset_settings_cache()
 
     yield use
     monkeypatch.setenv("TZ", "America/Los_Angeles")
-    time.tzset()
+    if hasattr(time, "tzset"):
+        time.tzset()
 
 
 @pytest.mark.parametrize(
@@ -617,7 +627,7 @@ def test_an_inexact_system_zone_asks_for_landed_timezone(
     assert check.level == "warning" and check.group == "Automation" and check.name == "时区"
     assert zone.note.startswith(check.detail + "；") and said in check.detail
     assert "LANDED_TIMEZONE" not in check.detail and "Etc/" not in check.detail
-    assert check.fix == "open -e .env"
+    assert check.fix == f"{EDITOR} .env"
     assert check.hint == f"加一行 LANDED_TIMEZONE={example}，换成你的时区"
     assert f"`LANDED_TIMEZONE={example}`" in zone.note
     assert cell_len(check.hint) <= doctor.HINT_MAX_CELLS
@@ -673,6 +683,17 @@ def test_landed_timezone_set_while_the_system_zone_is_inexact_gives_no_line(
     assert "timezone" not in checks_for(get_settings(), system_zone=Probes().system_zone)
 
 
+def test_windows_confirms_explicit_timezone_when_only_the_offset_is_known(vault: Path) -> None:
+    zone = SystemZone("Etc/GMT+5", "offset", exact=False, note=None)
+    settings = get_settings(landed_timezone="America/New_York")
+    checks = checks_for(settings, platform_name="win32", system_zone=lambda: zone)
+    assert checks["timezone"].level == "success"
+    assert checks["timezone"].detail == "America/New_York（已设置）"
+    for platform in ("darwin", "linux"):
+        other = checks_for(settings, platform_name=platform, system_zone=lambda: zone)
+        assert "timezone" not in other
+
+
 def test_system_zone_probe_reads_tz(
     monkeypatch: pytest.MonkeyPatch, local_tz: Callable[[str], None]
 ) -> None:
@@ -696,9 +717,10 @@ def test_daily_path_is_launchd_minimum_plus_run_daily_dirs() -> None:
     from landed_agent.scheduler import DAILY_PATH
 
     script = (ROOT / "scripts" / "run_daily.sh").read_text(encoding="utf-8")
-    assert DAILY_PATH.startswith("/usr/bin:/bin:/usr/sbin:/sbin:")
+    paths = [Path(entry).as_posix() for entry in DAILY_PATH.split(os.pathsep)]
+    assert paths[:4] == ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     for directory in ("/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"):
-        assert directory in DAILY_PATH
+        assert any(path.endswith(directory) for path in paths[4:])
         assert directory in script
 
 
@@ -731,7 +753,7 @@ def test_missing_env_file_and_optional_keys(vault: Path) -> None:
     assert checks["env"].level == "warning"
     assert checks["env"].fix == "cp -n .env.example .env && chmod 600 .env"
     assert (checks["openai"].level, checks["openai"].ok) == ("info", True)
-    assert checks["openai"].fix == "open -e .env"
+    assert checks["openai"].fix == f"{EDITOR} .env"
     assert "platform.openai.com/api-keys" in (checks["openai"].hint or "")
     assert checks["search"].level == "warning"
     assert "不会搜索网上的面经" in checks["search"].detail
@@ -744,7 +766,7 @@ def test_notification_channels_need_their_settings(vault: Path) -> None:
     assert checks["notify.macos"].name == "通知 macOS"
     slack = checks["notify.slack"]
     assert slack.level == "error"
-    assert slack.fix == "open -e .env"
+    assert slack.fix == f"{EDITOR} .env"
     assert slack.hint is not None
     assert "Incoming Webhooks" in slack.hint  # where to get the URL
     assert "SLACK_WEBHOOK_URL" in slack.hint
@@ -755,6 +777,14 @@ def test_notification_channels_need_their_settings(vault: Path) -> None:
     assert empty["notify"].level == "info"
     linux = checks_for(get_settings(notify_channels=["macos"]), platform_name="linux")
     assert linux["notify.macos"].level == "error"
+
+
+def test_windows_disabled_notifications_suggest_a_supported_channel(vault: Path) -> None:
+    check = checks_for(get_settings(notify_channels=[]), platform_name="win32")["notify"]
+    assert check.level == "info"
+    assert check.hint is not None
+    assert "NOTIFY_CHANNELS=slack" in check.hint
+    assert "macos" not in check.hint
 
 
 def test_an_http_webhook_is_not_a_pass(vault: Path) -> None:
@@ -1122,6 +1152,39 @@ def replace_state(state: ScheduleStatus, **changes: Any) -> ScheduleStatus:
     return state.model_copy(update=changes)
 
 
+def test_windows_repairs_only_missing_vault_content(landed_home: Path) -> None:
+    root = landed_home / "Tester's Vault"
+    settings = get_settings(landed_vault_path=root)
+    missing = checks_for(settings, platform_name="win32")
+    assert missing["vault"].fix == (
+        "if (-not (Test-Path -LiteralPath 'Tester''s Vault')) { "
+        "robocopy vault_template 'Tester''s Vault' /E /XC /XN /XO }"
+    )
+    assert missing["env"].fix == (
+        "if (-not (Test-Path -LiteralPath '.env')) { "
+        "Copy-Item -LiteralPath '.env.example' -Destination '.env' }"
+    )
+    assert not root.exists()
+    root.mkdir()
+    partial = checks_for(settings, platform_name="win32")
+    repair = partial["vault"].fix
+    assert repair and repair.startswith("New-Item -ItemType Directory -Path ")
+    assert "'Tester''s Vault/02_Jobs'" in repair and "robocopy" not in repair
+    profile = partial["master_resume"].fix
+    assert profile and "Copy-Item -LiteralPath" in profile
+    assert "-Destination 'Tester''s Vault/01_Profile_Base/Master_Resume.md'" in profile
+    assert not any(root.iterdir())
+
+
+def test_windows_missing_mcp_suggests_a_non_overwriting_powershell_copy(vault: Path) -> None:
+    check = checks_for(get_settings(), platform_name="win32")["mcp"]
+    assert check.level == "info"
+    assert check.fix == "if (-not (Test-Path .mcp.json)) { Copy-Item .mcp.json.example .mcp.json }"
+    assert check.hint is not None
+    assert "${TAVILY_API_KEY}" in check.hint
+    assert "export" not in check.hint
+
+
 def test_mcp_config(vault: Path, tmp_path: Path) -> None:
     settings = get_settings()
     root = tmp_path / "project"
@@ -1149,7 +1212,7 @@ def test_mcp_config(vault: Path, tmp_path: Path) -> None:
     literal = mcp()
     assert literal.level == "warning"
     assert "tavily" in literal.detail
-    assert literal.fix == "open -e .mcp.json"
+    assert literal.fix == f"{EDITOR} .mcp.json"
     assert secret not in literal.model_dump_json()
     header = {
         "mcpServers": {

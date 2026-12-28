@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Callable, Iterator
-from datetime import date, datetime
-from pathlib import Path
+from datetime import date, datetime, timedelta
+from pathlib import Path, PurePath, PurePosixPath
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -207,9 +209,29 @@ def test_default_timezone_is_the_systems_from_tz(
     assert today(s) == datetime.now(ZoneInfo("Asia/Shanghai")).date()
 
 
-def test_default_timezone_from_the_localtime_link(no_system_zone: Path) -> None:
+@pytest.fixture
+def localtime_link(no_system_zone: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Path]:
+    """Supply a POSIX zoneinfo link, even on hosts that cannot create Unix symlinks."""
     link = no_system_zone / "localtime"
-    link.symlink_to("/var/db/timezone/zoneinfo/Europe/Berlin")  # the target need not exist
+
+    def create(target: str) -> Path:
+        if os.name == "nt":
+            # Windows readlink would return backslashes even with symlink privileges.
+            readlink = Path.readlink
+
+            def read(path: Path) -> PurePath:
+                return PurePosixPath(target) if path == link else readlink(path)
+
+            monkeypatch.setattr(Path, "readlink", read)
+        else:
+            link.symlink_to(target)
+        return link
+
+    return create
+
+
+def test_default_timezone_from_the_localtime_link(localtime_link: Callable[[str], Path]) -> None:
+    localtime_link("/var/db/timezone/zoneinfo/Europe/Berlin")
     assert config.system_timezone() == "Europe/Berlin"
     assert get_settings().landed_timezone == "Europe/Berlin"
 
@@ -223,15 +245,17 @@ def test_default_timezone_from_etc_timezone(no_system_zone: Path) -> None:
 def local_tz(
     monkeypatch: pytest.MonkeyPatch, no_system_zone: Path
 ) -> Iterator[Callable[[str], None]]:
-    """Set ``TZ`` for the C library too (``time.tzset``); conftest restores the test zone."""
+    """Set ``TZ`` and refresh the C library's zone where supported."""
 
     def use(value: str) -> None:
         monkeypatch.setenv("TZ", value)
-        time.tzset()
+        if hasattr(time, "tzset"):
+            time.tzset()
 
     yield use
     monkeypatch.setenv("TZ", "America/Los_Angeles")
-    time.tzset()
+    if hasattr(time, "tzset"):
+        time.tzset()
 
 
 @pytest.mark.parametrize(
@@ -243,10 +267,10 @@ def local_tz(
     ],
 )
 def test_a_tz_path_counts_before_etc_localtime(
-    no_system_zone: Path, local_tz: Callable[[str], None], value: str, name: str
+    localtime_link: Callable[[str], Path], local_tz: Callable[[str], None], value: str, name: str
 ) -> None:
     """Fix round 2: `TZ` wins over `/etc/localtime` also when it is a zone file path."""
-    (no_system_zone / "localtime").symlink_to("/usr/share/zoneinfo/America/New_York")
+    localtime_link("/usr/share/zoneinfo/America/New_York")
     local_tz(value)
     zone = config.detect_system_timezone()
     assert (zone.name, zone.source, zone.exact, zone.note) == (name, "TZ", True, None)
@@ -257,11 +281,11 @@ def test_a_tz_path_counts_before_etc_localtime(
     [("CST-8", "Etc/GMT-8"), ("UTC0", "UTC"), ("<-03>3", "Etc/GMT+3"), ("JST-9:00", "Etc/GMT-9")],
 )
 def test_a_posix_tz_rule_without_dst_is_its_fixed_offset(
-    no_system_zone: Path, local_tz: Callable[[str], None], rule: str, name: str
+    localtime_link: Callable[[str], Path], local_tz: Callable[[str], None], rule: str, name: str
 ) -> None:
     """`TZ=CST-8` (a POSIX rule, UTC+8) is what the C library uses: never `/etc/localtime`.
     Without a daylight-saving part the offset never changes, so the Etc zone is exact."""
-    (no_system_zone / "localtime").symlink_to("/usr/share/zoneinfo/America/New_York")
+    localtime_link("/usr/share/zoneinfo/America/New_York")
     local_tz(rule)
     zone = config.detect_system_timezone()
     assert zone == (name, "TZ", True, None)
@@ -269,10 +293,15 @@ def test_a_posix_tz_rule_without_dst_is_its_fixed_offset(
 
 
 def test_a_posix_tz_rule_with_dst_is_inexact(
-    no_system_zone: Path, local_tz: Callable[[str], None]
+    no_system_zone: Path, local_tz: Callable[[str], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With a daylight-saving part only the current offset is known: the note says so."""
     local_tz("PST8PDT,M3.2.0,M11.1.0")
+    if not hasattr(time, "tzset"):
+        # Windows cannot apply the POSIX rule. Supply only the local winter offset.
+        clock = Mock()
+        clock.now.return_value.astimezone.return_value.utcoffset.return_value = timedelta(hours=-8)
+        monkeypatch.setattr(config, "datetime", clock)
     zone = config.detect_system_timezone()
     assert zone.source == "TZ" and not zone.exact
     assert zone.name in {"Etc/GMT+8", "Etc/GMT+7"}
@@ -321,10 +350,9 @@ def test_the_note_says_how_many_minutes_today_can_be_off(
 
 
 def test_tz_pointing_at_etc_localtime_reads_the_link(
-    monkeypatch: pytest.MonkeyPatch, no_system_zone: Path
+    monkeypatch: pytest.MonkeyPatch, localtime_link: Callable[[str], Path]
 ) -> None:
-    link = no_system_zone / "localtime"
-    link.symlink_to("/usr/share/zoneinfo/Europe/Paris")
+    link = localtime_link("/usr/share/zoneinfo/Europe/Paris")
     monkeypatch.setenv("TZ", f":{link}")
     zone = config.detect_system_timezone()
     assert (zone.name, zone.source, zone.exact) == ("Europe/Paris", str(link), True)
